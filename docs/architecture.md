@@ -37,9 +37,15 @@ flowchart LR
 
 Up to 4 displays stream independently on `SessionLane::Video(0..3)` with separate encoders, `host::Flows`, LTR state, and ACKs. `ControllerMsg::View` sets active displays & per-stream `StreamView::max_short`; `client/src/lib/screens.ts` tiles monitors on pixel boundaries; `client/src/lib/popout.ts` moves individual streams into `popout.rs` windows. Desktop hosts deduplicate cursor ownership across streams (`host/cursor.rs`).
 
+### Remote app
+
+`ControllerIntro::mode` selects desktop (omitted), terminal (`true`), application (`2`), view-only (`3`), or a one-shot device action (`[5, action]`), so older hosts expecting only a terminal boolean cannot mistake an application request for a desktop session. Hosts without `Gate::application` refuse at handshake (`Refusal::ApplicationUnavailable`). `host/application.rs` sends window titles and dimensions only after confirmation (`HostMsg::Applications`), and `ControllerMsg::Application` accepts only session-scoped temporary IDs, never native window handles.
+
+Windows Graphics Capture supplies the selected window texture to the D3D11 encoding pipeline. Switching windows stops the previous encoder and advances `Flow::next_seq` so the console discards stale in-flight frames from the previous window. Input uses live DWM bounds in physical pixels and validates the input desktop, window identity, focus, and hit target. It is not an isolated user session; see [Usage](usage.md#remote-app).
+
 ### Remote terminal
 
-Signaled via `ControllerIntro::terminal` (`Gate::terminal`), runs over Control (`ControllerMsg::Terminal` / `HostMsg::Terminal`) using `openpty` (macOS/Linux) or ConPTY in a signed-in user helper (`airhand-plus.exe --terminal` on Windows). Output is byte-windowed (128 KiB unacked cap) and persists for 30 min (`GRACE`) with a 1 MiB ring buffer across network drops. Mobile clients support multiple concurrent hosts and up to 8 independent tabs per host using the native Rust `alacritty_terminal` emulator (`crates/airhand-mobile/src/terminal`) rendered directly on Android Canvas / iOS Core Text via JNI / C ABI (keyboard overlays without resizing ConPTY/CLIs).
+Signaled via `ControllerIntro::mode` (`SessionMode::Terminal`, `Gate::terminal`), runs over Control (`ControllerMsg::Terminal` / `HostMsg::Terminal`) using `openpty` (macOS/Linux) or ConPTY in a signed-in user helper (`airhand-plus.exe --terminal` on Windows). Output is byte-windowed (128 KiB unacked cap) and persists for 30 min (`GRACE`) with a 1 MiB ring buffer across network drops. Mobile clients support multiple concurrent hosts and up to 8 independent tabs per host using the native Rust `alacritty_terminal` emulator (`crates/airhand-mobile/src/terminal`) rendered directly on Android Canvas / iOS Core Text via JNI / C ABI (keyboard overlays without resizing ConPTY/CLIs).
 
 ### Protocol evolution
 

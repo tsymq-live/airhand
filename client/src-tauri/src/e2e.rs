@@ -436,6 +436,7 @@ async fn e2e_roundtrip() {
             }
             HostMsg::Rumble { .. } => panic!("rumble without a gamepad"),
             HostMsg::Terminal(_) => panic!("a terminal message in a desktop session"),
+            HostMsg::Applications { .. } => panic!("an app list in a desktop session"),
             HostMsg::DeviceAction(_) => panic!("a device action reply in a desktop session"),
             HostMsg::Notice(notice) => {
                 println!("提示: {notice:?}");

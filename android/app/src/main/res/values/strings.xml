@@ -640,6 +640,7 @@
     <string name="problem_peer_incompatible_update_app">Incompatible with the other device: it\'s newer, please update Airhand Plus on this phone</string>
     <string name="problem_peer_incompatible_update_peer">Incompatible with the other device: it\'s older, ask its user to update Airhand Plus</string>
     <string name="problem_terminal_unavailable">Remote terminal disabled (“Allow remote terminal” in tray) or unsupported</string>
+    <string name="problem_application_unavailable">The other device does not support remote applications.</string>
     <string name="problem_remote_control_disabled">The other device currently has remote control turned off</string>
     <string name="problem_do_not_disturb">The other device is currently in Do Not Disturb mode</string>
     <string name="problem_host_ended">The other side ended the session</string>

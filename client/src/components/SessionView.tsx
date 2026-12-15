@@ -2,7 +2,7 @@ import {
   type ReactNode, useCallback, useEffect,
   useRef, useState, useSyncExternalStore,
 } from "react";
-import { MAX_VIRTUAL_SESSIONS_PER_HOST, fmtCode, openVirtualScreen, toggleFullscreen } from "../lib/actions";
+import { MAX_VIRTUAL_SESSIONS_PER_HOST, fmtCode, openSession, openVirtualScreen, toggleFullscreen } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { isMutableNoticeKind } from "../lib/device-prefs";
 import { LocalFiles } from "../lib/files";
@@ -14,12 +14,13 @@ import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import {
-  IconChevron, IconClipboard, IconClose, IconController, IconCpu, IconEye,
+  IconAppWindow, IconArrowLeft, IconChevron, IconClipboard, IconClose, IconController, IconCpu, IconEye,
   IconFit, IconGamepad, IconKeyboard, IconMic, IconMicOff, IconMonitor,
   IconMonitorPlus, IconMouse, IconPointer, IconPopIn, IconPopOut,
   IconShield, IconShieldOff, IconSliders, IconVirtualScreen,
   IconVolume, IconVolumeOff, IconWarn,
 } from "./Icons";
+import { ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
 import { Popover } from "./Popover";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { CanvasHost, SessionStatusOverlay } from "./SessionShared";
@@ -134,12 +135,17 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   const st = s.stats;
   const live = s.state === "live";
+  const detachedApp = s.application && s.isPopped(0);
+  useEffect(() => {
+    if (s.appPopupBlocked) setToast(t("apps.blocked"));
+  }, [s.appPopupBlocked]);
   const MouseIcon = MOUSE_ICONS[s.mouseMode];
   const showingAll = s.allDisplays && s.shown.length > 1;
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
   const rttClass = rtt == null ? "" : rtt < 60 ? "good" : rtt < 150 ? "ok" : "bad";
   const audioPlaybackWarn = s.audioEnabled && (s.audioError !== null || s.noOpus);
   const audioWarn = audioPlaybackWarn || s.hostMuteFailed;
+  const hostLabel = s.application ? `${s.appWindow?.title ?? t("connect.application")} · ${title}` : title;
 
   return (
     <div className={`session-view ${immersive ? "immersive" : ""}`}>
@@ -148,16 +154,16 @@ export function SessionView({ s }: { s: RemoteSession }) {
           {immersive && multi ? (
             <div className="menu-anchor addr-switch">
               <button className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`} title={t("session.switchSession")} onClick={() => toggleMenu("sessions")}>
-                <span className={`dot ${s.state}`} /><span className="host" title={title}>{title}</span><IconChevron size={14} />
+                <span className={`dot ${s.state}`} /><span className="host" title={hostLabel}>{hostLabel}</span><IconChevron size={14} />
               </button>
               {menu === "sessions" && <SessionSwitcher current={s} onClose={closeMenu} />}
             </div>
           ) : (
-            <div className="addr-title"><span className={`dot ${s.state}`} /><span className="host" title={title}>{title}</span></div>
+            <div className="addr-title"><span className={`dot ${s.state}`} /><span className="host" title={hostLabel}>{hostLabel}</span></div>
           )}
           <span className="addr-code" title={s.safety ? `${t("session.safety", { code: s.safety })} · ${t("session.safetyHint")}` : undefined}>{fmtCode(s.code)}</span>
           <div className="addr-stats">
-            {live ? (
+            {live && s.application && !s.appWindow ? null : live ? (
               <>
                 <span>{Math.round(st.fps)} fps</span>
                 <span>{fmtKbps(st.kbps)}</span>
@@ -168,7 +174,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               </>
             ) : <span className="muted">{sessionStateText(s)}</span>}
           </div>
-          {s.encoder && live && (
+          {s.encoder && live && (!s.application || s.appWindow) && (
             <span className={`tag ${s.encoder.hardware ? "hw" : ""}`} title={s.encoder.name}>
               <IconCpu size={13} /><span className="tag-text">{CODEC_LABEL[s.encoder.codec]} · {s.encoder.hardware ? t("session.hwEncoding") : t("session.swEncoding")}</span>
             </span>
@@ -184,7 +190,34 @@ export function SessionView({ s }: { s: RemoteSession }) {
               <IconEye size={14} /><span>{t("connect.viewOnly")}</span>
             </span>
           )}
-          <SystemShortcuts s={s} screen={s.screen} fullscreen={immersive} />
+          {!s.application && <SystemShortcuts s={s} screen={s.screen} fullscreen={immersive} />}
+          {live && !s.application && !s.viewOnly && s.hostPlatform === "windows" && (
+            <button
+              className="tb-btn icon"
+              title={t("apps.alongside")}
+              aria-label={t("apps.alongside")}
+              onClick={() => void openSession(s.code, s.settings, { application: true })}
+            >
+              <IconAppWindow size={16} />
+            </button>
+          )}
+          {live && s.appWindow && (
+            <>
+              <button className="tb-btn" title={t("apps.switch")} aria-label={t("apps.switch")} onClick={() => s.listApplications()}>
+                <IconArrowLeft size={16} /><span>{t("apps.switch")}</span>
+              </button>
+              {!detachedApp && (
+                <button
+                  className="tb-btn icon"
+                  title={t("session.popOut")}
+                  aria-label={t("session.popOut")}
+                  onClick={() => { if (!s.popOut(0)) setToast(t("apps.blocked")); }}
+                >
+                  <IconPopOut size={16} />
+                </button>
+              )}
+            </>
+          )}
           {s.toolbarNotices.length > 0 && (
             <div className="menu-anchor">
               <button type="button" className={`tb-btn notice-pill ${menu === "notices" ? "on" : ""}`} title={t("notice.centerTitle")} onClick={() => toggleMenu("notices")}>
@@ -212,7 +245,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </div>
           )}
 
-          {s.displays.length > 1 && (
+          {!s.application && s.displays.length > 1 && (
             <div className="menu-anchor">
               <button className="tb-btn" onClick={() => toggleMenu("display")} title={t("session.switchDisplay")}>
                 <IconMonitor size={16} />
@@ -273,7 +306,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
           </div>
 
-          {!s.viewOnly && (
+          {!s.viewOnly && !s.application && (
             <div className="menu-anchor">
               <button className={`tb-btn ${menu === "keys" ? "on" : ""}`} title={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
                 <IconKeyboard size={16} /><span>{t(s.hostActions.length > 0 ? "session.systemKeysShort" : "session.shortcutsShort")}</span>
@@ -292,7 +325,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </div>
           )}
 
-          {!s.viewOnly && (
+          {!s.viewOnly && !s.application && (
             <div className="menu-anchor">
               <button className={`tb-btn ${menu === "clipboard" ? "on" : ""}`} title={t("session.clipboard")} onClick={() => toggleMenu("clipboard")}>
                 <IconClipboard size={16} /><span>{t("session.clipboard")}</span>{s.clipboardSync && <span className="tb-dot" />}
@@ -311,37 +344,39 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </div>
           )}
 
-          <div className="menu-anchor">
-            <button className={`tb-btn ${menu === "audio" ? "on" : ""}`} title={audioPlaybackWarn ? audioHint(s) : s.hostMuteFailed ? t("audio.hostMuteFailed") : s.audioEnabled ? t("session.sound") : t("session.soundMuted")} onClick={() => toggleMenu("audio")}>
-              {s.audioEnabled ? <IconVolume size={16} /> : <IconVolumeOff size={16} />}<span>{t("session.sound")}</span>
-              {audioWarn ? <span className="tb-dot warn" /> : s.audioEnabled && s.avSync && <span className="tb-dot" />}
-            </button>
-            {menu === "audio" && (
-              <Dropdown onClose={closeMenu} className="audio-menu">
-                <MenuToggle checked={s.audioEnabled} onChange={(v) => s.setAudioEnabled(v)} label={<>{t("session.playSound")}<span className="muted small block">{audioHint(s)}</span></>} />
-                {!s.viewOnly && s.hostMute !== null && (
-                  <MenuToggle
-                    checked={s.hostMute}
-                    onChange={(v) => s.setHostMute(v)}
-                    label={
-                      <>
-                        {t("session.hostMute")}
-                        <span className="muted small block" aria-live="polite">
-                          {t(s.hostMuteFailed ? "audio.hostMuteFailed" : "audio.hostMuteHint")}
-                        </span>
-                      </>
-                    }
-                  />
-                )}
-                <MenuToggle checked={s.avSync} disabled={!s.audioEnabled} onChange={(v) => s.setAvSync(v)} label={<>{t("session.avSync")}<span className="muted small block">{t("session.avSyncHint")}</span><span className="muted small block">{syncHint(s)}</span></>} />
-                {(s.isNoticeMuted("audioFailed") || s.isNoticeMuted("noOpus")) && (
-                  <><div className="dd-sep" /><button type="button" className="dd-item" onClick={() => { s.unmuteNotice("audioFailed"); s.unmuteNotice("noOpus"); }}>{t("notice.restoreAudioNotice")}</button></>
-                )}
-              </Dropdown>
-            )}
-          </div>
+          {!s.application && (
+            <div className="menu-anchor">
+              <button className={`tb-btn ${menu === "audio" ? "on" : ""}`} title={audioPlaybackWarn ? audioHint(s) : s.hostMuteFailed ? t("audio.hostMuteFailed") : s.audioEnabled ? t("session.sound") : t("session.soundMuted")} onClick={() => toggleMenu("audio")}>
+                {s.audioEnabled ? <IconVolume size={16} /> : <IconVolumeOff size={16} />}<span>{t("session.sound")}</span>
+                {audioWarn ? <span className="tb-dot warn" /> : s.audioEnabled && s.avSync && <span className="tb-dot" />}
+              </button>
+              {menu === "audio" && (
+                <Dropdown onClose={closeMenu} className="audio-menu">
+                  <MenuToggle checked={s.audioEnabled} onChange={(v) => s.setAudioEnabled(v)} label={<>{t("session.playSound")}<span className="muted small block">{audioHint(s)}</span></>} />
+                  {!s.viewOnly && s.hostMute !== null && (
+                    <MenuToggle
+                      checked={s.hostMute}
+                      onChange={(v) => s.setHostMute(v)}
+                      label={
+                        <>
+                          {t("session.hostMute")}
+                          <span className="muted small block" aria-live="polite">
+                            {t(s.hostMuteFailed ? "audio.hostMuteFailed" : "audio.hostMuteHint")}
+                          </span>
+                        </>
+                      }
+                    />
+                  )}
+                  <MenuToggle checked={s.avSync} disabled={!s.audioEnabled} onChange={(v) => s.setAvSync(v)} label={<>{t("session.avSync")}<span className="muted small block">{t("session.avSyncHint")}</span><span className="muted small block">{syncHint(s)}</span></>} />
+                  {(s.isNoticeMuted("audioFailed") || s.isNoticeMuted("noOpus")) && (
+                    <><div className="dd-sep" /><button type="button" className="dd-item" onClick={() => { s.unmuteNotice("audioFailed"); s.unmuteNotice("noOpus"); }}>{t("notice.restoreAudioNotice")}</button></>
+                  )}
+                </Dropdown>
+              )}
+            </div>
+          )}
 
-          {!s.viewOnly && s.micState !== null && s.micState !== "unsupported" && (
+          {!s.viewOnly && !s.application && s.micState !== null && s.micState !== "unsupported" && (
             <div className="menu-anchor">
               <button className={`tb-btn ${menu === "mic" ? "on" : ""}`} title={s.micLive ? t("session.micOn") : t("session.mic")} onClick={() => toggleMenu("mic")}>
                 {s.micEnabled ? <IconMic size={16} /> : <IconMicOff size={16} />}<span>{t("session.micShort")}</span>
@@ -355,7 +390,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </div>
           )}
 
-          {!s.viewOnly && (s.virtualDisplayState !== null || s.privacyState !== null) && (
+          {!s.viewOnly && !s.application && (s.virtualDisplayState !== null || s.privacyState !== null) && (
             <div className="menu-anchor">
               <button
                 className={`tb-btn ${menu === "privacy" || virtualActive(s) || privacyActive(s) ? "on" : ""}`}
@@ -370,7 +405,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </div>
           )}
 
-          {!s.viewOnly && s.gamepadState !== null && (s.gamepadState !== "unsupported" || pads.length > 0) && (
+          {!s.viewOnly && !s.application && s.gamepadState !== null && (s.gamepadState !== "unsupported" || pads.length > 0) && (
             <div className="menu-anchor">
               <button className={`tb-btn ${menu === "gamepad" ? "on" : ""}`} title={pads.length > 0 && s.gamepadSendable ? t("session.gamepadOn") : t("session.gamepad")} onClick={() => toggleMenu("gamepad")}>
                 <IconController size={16} /><span>{t("session.gamepad")}</span>
@@ -395,7 +430,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </div>
           )}
 
-          {!s.viewOnly && s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
+          {!s.viewOnly && !s.application && s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
             <div className="menu-anchor">
               <button className={`tb-btn ${menu === "mouse" || s.mouseMode === "game" ? "on" : ""}`} title={t("session.mouse", { mode: t(`mouse.${s.mouseMode}`) })} onClick={() => toggleMenu("mouse")}>
                 <MouseIcon size={16} /><span>{t("mouse.title")}</span>
@@ -404,12 +439,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </div>
           )}
 
-          <div className="menu-anchor">
-            <button className={`tb-btn ${menu === "scale" || s.scaleMode === "native" ? "on" : ""}`} title={t("scale.title")} onClick={() => toggleMenu("scale")}>
-              <IconFit size={16} /><span>{t("scale.short")}</span>
-            </button>
-            {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
-          </div>
+          {(!s.application || (s.appWindow && !detachedApp)) && (
+            <div className="menu-anchor">
+              <button className={`tb-btn ${menu === "scale" || s.scaleMode === "native" ? "on" : ""}`} title={t("scale.title")} onClick={() => toggleMenu("scale")}>
+                <IconFit size={16} /><span>{t("scale.short")}</span>
+              </button>
+              {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
+            </div>
+          )}
 
           <FullscreenControls fullscreen={immersive} target={s} onToggle={fullscreen} />
         </div>
@@ -418,21 +455,28 @@ export function SessionView({ s }: { s: RemoteSession }) {
       <div
         className={`stage ${dropping ? "dropping" : ""}`}
         onDragOver={(e) => {
-          if (api.kind !== "web" || !live || !e.dataTransfer.types.includes("Files")) return;
+          if (s.application || api.kind !== "web" || !live || !e.dataTransfer.types.includes("Files")) return;
           if (!s.clipboardSync) { e.dataTransfer.dropEffect = "none"; return; }
           e.preventDefault(); e.dataTransfer.dropEffect = "copy";
           if (!dropping) setDropping(true);
         }}
         onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}
         onDrop={(e) => {
-          if (api.kind !== "web" || !live) return;
+          if (s.application || api.kind !== "web" || !live) return;
           e.preventDefault(); setDropping(false);
           if (!s.clipboardSync) return;
           const files = LocalFiles.fromDataTransfer(e.dataTransfer);
           if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
         }}
       >
-        <CanvasHost s={s} interactive={live} />
+        {!s.application ? <CanvasHost s={s} interactive={live} /> : live && (
+          !s.appWindow ? <ApplicationPicker s={s} /> : detachedApp ? <DetachedApplication s={s} /> : (
+            <>
+              <CanvasHost s={s} interactive={s.appInteractive} />
+              <ApplicationStatus s={s} />
+            </>
+          )
+        )}
         {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
         {!live && <SessionStatusOverlay s={s} />}
 
@@ -602,7 +646,7 @@ const VIRTUAL_RES_PRESETS: ReadonlyArray<{ w: number; h: number }> = [
 
 function VirtualPrivacyMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const t = useT();
-  const hostSessions = useStore((st) => st.sessions.filter((x) => x.kind === "desktop" && x.code === s.code).length);
+  const hostSessions = useStore((st) => st.sessions.filter((x) => x.kind === "desktop" && !x.application && x.code === s.code).length);
   const [wInput, setWInput] = useState(s.virtualWidth > 0 ? String(s.virtualWidth) : "");
   const [hInput, setHInput] = useState(s.virtualHeight > 0 ? String(s.virtualHeight) : "");
 
@@ -705,6 +749,7 @@ function SwitcherItem({ s, active, onPick }: { s: Session; active: boolean; onPi
         <span className={`dot ${s.state}`} />
         <span className="ellipsis">{title}</span>
         {s.kind === "desktop" && s.viewOnly && <span className="badge">{t("connect.viewOnly")}</span>}
+        {s.kind === "desktop" && s.application && <span className="badge">{t("connect.application")}</span>}
       </span>
       <span className="muted small">{s.state === "live" ? fmtCode(s.code) : sessionStateText(s)}</span>
     </button>

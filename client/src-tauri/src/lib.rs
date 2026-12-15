@@ -1849,6 +1849,7 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
             ip: c.peer.ip.to_string(),
             safety: c.safety.clone(),
             terminal: c.terminal,
+            application: c.application,
             view_only: c.view_only,
         })
         .collect();
@@ -3258,6 +3259,7 @@ mod tests {
                 ip: "192.168.1.50".into(),
                 safety: Some("abc".into()),
                 terminal: false,
+                application: false,
                 view_only: false,
             }],
             service_mode: false,

@@ -386,6 +386,8 @@ fn host_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Resul
                 };
                 let name = if c.terminal {
                     tr!("{name}（终端）", "{name} (terminal)")
+                } else if c.application {
+                    tr!("{name}（应用）", "{name} (app)")
                 } else if c.view_only {
                     tr!("{name}（仅观看）", "{name} (view only)")
                 } else {

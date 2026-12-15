@@ -31,7 +31,7 @@ export type View = "new" | "grid" | string;
 export type HomeTab = "devices" | "assist" | "settings";
 export type SettingsTab = "general" | "keyboard" | "gamepad" | "security" | "proxy" | "about";
 
-export type DraftMode = "desktop" | "viewOnly" | "terminal";
+export type DraftMode = "desktop" | "application" | "viewOnly" | "terminal";
 
 export interface Draft {
   digits: string[];
@@ -50,7 +50,7 @@ export interface Recent {
 }
 
 const sessionMode = (s: Session): DraftMode =>
-  s.kind === "terminal" ? "terminal" : s.viewOnly ? "viewOnly" : "desktop";
+  s.kind === "terminal" ? "terminal" : s.application ? "application" : s.viewOnly ? "viewOnly" : "desktop";
 
 export type Confirm =
   | null
@@ -496,8 +496,8 @@ export function useSessionTitle(s: Session): string {
 
 export function useSessionBadge(s: Session): { index: number; total: number; virtual: boolean } | null {
   const sessions = useStore((st) => st.sessions);
-  if (!isDesktop(s)) return null;
-  const siblings = sessions.filter((x) => isDesktop(x) && x.code === s.code);
+  if (!isDesktop(s) || s.application) return null;
+  const siblings = sessions.filter((x) => isDesktop(x) && !x.application && x.code === s.code);
   const virtual =
     s.virtualDisplayState === "on" ||
     s.virtualDisplayState === "starting" ||

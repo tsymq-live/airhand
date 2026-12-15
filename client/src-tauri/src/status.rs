@@ -146,6 +146,8 @@ pub struct Controller {
     #[serde(default)]
     pub terminal: bool,
     #[serde(default)]
+    pub application: bool,
+    #[serde(default)]
     pub view_only: bool,
 }
 

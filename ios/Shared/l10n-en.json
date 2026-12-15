@@ -414,6 +414,7 @@
   "problem_peer_incompatible_update_app": "Incompatible: remote is newer, update Airhand Plus",
   "problem_peer_incompatible_update_peer": "Incompatible: remote is older, update it there",
   "problem_terminal_unavailable": "Remote terminal disabled or unsupported",
+  "problem_application_unavailable": "The remote device does not support remote applications.",
   "problem_remote_control_disabled": "Remote control turned off on host",
   "problem_do_not_disturb": "Remote is in Do Not Disturb mode",
   "terminal": "Terminal",

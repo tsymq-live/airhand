@@ -53,12 +53,18 @@ export class Popout {
     this.waitReady(title);
   }
 
-  static open(title: string): Popout | null {
-    const label = `popout-${Date.now().toString(36)}-${(seq++).toString(36)}`;
-    const features =
+  static open(title: string, app?: { width: number; height: number }): Popout | null {
+    const label = `popout-${app ? "app-" : ""}${Date.now().toString(36)}-${(seq++).toString(36)}`;
+    let features =
       api.kind === "desktop"
         ? "popup"
         : `popup,width=${Math.round(window.outerWidth * 0.8)},height=${Math.round(window.outerHeight * 0.8)}`;
+    // 应用优先按原始像素打开，过大时等比缩到工作区内。之后用户可以自由移动、缩放。
+    if (app && app.width > 0 && app.height > 0) {
+      const scale = Math.min(1 / (window.devicePixelRatio || 1),
+        screen.availWidth * 0.9 / app.width, screen.availHeight * 0.85 / app.height);
+      features = `popup,width=${Math.max(260, Math.round(app.width * scale))},height=${Math.max(160, Math.round(app.height * scale))}`;
+    }
     let win: Window | null = null;
     try {
       win = window.open(`about:blank#${label}`, label, features);

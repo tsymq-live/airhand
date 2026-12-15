@@ -96,6 +96,13 @@ fn commands() -> Vec<(Value, Command)> {
             Command::Display { sid: 3, index: 1 },
         ),
         (
+            json!({ "cmd": "application", "sid": 3, "window": 7 }),
+            Command::Application {
+                sid: 3,
+                window: Some(7),
+            },
+        ),
+        (
             json!({ "cmd": "view", "sid": 3, "streams": [{ "display": 1, "maxShort": 720 }, { "display": 0, "maxShort": 0 }] }),
             Command::View {
                 sid: 3,
@@ -242,6 +249,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             view: Vec::new(),
             privacy: true,
             terminal: false,
+            application: false,
             view_only: false,
             virtual_display: None,
             preferred_node: None,

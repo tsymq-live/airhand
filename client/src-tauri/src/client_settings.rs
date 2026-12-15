@@ -755,6 +755,8 @@ pub struct HostControllerView {
     pub ip: String,
     pub safety: Option<String>,
     pub terminal: bool,
+    #[serde(default)]
+    pub application: bool,
     pub view_only: bool,
 }
 

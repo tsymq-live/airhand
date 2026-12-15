@@ -128,6 +128,11 @@ pub enum Command {
         #[serde(default)]
         stream: u8,
     },
+    /// 应用会话：选择一个窗口，或停止采集并刷新列表。
+    Application {
+        sid: u32,
+        window: Option<u32>,
+    },
     Display {
         sid: u32,
         index: u8,
@@ -241,6 +246,11 @@ impl std::fmt::Debug for Command {
                 .debug_struct("Display")
                 .field("sid", sid)
                 .field("index", index)
+                .finish(),
+            Self::Application { sid, window } => f
+                .debug_struct("Application")
+                .field("sid", sid)
+                .field("window", window)
                 .finish(),
             Self::View { sid, streams } => f
                 .debug_struct("View")
@@ -364,6 +374,7 @@ impl Command {
             | Command::Settings { sid, .. }
             | Command::Keyframe { sid, .. }
             | Command::Display { sid, .. }
+            | Command::Application { sid, .. }
             | Command::View { sid, .. }
             | Command::Audio { sid, .. }
             | Command::HostMute { sid, .. }
@@ -407,6 +418,8 @@ pub struct ConnectOptions {
     pub privacy: bool,
     #[serde(default)]
     pub terminal: bool,
+    #[serde(default)]
+    pub application: bool,
     /// 仅观看桌面：握手时确定，不能在会话中开启控制。
     #[serde(default)]
     pub view_only: bool,
@@ -704,18 +717,19 @@ impl ControllerService {
             &self.inner.cfg.name,
             &self.inner.cfg.os,
             opts.settings,
-            opts.audio,
+            opts.audio && !opts.application,
             opts.view,
-            opts.privacy && !opts.view_only,
+            opts.privacy && !opts.view_only && !opts.application,
         );
         use airhand_proto::handshake::SessionMode;
-        intro.mode = match (opts.terminal, opts.view_only) {
-            (false, false) => SessionMode::Desktop,
-            (true, false) => SessionMode::Terminal,
-            (false, true) => SessionMode::ViewOnly,
-            (true, true) => return Err(Problem::failed("conflicting session modes")),
+        intro.mode = match (opts.terminal, opts.view_only, opts.application) {
+            (false, false, false) => SessionMode::Desktop,
+            (true, false, false) => SessionMode::Terminal,
+            (false, true, false) => SessionMode::ViewOnly,
+            (false, false, true) => SessionMode::Application,
+            _ => return Err(Problem::failed("conflicting session modes")),
         };
-        intro.virtual_display = if opts.view_only {
+        intro.virtual_display = if opts.view_only || opts.application {
             None
         } else {
             opts.virtual_display.map(|v| v.sanitized())
@@ -1039,6 +1053,9 @@ impl ControllerService {
                     streams: vec![StreamView::display(index)],
                 },
             ),
+            Command::Application { sid, window } => {
+                (sid, ControllerMsg::Application { id: window })
+            }
             Command::View { sid, mut streams } => {
                 streams.truncate(airhand_proto::MAX_STREAMS as usize);
                 (sid, ControllerMsg::View { streams })

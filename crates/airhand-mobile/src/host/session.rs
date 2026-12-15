@@ -284,7 +284,7 @@ impl Platform for Phone {
             }
             Request::Mic(_) => {}
             Request::Privacy(_) | Request::VirtualDisplay { .. } | Request::HostMute(_) => {}
-            Request::Terminal(_) => {}
+            Request::Terminal(_) | Request::Application(_) => {}
             Request::UnlockPin(_) => {
                 self.out.send(&HostMsg::Unlock {
                     state: airhand_proto::session::UnlockState::Unsupported,

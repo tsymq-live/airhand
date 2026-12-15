@@ -8,6 +8,7 @@ import { isDesktop, useSession, useSessionTitle, useStore } from "../lib/store";
 import { IconLock, IconPopIn, IconWarn } from "./Icons";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { SystemShortcuts } from "./SystemShortcuts";
+import { ApplicationStatus } from "./ApplicationPanel";
 
 export function Popouts() {
   const sessions = useStore((st) => st.sessions);
@@ -39,7 +40,9 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
   useT();
   const appLocked = useStore((st) => st.appLocked);
   const host = useSessionTitle(s);
-  const title = `${host} · ${t("session.display", { n: display + 1 })}${s.viewOnly ? ` · ${t("connect.viewOnly")}` : ""}`;
+  const title = s.appWindow
+    ? `${s.appWindow.title} · ${host} — Airhand Plus`
+    : `${host} · ${t("session.display", { n: display + 1 })}${s.viewOnly ? ` · ${t("connect.viewOnly")}` : ""}`;
   useEffect(() => p.setTitle(title), [p, title]);
   useEffect(() => {
     p.host.style.visibility = appLocked ? "hidden" : "";
@@ -48,6 +51,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
     };
   }, [p, appLocked]);
   const fullscreen = p.fullscreen;
+  const floating = fullscreen || s.application;
   const live = s.state === "live";
   const st = s.stats;
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
@@ -55,13 +59,13 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
   return (
     <>
       {!appLocked && (
-        <SessionToolbar fullscreen={fullscreen} popout>
+        <SessionToolbar fullscreen={floating} popout>
           <span className={`dot ${s.state}`} />
           <span className="popout-title ellipsis" title={title}>{title}</span>
           <span className="popout-stats">
             {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
           </span>
-          <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} />
+          {!s.application && <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} />}
           <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen)} />
           <button
             className="tb-btn"
@@ -99,6 +103,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           </div>
         </div>
       )}
+      {!appLocked && live && s.application && <ApplicationStatus s={s} />}
       {!appLocked && live && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
     </>
   );

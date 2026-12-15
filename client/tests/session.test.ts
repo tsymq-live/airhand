@@ -38,6 +38,7 @@ function fakeCanvas() {
 function fakePopout(w: number, h: number) {
   const p: any = {
     screen: { style: {}, addEventListener() {}, focus() {}, getBoundingClientRect: () => ({ left: 0, top: 0 }) },
+    root: { classList: { add() {} } },
     viewport: { w, h }, dpr: 1, closed: false, onClosed: null, onResize: null, onChange: null,
     focus() {},
     close() {
@@ -84,6 +85,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "privacy" ? [c.cmd, c.sid, c.on]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
+          : c.cmd === "application" ? [c.cmd, c.sid, c.window]
           : [c.cmd, c.sid],
         );
       },
@@ -1943,4 +1945,135 @@ test("Wayland 提示按是否已有显示器区分阻断与次级，且 Linux mi
   r.emit({ type: "notice", notice: { kind: "wayland" } });
   assert.deepEqual(plain(s.blockingNotice), { kind: "wayland" });
   assert.deepEqual(plain(s.toolbarNotices), []);
+});
+
+test("远程应用模式禁用音频、防窥、虚拟屏、剪贴板、手柄与游戏鼠标，并完整保留设备原偏好", async () => {
+  const r = createRealSession(
+    {
+      prefs: {
+        clipboardSync: true,
+        gamepad: true,
+        mouse: "game",
+        audio: true,
+        avSync: true,
+        privacy: true,
+        virtualDisplay: true,
+      },
+    },
+    { extra: { application: true } },
+  );
+  const s = r.session;
+  assert.equal(s.application, true);
+  assert.equal(s.viewOnly, false);
+  assert.equal(s.canCaptureKeyboard, false);
+  assert.equal(s.clipboardSync, false);
+  assert.equal(s.gamepadEnabled, false);
+  assert.equal(s.privacyWanted, false);
+  assert.equal(s.virtualDisplayWanted, false);
+  assert.equal(s.audioEnabled, false);
+  assert.equal(s.avSync, false);
+  assert.equal(s.mouseMode, "desktop");
+
+  const exported = s.exportPrefs();
+  assert.equal(exported.audio, true);
+  assert.equal(exported.avSync, true);
+  assert.equal(exported.clipboardSync, true);
+  assert.equal(exported.gamepad, true);
+  assert.equal(exported.mouse, "game");
+  assert.equal(exported.privacy, true);
+  assert.equal(exported.virtualDisplay, true);
+
+  await s.start();
+  assert.equal(r.connectCalls.length, 1);
+  assert.equal(r.connectCalls[0].opts.application, true);
+  assert.equal(r.connectCalls[0].opts.audio, false);
+  assert.deepEqual(plain(r.connectCalls[0].opts.view), []);
+
+  s.state = "live";
+  s.hostActions = ["ctrlAltDel"];
+  s.setClipboardSync(true);
+  s.setGamepadEnabled(true);
+  s.setPrivacy(true);
+  s.setVirtualDisplay(true);
+  s.setAudioEnabled(true);
+  s.setAvSync(true);
+  s.setMouseMode("game");
+  s.sendSystem("ctrlAltDel");
+  assert.deepEqual(
+    plain(r.commands.filter((c: any) => ["clipboardSync", "privacy", "virtualDisplay", "audio", "system"].includes(c.cmd))),
+    [],
+  );
+  assert.equal(s.audioEnabled, false);
+  assert.equal(s.avSync, false);
+  assert.equal(s.mouseMode, "desktop");
+});
+
+test("应用会话：不选屏，弹窗被拦截时在标签内接收，关闭目标和重连不会恢复旧窗口", async () => {
+  const attempts: any[] = [];
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    attempts.push(opts);
+    return { sid: 7, resume: [], hostName: "PC", hostOs: "Windows" };
+  });
+  const s = h.session;
+  const canvases: any[] = [];
+  Object.assign(s.screen, { appendChild() {}, replaceChildren() {} });
+  Object.assign(s, {
+    application: true, audioEnabled: false, clipboardSync: false, foreground: true,
+    scaleMode: "fit", hostPlatform: "windows", appLocked: false,
+    appWindows: [], appWindow: null, appState: null, appFirstSeq: undefined, appReady: false, appPopupBlocked: false, appSeparate: false,
+    canvases: [Object.assign(s.canvases[0], { remove() {} })],
+    newCanvas(home: any) { const c: any = Object.assign(fakeCanvas(), { remove() {} }); c.home = home; return c; },
+    input: { mode: "desktop", interactive: false, reset() {}, releaseAll() {}, setRemoteCursorHidden() {} },
+    applyCursor() {}, popOut: () => false, viewport: { w: 800, h: 600 },
+    hostEl: { getBoundingClientRect: () => ({ width: 800, height: 600 }) },
+  });
+  s.view.addCanvas = (_i: number, c: any, seq: number) => canvases.push([c.home, seq]);
+  await s.start();
+  s.state = "live";
+  const w = { id: 12, title: "Editor", width: 1600, height: 1200 };
+  const report = (state: string, windows = [w], firstSeq = 4) =>
+    h.event({ type: "applications", windows, firstSeq, state });
+  report("choose");
+  s.selectApplication(99, true);
+  assert.equal(s.appWindow, null);
+  assert.equal(h.calls.some((c) => c[0] === "view" || c[0] === "application"), false);
+  s.selectApplication(12, true);
+  assert.equal(s.appPopupBlocked, true);
+  assert.deepEqual(h.calls.at(-1), ["application", 7, 12]);
+  assert.equal(s.appInteractive, false);
+  report("active");
+  assert.deepEqual(canvases, [[null, 4]]);
+  assert.deepEqual(h.calls.at(-1), ["view", 7, [{ display: 0, maxShort: 600 }]]);
+  s.appReady = true;
+  assert.equal(s.appInteractive, true);
+  assert.equal(s.canCaptureKeyboard, true);
+  report("minimized");
+  assert.equal(s.appInteractive, false);
+  report("active", [{ ...w, title: "Saved" }]);
+  assert.equal(s.appWindow.title, "Saved");
+  assert.equal(canvases.length, 1, "更改标题不重建解码器");
+  const p = fakePopout(1600, 1200);
+  s.attachPopout(s.displays[0].name, p);
+  assert.deepEqual(canvases.at(-1), [p, 4], "唯一的一路可以放在独立窗口");
+  p.close();
+  assert.deepEqual(canvases.at(-1), [null, 4]);
+  report("closed", [], 0);
+  assert.equal(s.appWindow, null);
+  assert.equal(s.appInteractive, false);
+  report("active");
+  assert.equal(s.appWindow, null, "过期状态不能恢复已经关闭的窗口");
+  report("choose");
+  s.selectApplication(12, false);
+  report("active", [w], 30);
+  s.listApplications();
+  assert.deepEqual(h.calls.at(-1), ["application", 7, null]);
+  assert.equal(s.appInteractive, false);
+  await s.start();
+  assert.equal(attempts.length, 2);
+  for (const opts of attempts) {
+    assert.equal(opts.application, true);
+    assert.equal(opts.audio, false);
+    assert.deepEqual(plain(opts.view), []);
+  }
+  assert.equal(s.appWindow, null);
 });

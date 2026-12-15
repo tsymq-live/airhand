@@ -62,6 +62,7 @@ enum Messages {
         case "peerIncompatible":
             return (p.peer ?? 0) > (p.ours ?? 0) ? L.t("problem_peer_incompatible_update_app") : L.t("problem_peer_incompatible_update_peer")
         case "terminalUnavailable": return L.t("problem_terminal_unavailable")
+        case "applicationUnavailable": return L.t("problem_application_unavailable")
         case "remoteControlDisabled": return L.t("problem_remote_control_disabled")
         case "doNotDisturb": return L.t("problem_do_not_disturb")
         case "hostEnded": return L.t("problem_host_ended")

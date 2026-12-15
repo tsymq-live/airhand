@@ -166,7 +166,7 @@ fn notice(n: Notice) -> HostMsg {
     HostMsg::Notice(Some(n))
 }
 
-fn fallback_display() -> DisplayInfo {
+pub(super) fn fallback_display() -> DisplayInfo {
     DisplayInfo {
         index: 0,
         name: String::new(),
@@ -214,16 +214,25 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         },
         |admitted, senders| {
             let identity = (gate.clone(), ip, admitted.clone());
-            if admitted.mode == airhand_proto::handshake::SessionMode::Terminal {
+            use airhand_proto::handshake::SessionMode;
+            if admitted.mode == SessionMode::Terminal {
                 return Either::Right(super::terminal::TerminalSession::new(
                     session_id,
                     senders.out,
                     identity,
                 ));
             }
-            let view_only = admitted.mode == airhand_proto::handshake::SessionMode::ViewOnly;
+            #[cfg(windows)]
+            if admitted.mode == SessionMode::Application {
+                return Either::Left(Either::Right(super::application::Application::new(
+                    session_id, senders, slot, identity,
+                )));
+            }
+            let view_only = admitted.mode == SessionMode::ViewOnly;
             let mut desktop = Desktop::new(session_id, senders, slot, admitted.key, view_only);
             desktop.identity = Some(identity);
+            #[cfg(windows)]
+            let desktop = Either::Left(desktop);
             Either::Left(desktop)
         },
     )
@@ -1075,7 +1084,7 @@ impl Platform for Desktop {
                 }
                 self.screens.set_virtual_display(on, width, height);
             }
-            Request::Terminal(_) => {}
+            Request::Terminal(_) | Request::Application(_) => {}
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {

@@ -11,6 +11,9 @@ const mk = (ch: ReactNode) => (p: P) => base(p, ch);
 const win = (ch: ReactNode) => <svg width={10} height={10} viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth={1} aria-hidden>{ch}</svg>;
 
 export const IconPlus = mk(<path d="M12 5v14M5 12h14" />);
+export const IconAppWindow = mk(<><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M3 9h18M6 6.5h.5M9 6.5h.5" /></>);
+export const IconArrowLeft = mk(<path d="M19 12H5M11 6l-6 6 6 6" />);
+export const IconArrowRight = mk(<path d="M5 12h14M13 6l6 6-6 6" />);
 export const IconTerminal = mk(<><rect x="3" y="4.5" width="18" height="15" rx="2.5" /><path d="M7 9.5l3 2.5-3 2.5M12.5 15h4.5" /></>);
 export const IconMouse = mk(<><rect x="6" y="3" width="12" height="18" rx="6" /><path d="M12 7v4" /></>);
 export const IconPointer = mk(<path d="M6 3.5v15l4.2-4.1 2.9 6.4 2.6-1.2-2.9-6.3h5.7z" />);

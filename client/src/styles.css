@@ -2091,7 +2091,7 @@ kbd {
 .pairing-input:focus { border-color: var(--md-primary); background: #ffffff; box-shadow: 0 0 0 3px rgba(24, 166, 84, 0.14); }
 .pairing-input.invalid:not(:focus) { border-color: var(--md-error); background: var(--md-error-container); }
 .preset-desc { color: var(--md-on-surface-muted); padding: 0 2px; }
-.nt-actions { display: flex; gap: 10px; margin-top: 2px; }
+.nt-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 2px; }
 .nt-actions .primary-btn { flex: 1; min-width: 0; }
 .nt-known {
   display: inline-flex;
@@ -2554,7 +2554,7 @@ kbd {
 }
 .popout.immersive { background: #000; }
 .popout-stage { position: absolute; inset: var(--popout-bar-h) 0 0 0; }
-.popout.immersive .popout-stage { top: 0; }
+.popout.immersive .popout-stage, .popout.application .popout-stage { top: 0; }
 .popout-ui {
   position: absolute;
   inset: 0;
@@ -2562,7 +2562,7 @@ kbd {
   z-index: 5;
 }
 .popout-ui > :not(.lock-hint) { pointer-events: auto; }
-.popout:not(.immersive) .popout-ui .stage-overlay { top: var(--popout-bar-h); }
+.popout:not(.immersive):not(.application) .popout-ui .stage-overlay { top: var(--popout-bar-h); }
 .popout-bar {
   position: absolute;
   top: 0;
@@ -4763,4 +4763,121 @@ input[type="range"].settings-range {
     min-height: 260px;
     max-height: none;
   }
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.app-picker {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  overflow: auto;
+  background: var(--stage-bg);
+  z-index: 4;
+}
+
+.app-chooser {
+  width: min(520px, 100%);
+  max-height: min(620px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  background: var(--md-surface);
+  color: var(--md-on-surface);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--elev-3);
+}
+
+.app-chooser header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.app-chooser header h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.app-chooser p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.app-filter input {
+  width: 100%;
+}
+
+.app-result {
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: auto;
+  max-height: 320px;
+}
+
+.app-list button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--md-surface-container);
+  border: 1px solid transparent;
+  color: var(--md-on-surface);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+
+.app-list button:hover:not(:disabled) {
+  background: var(--md-surface-high);
+  border-color: var(--md-outline-variant);
+}
+
+.app-list button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.app-location {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--md-outline-variant);
+  font-size: 13px;
+}
+
+.app-activate {
+  cursor: pointer;
 }

@@ -27,6 +27,7 @@ Airhand Plus 将**被控端**与**控制端**合二为一，通过自建**中转
 - **macOS 被控端**：ScreenCaptureKit + VideoToolbox、接电源合盖虚拟屏、可选暂停 AWDL 消除 Wi-Fi 周期卡顿、三层防窥遮挡。
 - **多节点中继、账号与管理后台**：`airhand-server` 支持 `full` / `control` / 无状态 `relay` 模式；内置 HTTP/HTTPS 控制面（`TCP 8091`）在根路径 `/` 提供软件官网，并在 `/manage` 提供账号注册登录（开放/邀请/仅管理员、Google/GitHub/微信 OAuth、邮箱验证码）、主机绑定（支持同账号免配对）、云端分组、游客限速与翡翠绿主题管理后台。
 - **控制台与网页控制台**：多标签与多屏总览 React 界面（`client/`），支持**仅观看**会话（不发送键鼠/剪贴板/文件操作）、独立窗口弹出、单设备偏好云同步、四级可静音提示，以及容器化**网页控制台**（`TCP 8090`，按浏览器隔离会话）。
+- **远程应用**：从桌面版或网页控制台选择一个 Windows 10（1903+）/ 11 被控端上已打开的程序窗口，在本地独立窗口中操作，不传整个桌面（[详细说明](docs/usage.zh-CN.md#远程应用)）。
 - **远程终端**：从电脑或手机直接打开被控端当前登录用户的命令行（`claude`、`codex` 等），不传画面、断线保留 30 分钟。
 - **声音、麦克风、USB 键鼠与手柄**：48 kHz Opus 系统声音（RED 冗余 + 自适应抖动缓冲 + 可选音画同步）；控制端麦克风（`Airhand Plus Microphone`，通过 `airhand-dock`/usbip-win2、Core Audio tap 或 PipeWire）；Windows 支持经 `airhand-dock`/usbip-win2 接入虚拟 USB HID 键鼠并保留 `SendInput` 兜底；有线 Xbox 360 手柄与震动回传（含手机端屏幕手柄）。
 - **安全与工具**：端到端加密（Noise + AES-256-GCM）、TLS 1.3 指纹固定/TOFU、固定控制码、防爆破限速、剪贴板文本/截图与图片双向同步及按需文件/文件夹传输、系统快捷键、自动更新、中英双语与干净卸载。

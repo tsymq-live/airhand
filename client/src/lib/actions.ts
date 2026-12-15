@@ -69,6 +69,7 @@ export interface OpenOptions {
   os?: string;
   overrideQuality?: boolean;
   viewOnly?: boolean;
+  application?: boolean;
 }
 
 const padNumCode = (n: number) => (n > 0 ? String(n).padStart(6, "0") : "");
@@ -228,8 +229,9 @@ export function ensureDecodersReady(): Promise<Codec[]> {
 }
 
 export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions = {}): Promise<void> {
-  const viewOnly = Boolean(opts.viewOnly);
-  const mode = viewOnly ? "viewOnly" : "desktop";
+  const application = Boolean(opts.application);
+  const viewOnly = !application && Boolean(opts.viewOnly);
+  const mode = application ? "application" : viewOnly ? "viewOnly" : "desktop";
   if (api.remoteWindow && !isRemoteWindow()) {
     if (store.get().draft?.busy) return;
     store.patchDraft({ busy: true, error: null, mode });
@@ -242,8 +244,8 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     return;
   }
   const st = store.get();
-  // 仅观看绝不能复用能操作的标签。
-  const dup = st.sessions.filter(isDesktop).find((s) => s.code === code && s.viewOnly === viewOnly);
+  // 可以同时打开同一台电脑的不同应用；仅观看绝不能复用能操作的标签。
+  const dup = !application && st.sessions.filter(isDesktop).find((s) => !s.application && s.code === code && s.viewOnly === viewOnly);
   if (dup) {
     if (st.view === "new") store.closeDraft();
     store.setView(dup.id);
@@ -269,7 +271,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     effectiveSettings,
     sessionSaved,
     opts.pairing,
-    viewOnly ? { viewOnly: true } : undefined,
+    application ? { application: true } : viewOnly ? { viewOnly: true } : undefined,
   );
   pending = s;
   try {
@@ -296,9 +298,9 @@ export async function openVirtualScreen(
   source: RemoteSession,
   resolution?: { width: number; height: number },
 ): Promise<void> {
-  if (source.viewOnly) return;
+  if (source.viewOnly || source.application) return;
   const st = store.get();
-  if (st.sessions.filter((x) => isDesktop(x) && x.code === source.code).length >= MAX_VIRTUAL_SESSIONS_PER_HOST) {
+  if (st.sessions.filter((x) => isDesktop(x) && !x.application && x.code === source.code).length >= MAX_VIRTUAL_SESSIONS_PER_HOST) {
     return;
   }
   const signedIn = Boolean(st.account?.signedIn);
@@ -397,9 +399,10 @@ export async function openRemoteRequest(req: RemoteOpenRequest): Promise<void> {
   }
   const opts: OpenOptions = req.opts ?? {};
   if (req.kind === "desktop") {
-    const viewOnly = Boolean(opts.viewOnly);
+    const application = Boolean(opts.application);
+    const viewOnly = !application && Boolean(opts.viewOnly);
     const st = store.get();
-    const dup = st.sessions.filter(isDesktop).find((s) => s.code === req.code && s.viewOnly === viewOnly);
+    const dup = !application && st.sessions.filter(isDesktop).find((s) => !s.application && s.code === req.code && s.viewOnly === viewOnly);
     if (dup) {
       store.setView(dup.id);
       if (dup.state === "closed") {
@@ -419,7 +422,7 @@ export async function openRemoteRequest(req: RemoteOpenRequest): Promise<void> {
       effectiveSettings,
       sessionSaved,
       opts.pairing,
-      viewOnly ? { viewOnly: true } : undefined,
+      application ? { application: true } : viewOnly ? { viewOnly: true } : undefined,
     );
     s.onConnected = rememberSession;
     s.onPrefsChange = rememberPrefs;
@@ -509,6 +512,8 @@ export function closeTab(view: string) {
 export function reopenLast() {
   const r = store.get().recent[0];
   if (!r) return;
+  const reopenOpts: OpenOptions =
+    r.mode === "application" ? { application: true } : r.mode === "viewOnly" ? { viewOnly: true } : {};
   if (isRemoteWindow()) {
     void openRemoteRequest(
       r.settings && r.mode !== "terminal"
@@ -516,7 +521,7 @@ export function reopenLast() {
             kind: "desktop",
             code: r.code,
             settings: r.settings,
-            ...(r.mode === "viewOnly" ? { opts: { viewOnly: true } } : {}),
+            ...(Object.keys(reopenOpts).length ? { opts: reopenOpts } : {}),
           }
         : { kind: "terminal", code: r.code },
     );
@@ -524,7 +529,7 @@ export function reopenLast() {
   }
   store.newTab();
   if (r.settings && r.mode !== "terminal") {
-    void openSession(r.code, r.settings, r.mode === "viewOnly" ? { viewOnly: true } : {});
+    void openSession(r.code, r.settings, reopenOpts);
   } else {
     void openTerminal(r.code);
   }
@@ -550,7 +555,7 @@ export function applySyncedDevices(list: SavedDevice[]) {
   store.setDevices(sorted, true);
   const pinByCode = new Map(sorted.map((d) => [d.code, d.unlockPin && devices.isValidUnlockPin(d.unlockPin) ? d.unlockPin : null]));
   for (const s of store.get().sessions) {
-    if (isDesktop(s) && !s.viewOnly && pinByCode.has(s.code)) {
+    if (isDesktop(s) && !s.viewOnly && !s.application && pinByCode.has(s.code)) {
       s.setUnlockPin(pinByCode.get(s.code) ?? null);
     }
   }
@@ -783,7 +788,7 @@ export function rememberSession(s: RemoteSession) {
     resume: s.resumeToken,
     quality: s.settings,
     hostKey: s.hostKey,
-    mouse: s.viewOnly ? undefined : s.mouseMode,
+    mouse: s.viewOnly || s.application ? undefined : s.mouseMode,
     swapCtrlCommand: s.swapCtrlCommand,
     ...(desktopPrefs !== undefined ? { prefs: desktopPrefs } : {}),
   };
@@ -895,7 +900,7 @@ export function rememberPrefs(s: RemoteSession) {
   setDevices(
     devices.patchDevice(store.get().devices, s.code, {
       quality: s.settings,
-      mouse: s.mouseMode,
+      ...(s.viewOnly || s.application ? {} : { mouse: s.mouseMode }),
       swapCtrlCommand: s.swapCtrlCommand,
       ...(desktopPrefs !== undefined ? { prefs: desktopPrefs } : {}),
     }),
@@ -1025,7 +1030,7 @@ export function handleConsoleShortcut(e: KeyboardEvent, allowDuringLive = false)
   const st = store.get();
   if (st.confirm || st.appLocked) return false;
   const active = st.sessions.find((s) => s.id === st.view);
-  if (!allowDuringLive && active?.state === "live" && !(isDesktop(active) && active.viewOnly)) return false;
+  if (!allowDuringLive && active?.state === "live" && !(isDesktop(active) && (active.viewOnly || (active.application && !active.appInteractive)))) return false;
   const key = e.key.toLowerCase();
   if (e.key === "Tab" || e.key === "PageDown" || e.key === "PageUp") {
     store.cycle(e.shiftKey || e.key === "PageUp" ? -1 : 1);

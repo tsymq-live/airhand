@@ -87,6 +87,7 @@ export class RemoteInput {
 
   onModeChange: (() => void) | null = null;
   onMouseMode: ((mode: MouseMode) => void) | null = null;
+  allowGame = true;
   onPaste: ((e: ClipboardEvent) => void) | null = null;
   onReleaseAll: (() => void) | null = null;
 
@@ -487,7 +488,7 @@ export class RemoteInput {
       }
       const code = physicalCode(e);
       if (!code) return;
-      if (isLockShortcut(e)) {
+      if (this.allowGame && isLockShortcut(e)) {
         e.preventDefault();
         e.stopPropagation();
         if (!e.repeat) this.toggleGame();

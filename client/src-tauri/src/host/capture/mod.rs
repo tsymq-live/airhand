@@ -1,5 +1,7 @@
 #[cfg(windows)]
 mod dxgi;
+#[cfg(windows)]
+pub(crate) mod window;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod overlay;
 #[cfg(target_os = "macos")]
@@ -395,6 +397,8 @@ trait Capturer {
 #[derive(Clone)]
 pub(super) enum Source {
     Display(u8),
+    #[cfg(windows)]
+    Window(Arc<window::Target>),
     #[cfg(target_os = "linux")]
     Wayland(Arc<super::wayland::Session>, u8),
 }
@@ -558,6 +562,8 @@ impl Source {
     pub(super) fn index(&self) -> u8 {
         match self {
             Self::Display(i) => *i,
+            #[cfg(windows)]
+            Self::Window(_) => 0,
             #[cfg(target_os = "linux")]
             Self::Wayland(_, i) => *i,
         }
@@ -566,6 +572,8 @@ impl Source {
     fn source_id(&self) -> u64 {
         match self {
             Self::Display(_) => 0,
+            #[cfg(windows)]
+            Self::Window(target) => target.source,
             #[cfg(target_os = "linux")]
             Self::Wayland(session, _) => session.id,
         }
@@ -574,6 +582,8 @@ impl Source {
     fn open(&self, fps: u8, max_short: u16, draw: bool) -> Result<Box<dyn Capturer>> {
         match self {
             Self::Display(i) => open(*i, fps, max_short, draw),
+            #[cfg(windows)]
+            Self::Window(target) => Ok(Box::new(window::WindowCapture::open(target.clone())?)),
             #[cfg(target_os = "linux")]
             Self::Wayland(session, i) => {
                 Ok(Box::new(wayland::PipeWireCapturer::open(session, *i)?))
@@ -684,6 +694,12 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                         cap.insert(c)
                     }
                     Err(e) => {
+                        #[cfg(windows)]
+                        if let Source::Window(target) = &source {
+                            warn!("can't capture the selected window: {e:#}");
+                            target.fail();
+                            break;
+                        }
                         failures += 1;
                         if failures == 1 || failures.is_multiple_of(20) {
                             warn!(screen = index, "can't open capture: {e:#}");
@@ -746,6 +762,13 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 }
             }
             Err(e) => {
+                #[cfg(windows)]
+                if let Source::Window(target) = &source {
+                    // 不按句柄重新打开：这个窗口可能已经销毁、句柄被另一个窗口复用了。
+                    warn!("window capture interrupted: {e:#}");
+                    target.fail();
+                    break;
+                }
                 info!(screen = index, "capture interrupted, reopening: {e:#}");
                 cap = None;
                 pool = FramePool::default();

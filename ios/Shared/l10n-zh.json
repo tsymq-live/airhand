@@ -414,6 +414,7 @@
   "problem_peer_incompatible_update_app": "版本不兼容：对方较新，请更新本机 Airhand Plus",
   "problem_peer_incompatible_update_peer": "版本不兼容：对方较旧，请对方更新 Airhand Plus",
   "problem_terminal_unavailable": "对方未开启远程终端或设备不支持",
+  "problem_application_unavailable": "对方设备不支持远程应用。",
   "problem_remote_control_disabled": "对方已关闭“允许远程控制本机”",
   "problem_do_not_disturb": "对方处于勿扰时段",
   "terminal": "终端",

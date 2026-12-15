@@ -634,6 +634,10 @@ impl Flow {
     pub fn ack_stalled(&self) -> bool {
         self.state.lock().unwrap().ack_stalled()
     }
+    /// Stop the old encoder before taking this boundary, then start the new one.
+    pub fn next_seq(&self) -> u32 {
+        self.state.lock().unwrap().sent.wrapping_add(1)
+    }
     pub fn stopped(&self) {
         self.state.lock().unwrap().stopped();
         self.cv.notify_all();

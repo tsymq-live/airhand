@@ -11,9 +11,9 @@ use crate::secure::Sealer;
 use crate::transport::write_lane;
 use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
-    ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer, DisplayInfo, GamepadSupport,
-    HostMsg, MAX_GAMEPADS, MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction,
-    VideoReport,
+    AppWindow, ApplicationState, ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer,
+    DisplayInfo, GamepadSupport, HostMsg, MAX_GAMEPADS, MicState, Notice, Platform, PrivacyState,
+    REPORT_EVERY, SystemAction, VideoReport,
 };
 use airhand_proto::terminal::{MAX_INPUT, TermError, TermEvent, TermRequest};
 use airhand_proto::{MAX_STREAMS, datagram};
@@ -223,6 +223,11 @@ pub enum SessionEvent {
         displays: Vec<DisplayInfo>,
         current: u8,
         shown: Vec<u8>,
+    },
+    Applications {
+        state: ApplicationState,
+        windows: Vec<AppWindow>,
+        first_seq: u32,
     },
     Stats {
         fps: f32,
@@ -779,6 +784,22 @@ pub(super) async fn run(
                         displays,
                         current,
                         shown,
+                    })
+                    .map_err(|_| ui_closed())?;
+                }
+                HostMsg::Applications {
+                    state,
+                    windows,
+                    first_seq,
+                } => {
+                    out.event(SessionEvent::Applications {
+                        state: if state.is_known() {
+                            state
+                        } else {
+                            ApplicationState::Failed
+                        },
+                        windows,
+                        first_seq,
                     })
                     .map_err(|_| ui_closed())?;
                 }

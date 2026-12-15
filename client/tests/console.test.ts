@@ -719,3 +719,59 @@ test("Worker：收到 suspend 时解绑通道、以 1000 关闭 WebSocket 并忽
   savedOnClose?.();
   assert.equal(w.posted.length, count);
 });
+
+test("Worker：canvas 带 firstSeq 时丢弃旧 VIDEO 和 RAW_VIDEO 帧但仍确认 seq，从 firstSeq 起恢复渲染并携带 size.firstSeq", async () => {
+  const w = workerHarness();
+  w.toWorker({ t: "open", url: "ws://127.0.0.1:1/token" });
+  const ws = w.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+
+  const canvas = () => ({ width: 16, height: 9, getContext: () => ({}) });
+  w.toWorker({ t: "view", id: 1, canvas: canvas() });
+  w.toWorker({ t: "bind", ch: 3, id: 1 });
+  w.toWorker({ t: "sid", ch: 3, sid: 7 });
+
+  w.toWorker({ t: "canvas", id: 1, stream: 0, canvas: canvas(), firstSeq: 10 });
+  const sent = () => ws.sent.filter((d: unknown) => typeof d === "string").map((d: string) => JSON.parse(d));
+  assert.deepEqual(sent(), [{ cmd: "keyframe", sid: 7 }]);
+
+  ws.onmessage({ data: packet(3, media.VIDEO, 8) });
+  ws.onmessage({ data: packet(3, media.VIDEO, 9) });
+  assert.deepEqual(w.players[1].pushed, []);
+  await new Promise((r) => setTimeout(r, ACK_INTERVAL_MS + 20));
+  assert.deepEqual(acks(ws).at(-1), [...new Uint8Array(ackMessage(7, 9))]);
+
+  ws.onmessage({ data: packet(3, media.VIDEO, 10) });
+  assert.deepEqual(w.players[1].pushed, [10]);
+  w.players[1].options.resized(800, 600);
+  assert.deepEqual(plain(w.posted.at(-1)!.m), { t: "size", id: 1, stream: 0, w: 800, h: 600, firstSeq: 10 });
+
+  w.toWorker({ t: "canvas", id: 1, stream: 0, canvas: canvas(), firstSeq: 80 });
+  const rawPkt = (seq: number) => {
+    const b = new Uint8Array(4 + media.RAW_HEADER_LEN + 6);
+    const dv = new DataView(b.buffer);
+    dv.setUint32(0, 3, true);
+    b[4] = media.RAW_VIDEO;
+    b[5] = 0;
+    b[6] = media.RAW_PIX_NV12;
+    b[7] = 1;
+    dv.setUint32(8, seq, true);
+    dv.setBigUint64(12, 8888n, true);
+    dv.setUint32(20, 4, true);
+    dv.setUint32(24, 2, true);
+    dv.setUint32(28, 4, true);
+    dv.setUint32(32, 2, true);
+    b.set([1, 2, 3, 4, 5, 6], 4 + media.RAW_HEADER_LEN);
+    return b.buffer;
+  };
+
+  ws.onmessage({ data: rawPkt(77) });
+  assert.deepEqual(w.players[2].raw, []);
+  await new Promise((r) => setTimeout(r, ACK_INTERVAL_MS + 20));
+  assert.deepEqual(acks(ws).at(-1), [...new Uint8Array(ackMessage(7, 77, 0))]);
+
+  ws.onmessage({ data: rawPkt(80) });
+  assert.equal(w.players[2].raw.length, 1);
+  assert.equal((w.players[2].raw[0] as any)[0].seq, 80);
+});

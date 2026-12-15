@@ -118,6 +118,8 @@ pub enum Request {
     Settings(QualitySettings),
     Keyframe(Option<(u8, u32)>),
     View(Vec<StreamView>),
+    /// 应用会话：选择窗口，或返回窗口列表。
+    Application(Option<u32>),
     Clipboard(String),
     ClipboardFiles(crate::files::RemoteOffer),
     Audio(bool),
@@ -141,6 +143,7 @@ impl std::fmt::Debug for Request {
             Self::Settings(v) => f.debug_tuple("Settings").field(v).finish(),
             Self::Keyframe(v) => f.debug_tuple("Keyframe").field(v).finish(),
             Self::View(v) => f.debug_tuple("View").field(v).finish(),
+            Self::Application(v) => f.debug_tuple("Application").field(v).finish(),
             Self::Clipboard(v) => f.debug_tuple("Clipboard").field(v).finish(),
             Self::ClipboardFiles(v) => f.debug_tuple("ClipboardFiles").field(v).finish(),
             Self::Audio(v) => f.debug_tuple("Audio").field(v).finish(),
@@ -454,17 +457,18 @@ async fn drive<P: Platform>(
         return Ok(());
     }
     let view_only = admitted.mode == SessionMode::ViewOnly;
+    let application = admitted.mode == SessionMode::Application;
     incoming.set_acks(platform.acks());
-    if !view_only && let Some(mic) = platform.mic() {
+    if !view_only && !application && let Some(mic) = platform.mic() {
         incoming.set_mic(mic);
     }
     platform
         .start(Start {
             settings: admitted.settings,
-            audio: admitted.audio,
+            audio: !application && admitted.audio,
             view: admitted.view.clone(),
-            privacy: !view_only && admitted.privacy,
-            virtual_display: if view_only {
+            privacy: !view_only && !application && admitted.privacy,
+            virtual_display: if view_only || application {
                 None
             } else {
                 admitted.virtual_display

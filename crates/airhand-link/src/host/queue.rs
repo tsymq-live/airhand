@@ -63,6 +63,7 @@ impl Place {
             | HostMsg::Privacy { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Files(_)
+            | HostMsg::Applications { .. }
             | HostMsg::Terminal(_)
             | HostMsg::VirtualDisplay { .. }
             | HostMsg::Unlock { .. } => queued(None),

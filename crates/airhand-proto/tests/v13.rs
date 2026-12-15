@@ -323,6 +323,20 @@ fn signal_and_handshake_layout() {
             name: "PC".into(),
             os: "W".into(),
             settings: QualitySettings::default(),
+            audio: false,
+            view: vec![],
+            privacy: false,
+            mode: SessionMode::Application,
+            virtual_display: None,
+        },
+        "8803625043615786181e190fa0190438f500f4f480f402",
+    );
+    golden(
+        ControllerIntro {
+            version: SESSION_VERSION,
+            name: "PC".into(),
+            os: "W".into(),
+            settings: QualitySettings::default(),
             audio: true,
             view: vec![],
             privacy: false,
@@ -379,6 +393,13 @@ fn signal_and_handshake_layout() {
             refused: Some(Refusal::TerminalUnavailable),
         },
         "820302",
+    );
+    golden(
+        HostVerdict {
+            version: SESSION_VERSION,
+            refused: Some(Refusal::ApplicationUnavailable),
+        },
+        "820305",
     );
 }
 
@@ -659,6 +680,25 @@ fn multi_display_formats_keep_their_wire_encoding() {
     assert_eq!(
         hex(&framing::to_vec(&mv)),
         "8200820081820083fa3f000000fa3e80000001"
+    );
+}
+
+#[test]
+fn application_session_messages() {
+    golden(ControllerMsg::Application { id: None }, "821080");
+    golden(ControllerMsg::Application { id: Some(7) }, "82108107");
+    golden(
+        HostMsg::Applications {
+            state: ApplicationState::Active,
+            windows: vec![AppWindow {
+                id: 7,
+                title: "Test".into(),
+                width: 800,
+                height: 600,
+            }],
+            first_seq: 12,
+        },
+        "8213830381840764546573741903201902580c",
     );
 }
 

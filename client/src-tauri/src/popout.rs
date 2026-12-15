@@ -31,10 +31,17 @@ pub fn on_new_window(
         warn!(count = open_popouts, "too many popout windows open");
         return NewWindowResponse::Deny;
     }
+    let application = label.starts_with("popout-app-");
+    let size = features.size().filter(|_| application);
+    let (min_w, min_h) = if application {
+        (260., 160.)
+    } else {
+        (480., 300.)
+    };
     let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(blank()))
         .window_features(features)
         .title("Airhand Plus")
-        .min_inner_size(480.0, 300.0)
+        .min_inner_size(min_w, min_h)
         .visible(false)
         .disable_drag_drop_handler()
         .background_color(Color(5, 6, 10, 255))
@@ -46,7 +53,7 @@ pub fn on_new_window(
     let builder = builder.incognito(true);
     match builder.build() {
         Ok(window) => {
-            place(app, &window);
+            place(app, &window, size);
             let _ = window.show();
             let _ = window.set_focus();
             NewWindowResponse::Create { window }
@@ -91,7 +98,7 @@ pub fn close_all(app: &AppHandle) {
     }
 }
 
-fn place(app: &AppHandle, window: &WebviewWindow) {
+fn place(app: &AppHandle, window: &WebviewWindow, size: Option<tauri::LogicalSize<f64>>) {
     let monitors = window.available_monitors().unwrap_or_default();
     let console = app
         .get_webview_window(crate::REMOTE)
@@ -115,8 +122,22 @@ fn place(app: &AppHandle, window: &WebviewWindow) {
         return;
     };
     let area = target.work_area();
-    let w = (f64::from(area.size.width) * SHARE).round() as u32;
-    let h = (f64::from(area.size.height) * SHARE).round() as u32;
+    let (w, h) = match size {
+        Some(s) if s.width > 0. && s.height > 0. => {
+            let scale = target
+                .scale_factor()
+                .min(f64::from(area.size.width) * 0.9 / s.width)
+                .min(f64::from(area.size.height) * 0.85 / s.height);
+            (
+                (s.width * scale).round() as u32,
+                (s.height * scale).round() as u32,
+            )
+        }
+        _ => (
+            (f64::from(area.size.width) * SHARE).round() as u32,
+            (f64::from(area.size.height) * SHARE).round() as u32,
+        ),
+    };
     let x = area
         .position
         .x

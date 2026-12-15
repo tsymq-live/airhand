@@ -96,6 +96,7 @@ System uninstall deletes all app-private files ([Where the data is stored](andro
 Tray → **Show main window** (or double-click Windows tray icon). Browser-style draggable tabs + **Multi-screen overview** (≥2 sessions), **New connection** (`+` / `Ctrl+T`), **Accounts & cloud sync** (password/ticket/OAuth, host binding, groups, live status, guest throttling notice), and **My devices** (one-click reconnect, offline auto-wait). Shortcuts: `Ctrl+W` close, `Ctrl+Tab`/`1–9` switch, `Ctrl+Shift+T` reopen; fullscreen hides tab bar, reveals the sliding toolbar at your chosen edge (top by default, shrinking to a short line at the edge when moved away; configurable to top/bottom/left/right via the position button next to **Exit full screen** or **Settings → General**, shared across remote desktops, terminals, and separate display windows), and locks OS shortcuts where supported.
 - **Windowed system shortcuts (Windows desktop app)**: open **Send shortcut → Send system shortcuts to remote**, pick **When the remote screen has focus**, and click the remote screen to forward `Win` / `Alt+Tab` while windowed (toolbar/other-window focus or holding `Esc` 1 s releases; per connection and its popout windows). **Server status** pill lets you inspect/pin TOFU or change `server`/`server_fp` live.
 - **Control vs. View only**: Enter a control code or use a device menu to connect with full **Control** or **View only** (on desktop/web, **New connection** can remember the desktop mode preference without affecting **Terminal**). View-only sessions mark both host and controller as **View only** and block keyboard, mouse, touch, gamepad, clipboard sync/send, file transfer, microphone, remote speaker muting, privacy mode, and virtual display requests, while keeping display switching, separate display windows, view scaling, audio, and A/V sync available.
+- **Remote app**: From desktop or web, choose **Remote app** when connecting (or use a saved Windows device's app action or a live Windows desktop session toolbar's window icon) to control one open window on Windows in its own local window; see [Remote app](#remote-app).
 
 - **Quality & view**: Presets from Data saver (`720p/24/1.2M`) to Original (`native/60/30M`) or custom `15–120 fps`, `0.5–100 Mbps`, codec (`AV1 > HEVC > H.264`), adaptive bitrate; **View style** (`Fit window`, `1:1`, `150%–400%` zoom) with **Auto / Scrollbar / Edge scroll**; **Enhance** (Off/Low/Med/High WebGL2 Catmull-Rom + luma sharpening); **Swap Ctrl and ⌘ Command** per Mac host.
 - **Updates**: see [Updates](#updates); **Android / iOS**: see [Android](android.md#updates) / [iOS](ios.md#updates).
@@ -127,6 +128,18 @@ Toolbar shield (mobile menu switch) hides the remote desktop locally and by defa
 ### Gamepads
 
 Forwards up to 4 controllers (and mobile [Game keys](android.md#game-keys)) as wired Xbox 360 pads with rumble to Windows (`usbip-win2`, installed by default; skip with `/NOUSBIP`) and Linux (`vhci-hcd` or `/dev/uinput` udev rule `KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"`). Persists 30 s across drops.
+
+### Remote app
+
+From the desktop or web console, control **one already-open window** on a Windows host. Both ends need an updated Airhand Plus. The host needs Windows 10 (1903 or later) or 11 with Windows Graphics Capture support.
+
+1. On **Connect** or **New tab**, choose **Remote app**, enter the control code and pairing code if prompted, and select **Remote app** (or click the app action on a saved Windows device). The window icon in a live Windows desktop session toolbar starts a **separate** app session, leaving that desktop connected.
+2. Search by window title and click a result, or press Enter for a single match. Open an app on the host and click **Refresh** if needed. By default the app opens in a separate local window. Turn off **Open in a new window** to use the tab instead. Blocked popups also fall back to the tab.
+3. Move or minimize the local window using its title bar, or resize it to scale the picture. Closing the local window returns the picture to the tab; closing the tab disconnects. The close button **inside the picture** closes the actual remote window. Use **Switch app** in the tab to choose another window, or open more app sessions for the same host.
+
+An app session starts without streaming the desktop. It sends the list of window titles and sizes, then captures only the selected window, even if covered. You can restore a minimized remote window. Closing it, locking Windows, or reconnecting requires a fresh selection, never a fallback to the desktop. Separate menus, dialogs, and new windows aren't part of the picture; try selecting a titled dialog separately. Capture-protected windows may be unavailable or black.
+
+**This is a viewing mode, not an access restriction.** The app still runs on the remote PC and shares its mouse, keyboard, and foreground focus. If Windows denies activation, ask the host user to bring the window forward. System audio, A/V sync, clipboard sync, host mute, privacy mode, and virtual peripherals are off for app sessions. Only pair with controllers you trust to access the whole device.
 
 ### Remote terminal
 

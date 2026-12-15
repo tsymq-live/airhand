@@ -154,7 +154,7 @@ class ProtocolTest {
         assertEquals(1L shl 42, local.getLong("screen"))
         assertEquals(1L shl 39, local.getJSONObject("resume").getLong("offset"))
         assertEquals(
-            setOf("ack", "clipboardCleared", "mic", "unlockPin", "view"),
+            setOf("ack", "application", "clipboardCleared", "mic", "unlockPin", "view"),
             want.keys - setOf(
                 "input", "settings", "keyframe", "display", "audio", "hostMute", "clipboard", "clipboardSync", "privacy", "virtualDisplay", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",

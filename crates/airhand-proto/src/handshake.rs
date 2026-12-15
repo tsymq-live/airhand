@@ -213,13 +213,14 @@ pub enum DeviceAction {
     PowerMenu,
 }
 
-/// 第 7 项原来是终端开关。保留桌面（false）、终端（true）的编码，仅观看用整数 3，设备操作用 [5, 操作]：
+/// 第 7 项原来是终端开关。保留桌面（false）、终端（true）的编码，应用用 2，仅观看用整数 3，设备操作用 [5, 操作]：
 /// 不认识新模式的被控端必须解码失败，不能退回普通的桌面控制。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMode {
     #[default]
     Desktop,
     Terminal,
+    Application,
     /// 只看桌面、听声音。会话中不能切换为控制模式。
     ViewOnly,
     /// 仅限已配对或同账号绑定双方，解开本次握手的 Confirm 后执行一次，返回结果就结束。
@@ -235,6 +236,7 @@ impl<C> Encode<C> for SessionMode {
         match self {
             Self::Desktop => e.bool(false)?,
             Self::Terminal => e.bool(true)?,
+            Self::Application => e.u8(2)?,
             Self::ViewOnly => e.u8(3)?,
             Self::DeviceAction(action) => e.array(2)?.u8(5)?.encode(action)?,
         };
@@ -261,6 +263,7 @@ impl<'b, C> Decode<'b, C> for SessionMode {
             };
         }
         match d.u8()? {
+            2 => Ok(Self::Application),
             3 => Ok(Self::ViewOnly),
             _ => Err(minicbor::decode::Error::message("unknown session mode")),
         }
@@ -282,6 +285,7 @@ open_enum! {
         TerminalUnavailable = 2 => "terminalUnavailable",
         RemoteControlDisabled = 3 => "remoteControlDisabled",
         DoNotDisturb = 4 => "doNotDisturb",
+        ApplicationUnavailable = 5 => "applicationUnavailable",
     }
 }
 

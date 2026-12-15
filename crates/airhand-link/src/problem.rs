@@ -56,6 +56,8 @@ pub enum Problem {
     PeerIncompatible { peer: u16, ours: u16 },
     /// 要开远程终端，对方不提供：那台设备不支持（手机），或者对方的用户关掉了"允许远程终端"。不自动重连
     TerminalUnavailable,
+    /// 被控端不能单独采集一个窗口。
+    ApplicationUnavailable,
     /// 对方的用户关闭了"允许远程控制本机"。不自动重连
     RemoteControlDisabled,
     /// 对方现在处于勿扰时段（不接受新的远程控制请求）。不自动重连
@@ -115,6 +117,7 @@ impl Problem {
                 | Problem::PairingUnavailable
                 | Problem::PeerIncompatible { .. }
                 | Problem::TerminalUnavailable
+                | Problem::ApplicationUnavailable
                 | Problem::RemoteControlDisabled
                 | Problem::DoNotDisturb
         )
@@ -164,6 +167,9 @@ impl fmt::Display for Problem {
             ),
             Problem::TerminalUnavailable => {
                 f.write_str("the host doesn't offer a remote terminal (unsupported or turned off)")
+            }
+            Problem::ApplicationUnavailable => {
+                f.write_str("the host doesn't support remote applications")
             }
             Problem::RemoteControlDisabled => {
                 f.write_str("the host has disabled remote control")

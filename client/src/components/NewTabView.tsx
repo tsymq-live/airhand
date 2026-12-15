@@ -16,7 +16,7 @@ import { DEFAULT_PRESET, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, store, useSession, useStore, type Draft } from "../lib/store";
 import {
-  DeviceOsIcon, IconBolt, IconClose, IconExternalLink, IconEye, IconFolder, IconGridFilled,
+  DeviceOsIcon, IconAppWindow, IconBolt, IconClose, IconExternalLink, IconEye, IconFolder, IconGridFilled,
   IconLock, IconPlay, IconPlus, IconRefresh, IconSearch, IconTerminal, IconUser, IconWarn,
 } from "./Icons";
 
@@ -70,7 +70,7 @@ export function NewTabView() {
 
   const openSessions = useMemo(() => {
     const map = new Map<string, RemoteSession>();
-    for (const s of sessions) if (isDesktop(s) && !s.viewOnly && !map.has(s.code)) map.set(s.code, s);
+    for (const s of sessions) if (isDesktop(s) && !s.viewOnly && !s.application && !map.has(s.code)) map.set(s.code, s);
     return map;
   }, [sessions]);
 
@@ -166,12 +166,18 @@ export function NewTabView() {
     void openSession(code, quality, { ...buildCodeOpts(), viewOnly: true });
   };
 
+  const connectAppByCode = () => {
+    if (!ready || busy || !online) return;
+    const quality = knownDevice?.local?.quality ?? presetSettings(DEFAULT_PRESET, codec);
+    void openSession(code, quality, { ...buildCodeOpts(), application: true });
+  };
+
   const connectTerminalByCode = () => {
     if (!ready || busy || !online) return;
     void openTerminal(code, buildCodeOpts());
   };
 
-  const enter = () => (draft.mode === "terminal" ? connectTerminalByCode() : draft.mode === "viewOnly" ? connectViewOnlyByCode() : connectByCode());
+  const enter = () => (draft.mode === "terminal" ? connectTerminalByCode() : draft.mode === "application" ? connectAppByCode() : draft.mode === "viewOnly" ? connectViewOnlyByCode() : connectByCode());
 
   const connectRow = (row: UnifiedDevice) => {
     if (!row.code) return;
@@ -183,6 +189,12 @@ export function NewTabView() {
     if (!row.code) return;
     store.patchDraft({ pairing: "", error: null });
     void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), viewOnly: true });
+  };
+
+  const connectRowApp = (row: UnifiedDevice) => {
+    if (!row.code) return;
+    store.patchDraft({ pairing: "", error: null });
+    void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), application: true });
   };
 
   const connectRowTerminal = (row: UnifiedDevice) => {
@@ -330,11 +342,13 @@ export function NewTabView() {
                     busy={busy}
                     connectingDesktop={busy && draft.mode === "desktop" && code === row.code}
                     connectingViewOnly={busy && draft.mode === "viewOnly" && code === row.code}
+                    connectingApp={busy && draft.mode === "application" && code === row.code}
                     connectingTerminal={busy && draft.mode === "terminal" && code === row.code}
                     onlineServer={online}
                     locale={locale}
                     onConnect={() => connectRow(row)}
                     onViewOnly={() => connectRowViewOnly(row)}
+                    onApp={() => connectRowApp(row)}
                     onTerminal={() => connectRowTerminal(row)}
                   />
                 ))
@@ -498,6 +512,16 @@ export function NewTabView() {
                 type="button"
                 className="secondary-btn"
                 disabled={!ready || busy || !online}
+                title={t("connect.applicationTip")}
+                onClick={connectAppByCode}
+              >
+                {busy && draft.mode === "application" ? <span className="spinner" /> : <IconAppWindow size={18} />}
+                <span>{t("connect.application")}</span>
+              </button>
+              <button
+                type="button"
+                className="secondary-btn"
+                disabled={!ready || busy || !online}
                 title={t("connect.terminalTip")}
                 onClick={connectTerminalByCode}
               >
@@ -524,11 +548,13 @@ function QuickDeviceRow({
   session,
   busy,
   connectingDesktop,
+  connectingApp,
   connectingViewOnly,
   connectingTerminal,
   onlineServer,
   locale,
   onConnect,
+  onApp,
   onViewOnly,
   onTerminal,
 }: {
@@ -536,11 +562,13 @@ function QuickDeviceRow({
   session: RemoteSession | undefined;
   busy: boolean;
   connectingDesktop: boolean;
+  connectingApp: boolean;
   connectingViewOnly: boolean;
   connectingTerminal: boolean;
   onlineServer: boolean;
   locale: string;
   onConnect: () => void;
+  onApp: () => void;
   onViewOnly: () => void;
   onTerminal: () => void;
 }) {
@@ -548,6 +576,7 @@ function QuickDeviceRow({
   useSession(session);
   const validCode = /^[1-9]\d{5}$/.test(row.code);
   const canConnect = session ? true : !busy && onlineServer && validCode && row.online !== false;
+  const canApp = !busy && onlineServer && validCode && row.online !== false;
   const canViewOnly = !busy && onlineServer && validCode && row.online !== false;
   const canTerminal = !busy && onlineServer && validCode && row.online !== false;
 
@@ -654,6 +683,21 @@ function QuickDeviceRow({
         >
           {connectingViewOnly ? <span className="spinner tiny" /> : <IconEye size={14} />}
         </button>
+        {(row.os.trim() === "" || /windows|win10|win11/i.test(row.os)) && (
+          <button
+            type="button"
+            className="newtab-term-btn"
+            disabled={!canApp}
+            title={t("apps.choose")}
+            aria-label={t("apps.choose")}
+            onClick={(e) => {
+              e.stopPropagation();
+              onApp();
+            }}
+          >
+            {connectingApp ? <span className="spinner tiny" /> : <IconAppWindow size={14} />}
+          </button>
+        )}
         <button
           type="button"
           className="newtab-term-btn"

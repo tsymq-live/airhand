@@ -631,6 +631,7 @@
     <string name="problem_peer_incompatible_update_app">与对方设备的版本不兼容：对方较新，请更新这台手机上的 Airhand Plus</string>
     <string name="problem_peer_incompatible_update_peer">与对方设备的版本不兼容：对方较旧，请对方更新 Airhand Plus</string>
     <string name="problem_terminal_unavailable">对方未开启远程终端或设备不支持</string>
+    <string name="problem_application_unavailable">对方设备不支持远程应用。</string>
     <string name="problem_remote_control_disabled">对方已关闭“允许远程控制本机”</string>
     <string name="problem_do_not_disturb">对方当前处于勿扰时段</string>
     <string name="problem_host_ended">对方结束了会话</string>

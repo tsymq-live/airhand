@@ -37,9 +37,15 @@ flowchart LR
 
 最多 4 个显示器通过 `SessionLane::Video(0..3)` 独立编码、流控（`host::Flows`）与恢复。`ControllerMsg::View` 声明显示布局与每路 `StreamView::max_short`；`client/src/lib/screens.ts` 按整像素拼接；`popout.ts` / `popout.rs` 支持弹出独立窗口。桌面被控端由 `host/cursor.rs` 对跨屏光标去重。
 
+### 远程应用
+
+握手的 `ControllerIntro::mode` 区分桌面（省略）、终端（`true`）、应用（整数 `2`）、仅观看（整数 `3`）与一次性设备操作（`[5, action]`），确保只认识终端开关的旧被控端不会把应用请求误当成桌面请求。未实现 `Gate::application` 的平台在握手时拒绝（`Refusal::ApplicationUnavailable`）。应用会话由独立的 `host/application.rs` 处理，确认后才发送窗口标题与尺寸列表（`HostMsg::Applications`），且 `ControllerMsg::Application` 只接受本次列出的临时编号，不把系统句柄发给控制端。
+
+Windows Graphics Capture 按窗口采集，并将纹理交给原有 D3D11 编码管线；切换窗口时先停止旧编码器再用 `Flow::next_seq` 标记新画面起点，使控制台丢弃旧窗口的在途帧。输入注入按 DWM 实时可见边界换算物理像素，并校验输入桌面、窗口身份、前台焦点与鼠标命中目标。它不是独立用户会话，详见[使用指南](usage.zh-CN.md#远程应用)。
+
 ### 远程终端
 
-通过 `ControllerIntro::terminal` 协商（受 `Gate::terminal` 控制），经控制通道收发 `openpty`（macOS/Linux）或以当前登录用户启动的 ConPTY 助手（Windows `airhand-plus.exe --terminal`）。输出设 128 KiB 滑动确认窗口，断线保留 30 分钟（`GRACE`）与最近 1 MiB 缓存；手机端支持同时连接多台主机、每台最多 8 个独立标签，由内置 Rust 终端模拟器 `alacritty_terminal`（`crates/airhand-mobile/src/terminal`）驱动并经 JNI / C ABI 原生绘制（Android Canvas / iOS Core Text），软键盘覆盖视图但不重设终端尺寸。
+通过 `ControllerIntro::mode` 协商（`SessionMode::Terminal`，受 `Gate::terminal` 控制），经控制通道收发 `openpty`（macOS/Linux）或以当前登录用户启动的 ConPTY 助手（Windows `airhand-plus.exe --terminal`）。输出设 128 KiB 滑动确认窗口，断线保留 30 分钟（`GRACE`）与最近 1 MiB 缓存；手机端支持同时连接多台主机、每台最多 8 个独立标签，由内置 Rust 终端模拟器 `alacritty_terminal`（`crates/airhand-mobile/src/terminal`）驱动并经 JNI / C ABI 原生绘制（Android Canvas / iOS Core Text），软键盘覆盖视图但不重设终端尺寸。
 
 ### 协议的演进
 

@@ -653,6 +653,9 @@ impl Initiator {
             Some(Refusal::TerminalUnavailable) => {
                 return Err(Problem::TerminalUnavailable.into());
             }
+            Some(Refusal::ApplicationUnavailable) => {
+                return Err(Problem::ApplicationUnavailable.into());
+            }
             Some(Refusal::RemoteControlDisabled) => {
                 return Err(Problem::RemoteControlDisabled.into());
             }
@@ -709,6 +712,10 @@ pub trait Gate: Send + Sync + 'static {
         false
     }
     fn terminal(&self) -> bool {
+        false
+    }
+    /// 必须有独立窗口采集路径，不能退回显示器采集。
+    fn application(&self) -> bool {
         false
     }
     fn incoming_policy(&self) -> IncomingPolicy {
@@ -907,10 +914,11 @@ where
         }
         info!(name = %intro.name, key = %hex(&secured.peer), "a controller paired with this host");
     }
-    let refused = refused.or(
-        (intro.mode == SessionMode::Terminal && !p.gate.terminal())
-            .then_some(Refusal::TerminalUnavailable),
-    );
+    let refused = refused.or_else(|| match intro.mode {
+        SessionMode::Terminal if !p.gate.terminal() => Some(Refusal::TerminalUnavailable),
+        SessionMode::Application if !p.gate.application() => Some(Refusal::ApplicationUnavailable),
+        _ => None,
+    });
     let verdict = HostVerdict {
         version: SESSION_VERSION,
         refused,
@@ -977,6 +985,7 @@ mod tests {
         failures: AtomicU32,
         known: Mutex<HashSet<PublicKey>>,
         terminal: std::sync::atomic::AtomicBool,
+        application: std::sync::atomic::AtomicBool,
         same_account: std::sync::atomic::AtomicBool,
         policy: Mutex<IncomingPolicy>,
     }
@@ -989,6 +998,7 @@ mod tests {
                 failures: AtomicU32::new(0),
                 known: Mutex::default(),
                 terminal: Default::default(),
+                application: Default::default(),
                 same_account: Default::default(),
                 policy: Mutex::new(IncomingPolicy::Allow),
             }
@@ -1014,6 +1024,9 @@ mod tests {
         }
         fn terminal(&self) -> bool {
             self.terminal.load(Ordering::Relaxed)
+        }
+        fn application(&self) -> bool {
+            self.application.load(Ordering::Relaxed)
         }
         fn incoming_policy(&self) -> IncomingPolicy {
             *self.policy.lock().unwrap()
@@ -1159,6 +1172,17 @@ mod tests {
         let (c, h) = run_with(&gate, &me, None, None, terminal()).await;
         assert!(c.is_ok());
         assert_eq!(h.unwrap().intro.mode, SessionMode::Terminal);
+        let app = || ControllerIntro {
+            mode: SessionMode::Application,
+            ..test_intro()
+        };
+        let (c, h) = run_with(&gate, &me, None, None, app()).await;
+        assert!(h.is_err());
+        assert_eq!(problem(c), Problem::ApplicationUnavailable);
+        gate.application.store(true, Ordering::Relaxed);
+        let (c, h) = run_with(&gate, &me, None, None, app()).await;
+        assert!(c.is_ok());
+        assert_eq!(h.unwrap().intro.mode, SessionMode::Application);
     }
 
     #[tokio::test]

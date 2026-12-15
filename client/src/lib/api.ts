@@ -37,6 +37,15 @@ export interface DisplayInfo {
   primary: boolean;
 }
 
+export interface AppWindow {
+  id: number;
+  title: string;
+  width: number;
+  height: number;
+}
+
+export type ApplicationState = "choose" | "closed" | "locked" | "active" | "inactive" | "minimized" | "failed";
+
 export interface StreamView {
   display: number;
   maxShort: number;
@@ -69,6 +78,7 @@ export type Problem =
   | { kind: "pairingUnavailable" }
   | { kind: "peerIncompatible"; peer: number; ours: number }
   | { kind: "terminalUnavailable" }
+  | { kind: "applicationUnavailable" }
   | { kind: "hostEnded" }
   | { kind: "hostUnresponsive" }
   | { kind: "kicked" }
@@ -190,6 +200,7 @@ export interface ConnectOptions {
   view?: StreamView[];
   privacy?: boolean;
   terminal?: boolean;
+  application?: boolean;
   /** 仅观看：从握手开始就不接受任何远程操作。 */
   viewOnly?: boolean;
   virtualDisplay?: VirtualDisplayConfig;
@@ -275,6 +286,7 @@ export type SessionEvent =
       actions: SystemAction[];
     }
   | { type: "displays"; displays: DisplayInfo[]; current: number; shown: number[] }
+  | { type: "applications"; state: ApplicationState; windows: AppWindow[]; firstSeq: number }
   | {
       type: "stats";
       fps: number;
@@ -360,6 +372,7 @@ export type Command =
   | { cmd: "settings"; sid: number; settings: QualitySettings }
   | { cmd: "keyframe"; sid: number; stream?: number }
   | { cmd: "display"; sid: number; index: number }
+  | { cmd: "application"; sid: number; window: number | null }
   | { cmd: "view"; sid: number; streams: StreamView[] }
   | { cmd: "audio"; sid: number; enabled: boolean }
   | { cmd: "hostMute"; sid: number; on: boolean }
@@ -588,6 +601,7 @@ export interface HostControllerView {
   ip: string;
   safety: string | null;
   terminal: boolean;
+  application?: boolean;
   viewOnly: boolean;
 }
 
@@ -929,6 +943,7 @@ export interface RemoteOpenRequest {
     os?: string;
     overrideQuality?: boolean;
     viewOnly?: boolean;
+    application?: boolean;
   };
 }
 
