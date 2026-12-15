@@ -1,6 +1,6 @@
 # usbip-win2 最小内核驱动包
 
-Windows 被控端的手柄与麦克风经此驱动接入（`src/host/gamepad.rs`、`src/host/mic/usb.rs`、`crates/airhand-dock/`）。此处离线内置来自 [usbip-win2](https://github.com/vadimgrn/usbip-win2) `v0.9.8.1`（`USBip-0.9.8.1-x64.exe`，SHA-256 `38cad6d4...a2752a8518a`、BSD-2-Clause）的 6 个 WHCP 已签名内核文件（共 ~241 KB，免 VC++ 运行库，`airhand-dock` 直接走 IOCTL）：
+Windows 被控端的虚拟 USB 键鼠、手柄与麦克风经此驱动接入（`src/host/input/windows.rs`、`src/host/gamepad.rs`、`src/host/mic/usb.rs`、`crates/airhand-dock/`；未装驱动或防窥期间键鼠自动走 `SendInput`）。此处离线内置来自 [usbip-win2](https://github.com/vadimgrn/usbip-win2) `v0.9.8.1`（`USBip-0.9.8.1-x64.exe`，SHA-256 `38cad6d4...a2752a8518a`、BSD-2-Clause）的 6 个 WHCP 已签名内核文件（共 ~241 KB，免 VC++ 运行库，`airhand-dock` 直接走 IOCTL）：
 
 | 文件 | 大小 | SHA-256 | 说明 |
 |---|---:|---|---|

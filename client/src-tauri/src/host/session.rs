@@ -864,6 +864,10 @@ impl Platform for Desktop {
             }
             self.privacy_changes.mark_changed();
             self.gamepads.confirmed();
+            #[cfg(windows)]
+            if let Some(injector) = &mut self.injector {
+                injector.prepare();
+            }
         }
         #[cfg(target_os = "macos")]
         {

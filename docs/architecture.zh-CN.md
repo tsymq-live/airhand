@@ -67,14 +67,14 @@ flowchart LR
 | 屏幕采集 | DXGI 桌面复制 | ScreenCaptureKit | MIT-SHM + DAMAGE + RandR | MediaProjection |
 | 光标 / 游戏绘制 | DXGI / GPU 局部贴图 | `NSCursor` / SCK `showsCursor` | XFIXES 图像 + 轮询 | — |
 | 视频编码 | MF 硬编 + OpenH264 | VideoToolbox + OpenH264 | GStreamer VA-API/NVENC + OpenH264 | MediaCodec |
-| 输入注入 | `SendInput`（扫描码） | `CGEvent` | XTEST（evdev 键码） | 无障碍服务 |
+| 输入注入 | USB/IP 键鼠（`airhand-dock` HID），兜底 `SendInput` | `CGEvent` | XTEST（evdev 键码） | 无障碍服务 |
 | 音频采集 | WASAPI 环回 | ScreenCaptureKit 混音 | PulseAudio/PipeWire 监视器 | AudioPlaybackCapture（10+） |
 | 麦克风转发 | usbip-win2 虚拟麦 | Core Audio tap（14.2+） | PipeWire `Audio/Source` | — |
 | 剪贴板 / 文件 | 序号 + OLE 虚拟文件（托盘） | Pasteboard + 菜单接收 | XFIXES + FUSE | 只写 + `ClipFilesProvider` / 分享 |
 
 ## Windows 服务
 
-同一 `airhand-plus.exe` 按参数切换角色（`client/src-tauri/src/winsvc/`）：默认（托盘/控制台）、`--service`（`AirhandPlus` SYSTEM 守护）、`--agent`（控制台会话 SYSTEM 被控端，经 `host/desktop.rs` 切 `Winlogon` 安全桌面，并在 `dxgi/hybrid.rs` 替换 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 解决双显卡 `0x887A0004`）、`--install`、`--stop`/`--uninstall` 及 `--terminal`（登录用户终端助手）。托盘与服务经带权限校验的命名管道（`airhand-plus-host-<sid>`、`airhand-plus-clip-<sid>`）通信。
+同一 `airhand-plus.exe` 按参数切换角色（`client/src-tauri/src/winsvc/`）：默认（托盘/控制台）、`--service`（`AirhandPlus` SYSTEM 守护）、`--agent`（控制台会话 SYSTEM 被控端，经 `host/desktop.rs` 切 `Winlogon` 安全桌面，并在 `dxgi/hybrid.rs` 替换 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 解决双显卡 `0x887A0004`）、`--install`、`--stop`/`--uninstall` 及 `--terminal`（登录用户终端助手）。托盘与服务经带权限校验的命名管道（`airhand-plus-host-<sid>`、`airhand-plus-clip-<sid>`）通信。物理控制台会话确认握手后会经 `airhand-dock`（`usbip-win2`）接入共用虚拟 USB HID 键鼠，未就绪、无驱动、防窥钩子拦截、Unicode 文本与多屏绝对定位则回退带标记 `SendInput`（`host/input/windows.rs`）。
 
 ### 虚拟显示器、防窥模式、不熄屏
 

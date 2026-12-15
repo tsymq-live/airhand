@@ -41,6 +41,11 @@ impl Injector {
         }
     }
 
+    #[cfg(windows)]
+    pub(super) fn prepare(&mut self) {
+        self.inner.prepare();
+    }
+
     #[allow(unused_variables)]
     pub fn handle(&mut self, events: &[InputEvent], display: &DisplayInfo) {
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

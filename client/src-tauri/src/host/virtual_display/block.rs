@@ -20,6 +20,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::host::input::INJECTED;
 
 static PRESSED: AtomicBool = AtomicBool::new(false);
+// USB HID 的事件和本机硬件一样，不带 INJECTED。装钩子之前切回有记号的输入，卸完才切回来。
+static BLOCKING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn blocking_input() -> bool {
+    BLOCKING.load(Ordering::Acquire)
+}
 
 pub(super) struct Blocker {
     stop: Arc<AtomicBool>,
@@ -37,6 +43,7 @@ impl Blocker {
             thread_id,
             thread: None,
         };
+        BLOCKING.store(true, Ordering::Release);
         // 两个钩子都装好才报告成功，失败由 Drop 恢复。
         let (tx, rx) = mpsc::channel();
         blocker.thread = Some(
@@ -66,6 +73,7 @@ impl Drop for Blocker {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        BLOCKING.store(false, Ordering::Release);
         info!("the local keyboard and mouse work again");
     }
 }

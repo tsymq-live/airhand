@@ -1,3 +1,6 @@
+//! [`airhand_dock::Dock`]：整个进程一个，控制端手柄（[`super::gamepad`]）
+//! 与 Windows 上的虚拟 USB 键鼠、麦克风都插在它上面：一个本机回环 USB/IP 服务。
+
 use std::sync::Mutex;
 
 use airhand_dock::Dock;

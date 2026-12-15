@@ -1,5 +1,7 @@
 #[cfg(windows)]
 mod block;
+#[cfg(windows)]
+pub(crate) use block::blocking_input;
 #[cfg(target_os = "macos")]
 mod curtain;
 #[cfg(windows)]

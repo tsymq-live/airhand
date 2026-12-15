@@ -67,14 +67,14 @@ Exact matching on `SIGNAL_VERSION` & `SESSION_VERSION`; capabilities live in `Ho
 | Capture | DXGI Desktop Duplication | ScreenCaptureKit | MIT-SHM + DAMAGE + RandR | MediaProjection |
 | Cursor / Game draw | DXGI / GPU patch | `NSCursor` / SCK `showsCursor` | XFIXES image + poll | — |
 | Video encode | MF HW + OpenH264 | VideoToolbox + OpenH264 | GStreamer VA-API/NVENC + OpenH264 | MediaCodec |
-| Input inject | `SendInput` (scan codes) | `CGEvent` | XTEST (evdev codes) | Accessibility service |
+| Input inject | USB/IP HID (`airhand-dock`), `SendInput` fallback | `CGEvent` | XTEST (evdev codes) | Accessibility service |
 | Audio capture | WASAPI loopback | ScreenCaptureKit mix | PulseAudio/PipeWire monitor | AudioPlaybackCapture (10+) |
 | Mic forward | USB mic via usbip-win2 | Core Audio tap (14.2+) | PipeWire `Audio/Source` | — |
 | Clipboard / Files | Seq + OLE virtual files (tray) | Pasteboard + Menu receive | XFIXES + FUSE | Write-only + `ClipFilesProvider` / Share |
 
 ## Windows service
 
-Single `airhand-plus.exe` switches roles by flag (`client/src-tauri/src/winsvc/`): default (tray/console), `--service` (`AirhandPlus` SYSTEM session 0 supervisor), `--agent` (SYSTEM host on console session switching to `Winlogon` desktop via `host/desktop.rs` and patching `win32u!NtGdiDdDDIGetCachedHybridQueryValue` in `dxgi/hybrid.rs` for hybrid GPUs), `--install`, `--stop` / `--uninstall`, and `--terminal` (user-session helper). Tray and SYSTEM host communicate over secured named pipes (`airhand-plus-host-<sid>`, `airhand-plus-clip-<sid>`).
+Single `airhand-plus.exe` switches roles by flag (`client/src-tauri/src/winsvc/`): default (tray/console), `--service` (`AirhandPlus` SYSTEM session 0 supervisor), `--agent` (SYSTEM host on console session switching to `Winlogon` desktop via `host/desktop.rs` and patching `win32u!NtGdiDdDDIGetCachedHybridQueryValue` in `dxgi/hybrid.rs` for hybrid GPUs), `--install`, `--stop` / `--uninstall`, and `--terminal` (user-session helper). Tray and SYSTEM host communicate over secured named pipes (`airhand-plus-host-<sid>`, `airhand-plus-clip-<sid>`). On the active physical console session, desktop input attaches a shared USB HID keyboard/mouse via `airhand-dock` (`usbip-win2`) on handshake confirmation and falls back to tagged `SendInput` during startup, missing drivers, privacy hooks, Unicode text, or multi-monitor absolute moves (`host/input/windows.rs`).
 
 ### Virtual display, privacy mode, keeping the screen on
 

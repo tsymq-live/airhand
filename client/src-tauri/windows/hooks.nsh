@@ -4,7 +4,7 @@
 ; * 统一以管理员身份（RequestExecutionLevel admin）为所有用户安装到 Program Files，并安装/更新：
 ;   1. Airhand Plus 系统服务（--install，SYSTEM 权限，支持锁屏、登录界面与 UAC 界面控制）；
 ;   2. 虚拟显示器驱动 MttVDD（--install-vdd，SignPath 签名，x64 系统默认安装）；
-;   3. 手柄与麦克风驱动 usbip-win2（--install-usbip，微软 WHCP 签名，Win10 1903+ x64 默认安装）。
+;   3. 虚拟 USB 设备驱动 usbip-win2（--install-usbip，微软 WHCP 签名，Win10 1903+ x64 默认安装）。
 ; * 交互安装采用默认一键流程：不在安装前弹出确认对话框（不显示欢迎页、安装目录页和驱动询问弹窗），
 ;   直接按默认配置完成安装并自动跳转到完成页，展示各项组件及驱动的实际安装结果；
 ; * 支持命令行参数：
@@ -115,8 +115,8 @@ LangString AirhandVddPageText 2052 "安装 Airhand Plus 时装了虚拟显示器
 LangString AirhandVddPageText 1033 "The virtual display driver (Virtual Display Driver) was installed with Airhand Plus: remote control while the monitor is off and physical display isolation use it.$\r$\n$\r$\nIt stays disabled and shows nothing. If you keep it, reinstalling Airhand Plus later won't need to install it again; you can also uninstall it later under $\"Display adapters$\" in Device Manager."
 LangString AirhandVddRemove 2052 "同时删除虚拟显示器驱动"
 LangString AirhandVddRemove 1033 "Also remove the virtual display driver"
-LangString AirhandUsbipRemove 2052 "同时删除手柄和麦克风驱动（usbip-win2）"
-LangString AirhandUsbipRemove 1033 "Also remove the gamepad and microphone driver (usbip-win2)"
+LangString AirhandUsbipRemove 2052 "同时删除虚拟 USB 设备驱动（usbip-win2）"
+LangString AirhandUsbipRemove 1033 "Also remove the virtual USB device driver (usbip-win2)"
 LangString AirhandDriversPageTitle 2052 "虚拟设备驱动"
 LangString AirhandDriversPageTitle 1033 "Virtual device drivers"
 LangString AirhandDriversPageText 2052 "安装 Airhand Plus 时一并安装了下列虚拟设备驱动。保留它们的话，以后重新安装 Airhand Plus 时无需重新安装驱动；如果不再需要，可以在下面勾选一并卸载。"
@@ -454,7 +454,7 @@ FunctionEnd
     ${EndIf}
   ${EndIf}
 
-  ; ── 2. 手柄与麦克风驱动 usbip-win2（微软签名，默认安装/更新，不额外弹确认窗） ──
+  ; ── 2. 虚拟 USB 设备驱动 usbip-win2（微软签名，默认安装/更新，不额外弹确认窗） ──
   ClearErrors
   ${GetOptions} $CMDLINE "/NOUSBIP" $1
   ${IfNot} ${Errors}
@@ -486,7 +486,7 @@ FunctionEnd
     ${Else}
       Call AirhandUsbipCheck
       ${If} $0 == 1
-        DetailPrint "Installing usbip-win2 minimal kernel driver (gamepad and microphone)…"
+        DetailPrint "Installing usbip-win2 minimal kernel driver (virtual USB devices)…"
         ClearErrors
         ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --install-usbip' $0
         ${If} ${Errors}
