@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.SportsEsports
@@ -54,6 +56,7 @@ import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -320,7 +323,7 @@ fun SettingsTab(
                     CategoryRow(
                         Icons.Outlined.Keyboard,
                         stringResource(R.string.cat_keyboard),
-                        "${stringResource(R.string.double_tap_keyboard)} ${if (s.doubleTapKeyboard) onText else offText}",
+                        "${stringResource(R.string.double_tap_keyboard)} ${if (s.doubleTapKeyboard) onText else offText} · ${stringResource(R.string.terminal_font_size, s.terminalFont)}",
                     ) { category = SettingsCategory.KEYBOARD }
                     SettingsDivider()
                     CategoryRow(
@@ -452,6 +455,51 @@ fun SettingsTab(
                                 app.updateSettings { it.copy(doubleTapKeyboard = v) }
                             }
                         }
+                        SectionTitle(stringResource(R.string.terminal))
+                        SettingsCard(Modifier.padding(horizontal = 16.dp)) {
+                            Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(stringResource(R.string.terminal_font_size, s.terminalFont), modifier = Modifier.weight(1f))
+                                fun resize(size: Int) {
+                                    app.updateSettings { it.copy(terminalFont = size) }
+                                    app.terminals.value.forEach { it.setFont(size) }
+                                }
+                                IconButton(enabled = s.terminalFont > Settings.TERMINAL_FONT_MIN, onClick = { resize(s.terminalFont - 1) }) {
+                                    Icon(Icons.Outlined.Remove, stringResource(R.string.terminal_font_smaller))
+                                }
+                                IconButton(enabled = s.terminalFont < Settings.TERMINAL_FONT_MAX, onClick = { resize(s.terminalFont + 1) }) {
+                                    Icon(Icons.Outlined.Add, stringResource(R.string.terminal_font_larger))
+                                }
+                            }
+                            Surface(
+                                color = Color(0xFF0B0D14),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth(),
+                            ) {
+                                Text(
+                                    "~ $ echo Airhand\nAirhand\n~ $ ▎",
+                                    Modifier.padding(16.dp),
+                                    fontFamily = Mono,
+                                    fontSize = s.terminalFont.sp,
+                                    lineHeight = (s.terminalFont * 1.25f).sp,
+                                    color = Color(0xFFE3E6EF),
+                                )
+                            }
+                            SettingsDivider()
+                            Toggle(Icons.Outlined.Keyboard, stringResource(R.string.terminal_auto_keyboard), stringResource(R.string.terminal_auto_keyboard_desc), s.terminalAutoKeyboard) { v ->
+                                app.updateSettings { it.copy(terminalAutoKeyboard = v) }
+                            }
+                            SettingsDivider()
+                            Toggle(Icons.Outlined.Vibration, stringResource(R.string.terminal_haptics), stringResource(R.string.terminal_haptics_desc), s.terminalHaptics) { v ->
+                                app.updateSettings { it.copy(terminalHaptics = v) }
+                            }
+                        }
+                        SectionTitle(stringResource(R.string.menu_help))
+                        Text(
+                            stringResource(R.string.terminal_help),
+                            Modifier.padding(horizontal = 20.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     SettingsCategory.ON_SCREEN_KEYS -> {
                         SettingsCard(Modifier.padding(horizontal = 16.dp)) {

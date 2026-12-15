@@ -42,10 +42,9 @@
 
 ## 构建
 
-需 Mac + Xcode 27+（面向 iOS 17+）、Rust（`aarch64-apple-ios`、`aarch64-apple-ios-sim`）、XcodeGen 及 `client/node_modules`（xterm.js）：
+需 Mac + Xcode 27+（面向 iOS 17+）、Rust（`aarch64-apple-ios`、`aarch64-apple-ios-sim`）与 XcodeGen：
 
 ```bash
-(cd client && npm ci --omit=dev --ignore-scripts)
 cd ios
 AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> scripts/build-ipa.sh   # 临时签名 build/Airhand.ipa
 TEAM_ID=<团队ID> EXPORT_METHOD=development AIRHAND_SERVER=... AIRHAND_SERVER_FP=... scripts/build-ipa.sh

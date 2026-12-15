@@ -72,6 +72,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,6 +99,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
+import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.ServerState
 import app.airhand.android.host.HostService
@@ -127,7 +129,7 @@ fun ShareTab(
     onClearConnectError: () -> Unit,
     onConnect: (String, RemoteSession.Mode) -> Unit,
     onOpenTerminal: (String) -> Unit,
-    onCloseTerminal: () -> Unit,
+    onCloseTerminal: (TerminalSession) -> Unit,
 ) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
@@ -136,8 +138,8 @@ fun ShareTab(
     val server by app.controller.server.collectAsState()
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
-    val terminal by app.terminal.collectAsState()
-    val termPhase = terminal?.phase?.collectAsState()?.value
+    val terminals by app.terminals.collectAsState()
+    val termPhases = terminals.associateWith { t -> key(t) { t.phase.collectAsState().value } }
     var serverDetails by remember { mutableStateOf(false) }
     var confirmStop by remember { mutableStateOf(false) }
     var confirmNewCode by remember { mutableStateOf(false) }
@@ -148,7 +150,7 @@ fun ShareTab(
     val perms = rememberPermissions()
     val savedCode = remember(st.running, st.code) { app.hostCodes.load()?.code?.toString() }
     val busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting }
-    val termBusyCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.Connecting }
+    val termBusyCode = terminals.find { termPhases[it] is RemoteSession.Phase.Connecting }?.code
 
     val projection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val data = r.data
@@ -204,15 +206,26 @@ fun ShareTab(
                 onDisconnect = { app.endSession(s) },
             )
         }
-        val t = terminal
-        if (t != null && (termPhase is RemoteSession.Phase.Live || termPhase is RemoteSession.Phase.Reconnecting)) {
+        for ((t, p) in termPhases) {
+            if (p !is RemoteSession.Phase.Live && p !is RemoteSession.Phase.Reconnecting &&
+                p !is RemoteSession.Phase.Ended && !(p is RemoteSession.Phase.WaitingHost && t.presented)
+            ) continue
+            val count = t.tabs.collectAsState().value.size
             ActiveSessionCard(
                 name = t.hostName.collectAsState().value.ifBlank { Code.format(t.code) },
                 os = t.hostOs.collectAsState().value,
-                status = stringResource(R.string.terminal_active),
-                action = stringResource(R.string.terminal_close),
-                onOpen = { ctx.startActivity(Intent(ctx, TerminalActivity::class.java)) },
-                onDisconnect = onCloseTerminal,
+                status = when (p) {
+                    is RemoteSession.Phase.Ended -> stringResource(R.string.session_ended)
+                    is RemoteSession.Phase.Reconnecting, is RemoteSession.Phase.WaitingHost -> stringResource(R.string.session_reconnecting)
+                    else -> stringResource(R.string.terminal_active, count)
+                },
+                action = stringResource(if (count == 1) R.string.terminal_close else R.string.terminal_close_all),
+                onOpen = {
+                    t.presented = true
+                    app.selectTerminal(t)
+                    ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
+                },
+                onDisconnect = { onCloseTerminal(t) },
             )
         }
 
@@ -770,7 +783,11 @@ private fun ConnectCodeCard(
                         enabled = idle || busy,
                         onClick = {
                             if (busy) {
-                                if (mode == null) app.endTerminal() else app.endSession()
+                                if (mode == null) {
+                                    app.terminals.value.find { it.code == termBusyCode }?.let { app.endTerminal(it) }
+                                } else {
+                                    app.endSession()
+                                }
                             } else {
                                 choose(mode)
                             }

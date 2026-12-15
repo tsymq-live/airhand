@@ -205,6 +205,8 @@ data class Settings(
     val updateChannel: UpdateChannel = UpdateChannel.STABLE,
     val checkUpdates: Boolean = true,
     val terminalFont: Int = TERMINAL_FONT_DEFAULT,
+    val terminalAutoKeyboard: Boolean = false,
+    val terminalHaptics: Boolean = true,
     val preferTerminal: Boolean = false,
     val preferViewOnly: Boolean = false,
     val floatingBall: Boolean = false,
@@ -270,6 +272,8 @@ data class Settings(
         .put("updateChannel", updateChannel.id)
         .put("checkUpdates", checkUpdates)
         .put("terminalFont", terminalFont)
+        .put("terminalAutoKeyboard", terminalAutoKeyboard)
+        .put("terminalHaptics", terminalHaptics)
         .put("preferTerminal", preferTerminal)
         .put("preferViewOnly", preferViewOnly)
         .put("floatingBall", floatingBall)
@@ -339,6 +343,8 @@ data class Settings(
                 checkUpdates = o.optBoolean("checkUpdates", d.checkUpdates),
                 terminalFont = o.optInt("terminalFont", d.terminalFont)
                     .takeIf { it in TERMINAL_FONT_MIN..TERMINAL_FONT_MAX } ?: d.terminalFont,
+                terminalAutoKeyboard = o.optBoolean("terminalAutoKeyboard", d.terminalAutoKeyboard),
+                terminalHaptics = o.optBoolean("terminalHaptics", d.terminalHaptics),
                 preferTerminal = o.optBoolean("preferTerminal", d.preferTerminal),
                 preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
                 floatingBall = o.optBoolean("floatingBall", d.floatingBall),

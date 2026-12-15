@@ -111,8 +111,9 @@ enum Commands {
     }
     static func disconnect(_ sid: UInt32) -> JSON { cmd("disconnect", sid) }
 
-    static func terminalOpen(_ sid: UInt32, _ term: Int, cols: Int, rows: Int, resume: (token: String, offset: Int64)?) -> JSON {
-        var c = cmd("terminalOpen", sid)
+    static func terminalOpen(_ sid: UInt32, _ term: Int, cols: Int, rows: Int, resume: (token: String, offset: Int64)?, screen: Int64? = nil) -> JSON {
+        var c = cmd(screen == nil ? "terminalOpen" : "openScreen", sid)
+        if let screen { c["screen"] = screen }
         c["term"] = term
         c["size"] = ["cols": cols, "rows": rows]
         c["resume"] = resume.map { ["token": $0.token, "offset": $0.offset] as JSON } ?? NSNull()

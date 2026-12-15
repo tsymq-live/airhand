@@ -7,8 +7,7 @@ struct ShareView: View {
     @Bindable var app: AppModel
     @State private var digits = ""
     @FocusState private var focused: Bool
-    @State private var replacing: (code: String, hostKey: String?, resume: String?)?
-    @State private var closingTerminal = false
+    @State private var closingTerminal: TerminalSession?
     @State private var showServerInfo = false
     @State private var confirmKick = false
     @State private var confirmNewCode = false
@@ -31,9 +30,11 @@ struct ShareView: View {
                     if let s = app.session, s.phase == .live, !app.showingSession {
                         LiveSessionCard(app: app, session: s)
                     }
-                    if let t = app.terminal, ConnectView.showsCard(t.phase), !app.showingTerminal {
-                        ActiveTerminalCard(app: app, terminal: t) {
-                            closingTerminal = true
+                    ForEach(app.terminals, id: \.code) { t in
+                        if ConnectView.showsCard(t), !app.showingTerminal {
+                            ActiveTerminalCard(app: app, terminal: t) {
+                                closingTerminal = t
+                            }
                         }
                     }
                     if let live {
@@ -75,18 +76,12 @@ struct ShareView: View {
         .onChange(of: app.showingTerminal) { _, showing in
             if showing, let t = app.terminal, Code.parse(digits) == t.code { digits = "" }
         }
-        .confirmationDialog(L.t("terminal_replace_title"), isPresented: Binding(get: { replacing != nil }, set: { if !$0 { replacing = nil } }),
-                            titleVisibility: .visible, presenting: replacing) { item in
-            Button(L.t("terminal_close"), role: .destructive) {
-                app.openTerminal(code: item.code, hostKey: item.hostKey, resume: item.resume)
-            }
-        } message: { _ in
-            Text(L.t("terminal_replace_text", app.terminal?.hostName ?? ""))
-        }
-        .confirmationDialog(L.t("terminal_close_title"), isPresented: $closingTerminal, titleVisibility: .visible) {
-            Button(L.t("terminal_close"), role: .destructive) { app.closeTerminal() }
-        } message: {
-            Text(L.t("terminal_close_text", app.terminal?.hostName ?? ""))
+        .confirmationDialog(L.t(closingTerminal?.tabs.count == 1 ? "terminal_close_title" : "terminal_close_all"),
+                            isPresented: Binding(get: { closingTerminal != nil }, set: { if !$0 { closingTerminal = nil } }),
+                            titleVisibility: .visible, presenting: closingTerminal) { t in
+            Button(L.t(t.tabs.count == 1 ? "terminal_close" : "terminal_close_all"), role: .destructive) { app.closeTerminal(t) }
+        } message: { t in
+            Text(t.tabs.count == 1 ? L.t("terminal_close_text", t.hostName) : L.t("terminal_close_all_text", t.hostName, t.tabs.count))
         }
         .alert(L.t("settings_server"), isPresented: $showServerInfo) {
         } message: {
@@ -194,7 +189,9 @@ struct ShareView: View {
         let busy = terminal ? connectingTerminal : connecting && app.session?.requestedViewOnly == viewOnly
         return Button {
             if busy {
-                if terminal { app.closeTerminal() } else { app.closeSession() }
+                if terminal {
+                    if let t = app.terminals.first(where: { $0.code == app.connectingTerminalCode }) { app.closeTerminal(t) }
+                } else { app.closeSession() }
                 return
             }
             var settings = app.settings
@@ -230,10 +227,6 @@ struct ShareView: View {
     }
 
     private func openTerminal(_ code: String, hostKey: String? = nil, resume: String? = nil) {
-        if let t = app.terminal, t.code != code, ConnectView.showsCard(t.phase) {
-            replacing = (code, hostKey, resume)
-            return
-        }
         app.openTerminal(code: code, hostKey: hostKey, resume: resume)
     }
 

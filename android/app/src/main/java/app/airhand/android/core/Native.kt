@@ -24,6 +24,11 @@ object Native {
     @JvmStatic external fun ctlAckStream(handle: Long, sid: Int, stream: Int, seq: Int)
     @JvmStatic external fun ctlOfferFiles(handle: Long, sid: Int, metaJson: String, fds: IntArray): String
 
+    @JvmStatic external fun screenCreate(cols: Int, rows: Int): Long
+    @JvmStatic external fun screenRelease(id: Long)
+    @JvmStatic external fun screenAction(id: Long, json: String): String?
+    @JvmStatic external fun screenFrame(id: Long, full: Boolean): ByteArray?
+
     @JvmStatic external fun hostStart(configJson: String): Long
     @JvmStatic external fun hostStop(handle: Long)
     @JvmStatic external fun hostPollEvent(handle: Long, timeoutMs: Int): String?

@@ -448,10 +448,6 @@ jobs:
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
-      - name: xterm.js
-        working-directory: client
-        run: npm ci --no-audit --no-fund --omit=dev --ignore-scripts
-
       - name: Signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -549,10 +545,6 @@ jobs:
 
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
-
-      - name: xterm.js
-        working-directory: client
-        run: npm ci --no-audit --no-fund --omit=dev --ignore-scripts
 
       - name: Build
         run: ios/scripts/build-ipa.sh

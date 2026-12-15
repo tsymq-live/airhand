@@ -61,6 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,6 +81,7 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.DeviceAction
 import app.airhand.android.controller.RemoteSession
+import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.ServerState
@@ -131,7 +133,7 @@ fun ConnectTab(
     connectError: Pair<String?, String>?,
     onConnect: (String, RemoteSession.Mode, String?, String?) -> Unit,
     onOpenTerminal: (String, String?, String?) -> Unit,
-    onCloseTerminal: () -> Unit,
+    onCloseTerminal: (TerminalSession) -> Unit,
     onGoAssist: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAuth: (AuthModalMode) -> Unit = {},
@@ -154,8 +156,8 @@ fun ConnectTab(
     )
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
-    val terminal by app.terminal.collectAsState()
-    val termPhase = terminal?.phase?.collectAsState()?.value
+    val terminals by app.terminals.collectAsState()
+    val phases = terminals.associateWith { t -> key(t) { t.phase.collectAsState().value } }
 
     var serverDetails by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<SavedDevice?>(null) }
@@ -173,8 +175,8 @@ fun ConnectTab(
 
     val busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting }
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
-    val termBusyCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.Connecting }
-    val termWaitingCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.WaitingHost }
+    val termBusyCode = terminals.find { phases[it] is RemoteSession.Phase.Connecting }?.code
+    val waitingTerminals = terminals.filter { !it.presented && phases[it] is RemoteSession.Phase.WaitingHost }.associateBy { it.code }
     val settings by app.settings.flow.collectAsState()
     val desktopMode = if (settings.preferViewOnly) RemoteSession.Mode.VIEW_ONLY else RemoteSession.Mode.CONTROL
 
@@ -269,16 +271,27 @@ fun ConnectTab(
                 )
             }
         }
-        val t = terminal
-        if (t != null && (termPhase is RemoteSession.Phase.Live || termPhase is RemoteSession.Phase.Reconnecting)) {
-            item {
+        for ((t, p) in phases) {
+            if (p !is RemoteSession.Phase.Live && p !is RemoteSession.Phase.Reconnecting &&
+                p !is RemoteSession.Phase.Ended && !(p is RemoteSession.Phase.WaitingHost && t.presented)
+            ) continue
+            item(key = "terminal-${t.code}") {
+                val count = t.tabs.collectAsState().value.size
                 ActiveSessionCard(
                     name = t.hostName.collectAsState().value.ifBlank { Code.format(t.code) },
                     os = t.hostOs.collectAsState().value,
-                    status = stringResource(R.string.terminal_active),
-                    action = stringResource(R.string.terminal_close),
-                    onOpen = { ctx.startActivity(Intent(ctx, TerminalActivity::class.java)) },
-                    onDisconnect = onCloseTerminal,
+                    status = when (p) {
+                        is RemoteSession.Phase.Ended -> stringResource(R.string.session_ended)
+                        is RemoteSession.Phase.Reconnecting, is RemoteSession.Phase.WaitingHost -> stringResource(R.string.session_reconnecting)
+                        else -> stringResource(R.string.terminal_active, count)
+                    },
+                    action = stringResource(if (count == 1) R.string.terminal_close else R.string.terminal_close_all),
+                    onOpen = {
+                        t.presented = true
+                        app.selectTerminal(t)
+                        ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
+                    },
+                    onDisconnect = { onCloseTerminal(t) },
                 )
             }
         }
@@ -456,7 +469,7 @@ fun ConnectTab(
                     is UnifiedDevice.Owned -> {
                         val d = item.device
                         val osKind = OsKind.of(d.displayOs)
-                        val waiting = waitingCode == d.code || termWaitingCode == d.code
+                        val waiting = waitingCode == d.code || d.code in waitingTerminals
                         val connecting = busyCode == d.code || termBusyCode == d.code || d.code in pendingActions
                         CloudDeviceRow(
                             title = d.label,
@@ -487,13 +500,13 @@ fun ConnectTab(
                                 if (!waiting && !connecting) onConnect(d.code, RemoteSession.Mode.VIEW_ONLY, d.hostKey, null)
                             },
                             onTerminal = {
-                                if (termWaitingCode != d.code && termBusyCode != d.code) {
+                                if (d.code !in waitingTerminals && termBusyCode != d.code) {
                                     onOpenTerminal(d.code, d.hostKey, null)
                                 }
                             },
                             actions = if (d.hostKey.isNullOrBlank()) emptyList() else DeviceAction.forHost(osKind),
                             onAction = { confirming = DeviceActionTarget(d.label, d.code, d.hostKey, null) to it },
-                            onCancel = { if (termWaitingCode == d.code) app.endTerminal() else app.endSession() },
+                            onCancel = { waitingTerminals[d.code]?.let { app.endTerminal(it) } ?: app.endSession() },
                             onRename = { renamingOwned = d },
                             onMoveGroup = { movingGroupTarget = true to d.id },
                             onCopy = {
@@ -508,7 +521,7 @@ fun ConnectTab(
                     is UnifiedDevice.CloudSaved -> {
                         val d = item.device
                         val osKind = OsKind.of(d.hostOs)
-                        val waiting = waitingCode == d.code || termWaitingCode == d.code
+                        val waiting = waitingCode == d.code || d.code in waitingTerminals
                         val connecting = busyCode == d.code || termBusyCode == d.code || d.code in pendingActions
                         CloudDeviceRow(
                             title = d.label,
@@ -531,13 +544,13 @@ fun ConnectTab(
                                 if (!waiting && !connecting) onConnect(d.code, RemoteSession.Mode.VIEW_ONLY, d.hostKey, d.resume)
                             },
                             onTerminal = {
-                                if (termWaitingCode != d.code && termBusyCode != d.code) {
+                                if (d.code !in waitingTerminals && termBusyCode != d.code) {
                                     onOpenTerminal(d.code, d.hostKey, d.resume)
                                 }
                             },
                             actions = if (d.hostKey.isBlank()) emptyList() else DeviceAction.forHost(osKind),
                             onAction = { confirming = DeviceActionTarget(d.label, d.code, d.hostKey, d.resume) to it },
-                            onCancel = { if (termWaitingCode == d.code) app.endTerminal() else app.endSession() },
+                            onCancel = { waitingTerminals[d.code]?.let { app.endTerminal(it) } ?: app.endSession() },
                             onRename = { renamingCloudSaved = d },
                             onMoveGroup = { movingGroupTarget = false to d.id },
                             onCopy = {
@@ -553,7 +566,7 @@ fun ConnectTab(
                         val d = item.device
                         val osKind = OsKind.of(d.hostOs)
                         val connecting = busyCode == d.code || termBusyCode == d.code || d.code in pendingActions
-                        val waiting = waitingCode == d.code || termWaitingCode == d.code
+                        val waiting = waitingCode == d.code || d.code in waitingTerminals
                         DeviceRow(
                             d,
                             osKind = osKind,
@@ -573,7 +586,7 @@ fun ConnectTab(
                                 onConnect(d.code, RemoteSession.Mode.VIEW_ONLY, null, null)
                             },
                             onTerminal = {
-                                if (termWaitingCode == d.code || termBusyCode == d.code) return@DeviceRow
+                                if (d.code in waitingTerminals || termBusyCode == d.code) return@DeviceRow
                                 onOpenTerminal(d.code, null, null)
                             },
                             actions = if (d.hostKey.isNullOrBlank()) emptyList() else DeviceAction.forHost(osKind),
@@ -585,7 +598,7 @@ fun ConnectTab(
                                     resume = d.resume,
                                 ) to it
                             },
-                            onCancel = { if (termWaitingCode == d.code) app.endTerminal() else app.endSession() },
+                            onCancel = { waitingTerminals[d.code]?.let { app.endTerminal(it) } ?: app.endSession() },
                             onRename = { renaming = d },
                             onCopy = {
                                 app.clipboard.write(Code.format(d.code))

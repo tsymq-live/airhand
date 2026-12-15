@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock, Mutex, Once};
 use std::time::Duration;
 
 use airhand_mobile::ctl::{Ctl, LinkSettings, Pop};
-use airhand_mobile::files;
+use airhand_mobile::{files, terminal};
 use airhand_mobile::host::{Host, HostConfig};
 use airhand_proto::session::Codec;
 
@@ -382,6 +382,43 @@ pub unsafe extern "C" fn ah_ctl_offer_files(
         };
         out_str(Some(resp))
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ah_screen_create(cols: i32, rows: i32) -> i64 {
+    guard(0, || {
+        terminal::create(cols.max(0) as usize, rows.max(0) as usize)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ah_screen_release(id: i64) {
+    guard((), || terminal::release(id));
+}
+
+/// # Safety
+/// `json` is null or a NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ah_screen_action(id: i64, json: *const c_char) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        let json = unsafe { read_str(json) }.unwrap_or_default();
+        out_str(terminal::action(id, &json))
+    })
+}
+
+/// # Safety
+/// `len` is writable. Release the result once with `ah_bytes_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ah_screen_frame(id: i64, full: bool, len: *mut usize) -> *mut u8 {
+    if len.is_null() {
+        return std::ptr::null_mut();
+    }
+    unsafe { *len = 0 };
+    let Some(b) = guard(None, || terminal::frame(id, full)) else {
+        return std::ptr::null_mut();
+    };
+    unsafe { *len = b.len() };
+    Box::into_raw(b.into_boxed_slice()).cast()
 }
 
 /// # Safety

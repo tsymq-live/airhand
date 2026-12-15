@@ -1,4 +1,4 @@
-pub use airhand_mobile::{account, ctl, files, hex, host, queue, rt, unhex};
+pub use airhand_mobile::{account, ctl, files, hex, host, queue, rt, terminal, unhex};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -320,6 +320,51 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlOfferFiles(
         };
         new_string(&mut env, Some(resp))
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_screenCreate(
+    _: JNIEnv,
+    _: JClass,
+    cols: jint,
+    rows: jint,
+) -> jlong {
+    guard(0, || terminal::create(cols.max(0) as usize, rows.max(0) as usize))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_screenRelease(
+    _: JNIEnv,
+    _: JClass,
+    id: jlong,
+) {
+    guard((), || terminal::release(id));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_screenAction(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    json: JString,
+) -> jstring {
+    guard(std::ptr::null_mut(), || {
+        let json = get_string(&mut env, &json).unwrap_or_default();
+        new_string(&mut env, terminal::action(id, &json))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_screenFrame(
+    env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    full: jboolean,
+) -> jbyteArray {
+    guard(None, || terminal::frame(id, full == JNI_TRUE))
+        .and_then(|b| env.byte_array_from_slice(&b).ok())
+        .map(|a| a.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 #[unsafe(no_mangle)]

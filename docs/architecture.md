@@ -39,7 +39,7 @@ Up to 4 displays stream independently on `SessionLane::Video(0..3)` with separat
 
 ### Remote terminal
 
-Signaled via `ControllerIntro::terminal` (`Gate::terminal`), runs over Control (`ControllerMsg::Terminal` / `HostMsg::Terminal`) using `openpty` (macOS/Linux) or ConPTY in a signed-in user helper (`airhand-plus.exe --terminal` on Windows). Output is byte-windowed (128 KiB unacked cap), persists for 30 min (`GRACE`) with a 1 MiB ring buffer across network drops, and uses `client/mobile-terminal/` + xterm.js on phones (keyboard overlays without resizing ConPTY/CLIs).
+Signaled via `ControllerIntro::terminal` (`Gate::terminal`), runs over Control (`ControllerMsg::Terminal` / `HostMsg::Terminal`) using `openpty` (macOS/Linux) or ConPTY in a signed-in user helper (`airhand-plus.exe --terminal` on Windows). Output is byte-windowed (128 KiB unacked cap) and persists for 30 min (`GRACE`) with a 1 MiB ring buffer across network drops. Mobile clients support multiple concurrent hosts and up to 8 independent tabs per host using the native Rust `alacritty_terminal` emulator (`crates/airhand-mobile/src/terminal`) rendered directly on Android Canvas / iOS Core Text via JNI / C ABI (keyboard overlays without resizing ConPTY/CLIs).
 
 ### Protocol evolution
 

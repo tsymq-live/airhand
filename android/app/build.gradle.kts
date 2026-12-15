@@ -159,42 +159,10 @@ val cargoBuild = tasks.register<CargoNdk>("cargoBuild") {
     commandLine(args)
 }
 
-abstract class SyncTerminalAssets : Sync() {
-    @get:OutputDirectory abstract val assetsDir: DirectoryProperty
-}
-
-val terminalAssets = tasks.register<SyncTerminalAssets>("terminalAssets") {
-    description = "Copies the remote terminal page (client/mobile-terminal) and xterm.js into the app's assets"
-    group = "build"
-    val client = rootProject.file("../client")
-    val xterm = client.resolve("node_modules/@xterm")
-    val required = listOf(
-        xterm.resolve("xterm/lib/xterm.js"),
-        xterm.resolve("xterm/css/xterm.css"),
-        xterm.resolve("addon-unicode11/lib/addon-unicode11.js"),
-    )
-    assetsDir.set(layout.buildDirectory.dir("generated/terminalAssets"))
-    into(assetsDir)
-    into("terminal") {
-        from(client.resolve("mobile-terminal")) { include("*.html", "*.js") }
-        from(required)
-    }
-    filesMatching("**/*.js") { filter { line -> if (line.startsWith("//# sourceMappingURL=")) "" else line } }
-    doFirst {
-        val missing = required.filter { !it.isFile }
-        if (missing.isNotEmpty()) {
-            throw GradleException(
-                "The remote terminal page needs xterm.js from client/node_modules: run `npm ci` in client/ first (missing ${missing.joinToString()})",
-            )
-        }
-    }
-}
-
 androidComponents.onVariants { variant ->
     if (prebuiltJniLibs == null) {
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuild, CargoNdk::jniLibs)
     }
-    variant.sources.assets?.addGeneratedSourceDirectory(terminalAssets, SyncTerminalAssets::assetsDir)
 }
 
 dependencies {

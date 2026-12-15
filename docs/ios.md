@@ -42,10 +42,9 @@ Settings, keys, `account-session.json`, `host-binding.json`, and game layouts li
 
 ## Building
 
-Requires Mac with Xcode 27+ (iOS 17+ target), Rust (`aarch64-apple-ios`, `aarch64-apple-ios-sim`), XcodeGen, and `client/node_modules` for xterm.js:
+Requires Mac with Xcode 27+ (iOS 17+ target), Rust (`aarch64-apple-ios`, `aarch64-apple-ios-sim`), and XcodeGen:
 
 ```bash
-(cd client && npm ci --omit=dev --ignore-scripts)
 cd ios
 AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<fp> scripts/build-ipa.sh   # ad-hoc build/Airhand.ipa
 TEAM_ID=<id> EXPORT_METHOD=development AIRHAND_SERVER=... AIRHAND_SERVER_FP=... scripts/build-ipa.sh

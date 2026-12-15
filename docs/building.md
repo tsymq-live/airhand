@@ -70,13 +70,12 @@ Artifacts in `client/src-tauri/target/release/`:
 
 ## Android (APK)
 
-Needs JDK 17+, Android SDK 35, NDK 27, Rust Android targets, `cargo-ndk`, and `client/node_modules` (for xterm.js):
+Needs JDK 17+, Android SDK 35, NDK 27, Rust Android targets, and `cargo-ndk`:
 
 ```bash
 sdkmanager "platforms;android-35" "build-tools;36.0.0" "ndk;27.2.12479018"
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 cargo install cargo-ndk
-(cd client && npm ci --omit=dev --ignore-scripts)
 cd android
 export AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<fp>
 ./gradlew assembleRelease   # or assembleDebug (.debug suffix); -Pairhand.abis=arm64-v8a for single ABI

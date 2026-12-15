@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
+import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Problem
@@ -103,15 +105,13 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     val host by HostState.flow.collectAsState()
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
-    val terminal by app.terminal.collectAsState()
-    val termPhase = terminal?.phase?.collectAsState()?.value
+    val terminals by app.terminals.collectAsState()
     val update by app.updater.state.collectAsState()
     var authModal by remember { mutableStateOf<AuthModalMode?>(null) }
     var assistCode by rememberSaveable { mutableStateOf("") }
     var connectError by remember { mutableStateOf<Pair<String?, String>?>(null) }
     var askPairing by remember { mutableStateOf<Triple<String, Problem, RemoteSession.Mode?>?>(null) }
-    var replacingTerminal by remember { mutableStateOf<Triple<String, String?, String?>?>(null) }
-    var closingTerminal by remember { mutableStateOf(false) }
+    var closingTerminal by remember { mutableStateOf<TerminalSession?>(null) }
 
     val selectTab: (Int) -> Unit = { next ->
         if (next != tab) connectError = null
@@ -129,13 +129,25 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         }
     }
 
-    LaunchedEffect(terminal) {
-        val s = terminal ?: return@LaunchedEffect
-        var opened = false
-        s.phase.collect { p ->
-            if (p is RemoteSession.Phase.Live && !opened) {
-                opened = true
-                ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
+    for (s in terminals) key(s) {
+        val p = s.phase.collectAsState().value
+        LaunchedEffect(s) {
+            s.phase.collect { phase ->
+                if (phase is RemoteSession.Phase.Live && !s.presented && app.terminal.value === s) {
+                    s.presented = true
+                    ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
+                }
+            }
+        }
+        LaunchedEffect(p) {
+            if (p is RemoteSession.Phase.Failed) {
+                connectError = s.code to Messages.problem(ctx, p.reason)
+                if (p.reason.needsPairing) askPairing = Triple(s.code, p.reason, null)
+                app.endTerminal(s)
+            }
+            if (p is RemoteSession.Phase.Live) {
+                connectError = null
+                if (Code.parse(assistCode) == s.code) assistCode = ""
             }
         }
     }
@@ -150,19 +162,6 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         if (phase is RemoteSession.Phase.Live) {
             connectError = null
             if (Code.parse(assistCode) == s.code) assistCode = ""
-        }
-    }
-
-    LaunchedEffect(terminal, termPhase) {
-        val t = terminal ?: return@LaunchedEffect
-        if (termPhase is RemoteSession.Phase.Failed) {
-            connectError = t.code to Messages.problem(ctx, termPhase.reason)
-            if (termPhase.reason.needsPairing) askPairing = Triple(t.code, termPhase.reason, null)
-            app.endTerminal(t)
-        }
-        if (termPhase is RemoteSession.Phase.Live) {
-            connectError = null
-            if (Code.parse(assistCode) == t.code) assistCode = ""
         }
     }
 
@@ -184,9 +183,14 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         focus.clearFocus()
     }
 
+    fun showTerminal(t: TerminalSession) {
+        t.presented = true
+        app.selectTerminal(t)
+        ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
+    }
+
     fun openTerminal(
         c: String,
-        confirmed: Boolean = false,
         knownHostKey: String? = null,
         knownResume: String? = null,
     ) {
@@ -195,16 +199,12 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
             connectError = c to ctx.getString(R.string.problem_invalid_code)
             return
         }
-        val cur = app.terminal.value
+        val cur = app.terminals.value.find { it.code == parsed }
         val p = cur?.phase?.value
-        if (cur != null && cur.code == parsed && p != null && p !is RemoteSession.Phase.Failed &&
+        if (cur != null && p != null && p !is RemoteSession.Phase.Failed &&
             p !is RemoteSession.Phase.Ended && p !is RemoteSession.Phase.Closed
         ) {
-            if (p is RemoteSession.Phase.Live) ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
-            return
-        }
-        if (!confirmed && (p is RemoteSession.Phase.Live || p is RemoteSession.Phase.Reconnecting)) {
-            replacingTerminal = Triple(parsed, knownHostKey, knownResume)
+            if (p is RemoteSession.Phase.Live || cur.presented) showTerminal(cur)
             return
         }
         connectError = null
@@ -302,7 +302,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                     onClearConnectError = { connectError = null },
                     onConnect = { c, mode -> connect(c, mode) },
                     onOpenTerminal = { c -> openTerminal(c) },
-                    onCloseTerminal = { closingTerminal = true },
+                    onCloseTerminal = { closingTerminal = it },
                 )
                 MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar, onOpenAuth = { authModal = it })
                 else -> ConnectTab(
@@ -311,7 +311,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
                     connectError = connectError,
                     onConnect = { c, mode, hk, res -> connect(c, mode, knownHostKey = hk, knownResume = res) },
                     onOpenTerminal = { c, hk, res -> openTerminal(c, knownHostKey = hk, knownResume = res) },
-                    onCloseTerminal = { closingTerminal = true },
+                    onCloseTerminal = { closingTerminal = it },
                     onGoAssist = { selectTab(MainActivity.TAB_SHARE) },
                     onOpenSettings = { selectTab(MainActivity.TAB_SETTINGS) },
                     onOpenAuth = { authModal = it },
@@ -342,36 +342,21 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
             },
         )
     }
-    replacingTerminal?.let { (c, hk, res) ->
-        val cur = terminal
+    closingTerminal?.let { cur ->
+        val count = cur.tabs.collectAsState().value.size
+        val host = cur.hostName.collectAsState().value.ifBlank { Code.format(cur.code) }
         ConfirmDialog(
-            title = stringResource(R.string.terminal_replace_title),
-            text = stringResource(
-                R.string.terminal_replace_text,
-                cur?.hostName?.collectAsState()?.value?.ifBlank { null } ?: Code.format(cur?.code ?: ""),
-            ),
-            confirm = stringResource(R.string.terminal_close),
-            destructive = true,
-            onDismiss = { replacingTerminal = null },
-            onConfirm = {
-                replacingTerminal = null
-                openTerminal(c, confirmed = true, knownHostKey = hk, knownResume = res)
+            title = stringResource(if (count == 1) R.string.terminal_close_title else R.string.terminal_close_all),
+            text = if (count == 1) {
+                stringResource(R.string.terminal_close_text, host)
+            } else {
+                stringResource(R.string.terminal_close_all_text, host, count)
             },
-        )
-    }
-    if (closingTerminal) {
-        val cur = terminal
-        ConfirmDialog(
-            title = stringResource(R.string.terminal_close_title),
-            text = stringResource(
-                R.string.terminal_close_text,
-                cur?.hostName?.collectAsState()?.value?.ifBlank { null } ?: Code.format(cur?.code ?: ""),
-            ),
-            confirm = stringResource(R.string.terminal_close),
+            confirm = stringResource(if (count == 1) R.string.terminal_close else R.string.terminal_close_all),
             destructive = true,
-            onDismiss = { closingTerminal = false },
+            onDismiss = { closingTerminal = null },
             onConfirm = {
-                closingTerminal = false
+                closingTerminal = null
                 app.endTerminal(cur)
             },
         )

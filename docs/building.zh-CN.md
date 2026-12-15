@@ -70,13 +70,12 @@ npm run tauri build
 
 ## Android（APK）
 
-需 JDK 17+、Android SDK 35、NDK 27、Rust Android 目标、`cargo-ndk` 及 `client/node_modules`（供终端页面使用 xterm.js）：
+需 JDK 17+、Android SDK 35、NDK 27、Rust Android 目标与 `cargo-ndk`：
 
 ```bash
 sdkmanager "platforms;android-35" "build-tools;36.0.0" "ndk;27.2.12479018"
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 cargo install cargo-ndk
-(cd client && npm ci --omit=dev --ignore-scripts)
 cd android
 export AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹>
 ./gradlew assembleRelease   # 或 assembleDebug（.debug 后缀）；-Pairhand.abis=arm64-v8a 编单架构

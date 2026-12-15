@@ -23,7 +23,8 @@ final class AppModel {
             DispatchQueue.main.async { [self] in SessionPresenter.sync(self) }
         }
     }
-    var terminal: TerminalSession?
+    private(set) var terminals: [TerminalSession] = []
+    private(set) var terminal: TerminalSession?
     var showingTerminal = false {
         didSet { DispatchQueue.main.async { [self] in TerminalPresenter.sync(self) } }
     }
@@ -208,23 +209,28 @@ final class AppModel {
         connectingCode = nil
     }
 
-    @ObservationIgnored private weak var shownTerminal: TerminalSession?
+    func showTerminal(_ t: TerminalSession) {
+        guard terminals.contains(where: { $0 === t }) else { return }
+        terminal = t
+        t.presented = true
+        showingTerminal = true
+    }
 
     func openTerminal(code: String, pairing: String? = nil, hostKey: String? = nil, resume: String? = nil) {
-        if let t = terminal {
-            if t.code == code, pairing == nil, t.phase.isActive {
-                if t.phase == .live { showingTerminal = true }
+        if let t = terminals.first(where: { $0.code == code }) {
+            if pairing == nil, t.phase.isActive {
+                if t.phase == .live || t.presented { showTerminal(t) }
                 return
             }
-            t.close()
-            terminal = nil
+            closeTerminal(t)
         }
         let s = TerminalSession(app: self, code: code, pairing: pairing, knownHostKey: hostKey, knownResume: resume)
+        terminals.append(s)
         terminal = s
         connectingTerminalCode = code
         connectError = nil
         s.onPhase = { [weak self, weak s] phase in
-            guard let self, let s, self.terminal === s else { return }
+            guard let self, let s, self.terminals.contains(where: { $0 === s }) else { return }
             self.onTerminalPhase(s, phase)
         }
         s.start()
@@ -233,39 +239,40 @@ final class AppModel {
     private func onTerminalPhase(_ s: TerminalSession, _ phase: RemoteSession.Phase) {
         switch phase {
         case .live:
-            connectingTerminalCode = nil
-            if shownTerminal !== s {
-                shownTerminal = s
-                showingTerminal = true
-            }
+            if connectingTerminalCode == s.code { connectingTerminalCode = nil }
+            if terminal === s, !s.presented { showTerminal(s) }
         case .waitingHost:
-            connectingTerminalCode = nil
+            if connectingTerminalCode == s.code { connectingTerminalCode = nil }
         case .failed(let p):
-            connectingTerminalCode = nil
-            terminal = nil
-            showingTerminal = false
+            closeTerminal(s)
             if p.needsPairing {
                 pairingFor = PairingRequest(code: s.code, problem: p, terminal: true)
             } else {
                 connectError = Messages.problem(p)
             }
         case .ended(let p):
-            if !showingTerminal {
-                terminal = nil
+            if !showingTerminal || terminal !== s {
+                closeTerminal(s)
                 connectError = Messages.problem(p)
             }
         case .closed:
-            if terminal === s { terminal = nil }
-            connectingTerminalCode = nil
+            closeTerminal(s)
         default: break
         }
     }
 
-    func closeTerminal() {
-        terminal?.close()
-        terminal = nil
-        showingTerminal = false
-        connectingTerminalCode = nil
+    func closeTerminal(_ t: TerminalSession) {
+        terminals.removeAll { $0 === t }
+        t.close()
+        if terminal === t {
+            terminal = nil
+            showingTerminal = false
+        }
+        if connectingTerminalCode == t.code { connectingTerminalCode = nil }
+    }
+
+    func closeTerminals() {
+        for t in terminals { closeTerminal(t) }
     }
 
     func open(_ url: URL) {

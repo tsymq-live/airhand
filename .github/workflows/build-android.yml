@@ -187,10 +187,6 @@ jobs:
             echo "- Update repo: \`$AIRHAND_UPDATE_REPO\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: xterm.js
-        working-directory: client
-        run: npm ci --no-audit --no-fund --omit=dev --ignore-scripts
-
       - name: Signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

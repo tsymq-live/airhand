@@ -69,6 +69,10 @@ class AirhandApp : Application() {
 
     val terminal: StateFlow<TerminalSession?> = _terminal.asStateFlow()
 
+    private val _terminals = MutableStateFlow<List<TerminalSession>>(emptyList())
+
+    val terminals: StateFlow<List<TerminalSession>> = _terminals.asStateFlow()
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
@@ -192,16 +196,22 @@ class AirhandApp : Application() {
         resume: String? = null,
     ): TerminalSession {
         android.util.Log.i("airhand", "opening a terminal on $code")
-        _terminal.value?.close()
+        _terminals.value.find { it.code == code }?.let { endTerminal(it) }
         val s = TerminalSession(this, code, pairing, hostKey, resume)
+        _terminals.value += s
         _terminal.value = s
         s.start()
         return s
     }
 
-    fun endTerminal(s: TerminalSession? = _terminal.value) {
-        s?.close()
-        if (s != null && _terminal.value === s) _terminal.value = null
+    fun selectTerminal(s: TerminalSession) {
+        if (s in _terminals.value) _terminal.value = s
+    }
+
+    fun endTerminal(s: TerminalSession) {
+        s.close()
+        _terminals.value -= s
+        if (_terminal.value === s) _terminal.value = null
     }
 
     fun forgetPaired() {
@@ -220,7 +230,7 @@ class AirhandApp : Application() {
         }
         if (old.server != now.server || old.fingerprint != now.fingerprint || old.deviceName != now.deviceName || trustReset) {
             endSession()
-            endTerminal()
+            _terminals.value.forEach { endTerminal(it) }
             controller.restart()
             HostService.restartIfRunning(this)
         }

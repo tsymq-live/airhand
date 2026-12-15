@@ -13,11 +13,12 @@ final class TerminalController: UIViewController {
     private var overlayHost: UIHostingController<TerminalOverlay>!
     private var toastHost: UIHostingController<TerminalToast>!
     private let composingLabel = UILabel()
-    private weak var shownWeb: TerminalWebView?
+    private lazy var canvas = TerminalCanvas(session: session)
+    private var shownScreen: Int64 = 0
     private var keyboardHeight: CGFloat = 0
     private var lastBell: CFTimeInterval = 0
 
-    static let topHeight: CGFloat = 48
+    static let topHeight: CGFloat = 90
     static let barHeight: CGFloat = 50
 
     init(app: AppModel, session: TerminalSession) {
@@ -35,7 +36,9 @@ final class TerminalController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         overrideUserInterfaceStyle = .dark
-        view.backgroundColor = TerminalWebView.background
+        view.backgroundColor = TerminalCanvas.background
+        view.addSubview(canvas)
+        session.refresh = { [weak self] in self?.canvas.refresh() }
         keys.session = session
 
         keyField.frame = CGRect(x: -100, y: -100, width: 10, height: 10)
@@ -46,7 +49,10 @@ final class TerminalController: UIViewController {
         keyField.onPresses = { [weak self] p, down in self?.hardwareKeys(p, down, typing: true) ?? false }
         view.addSubview(keyField)
 
-        overlayHost = UIHostingController(rootView: TerminalOverlay(session: session, close: { [weak self] in self?.app.closeTerminal() }))
+        overlayHost = UIHostingController(rootView: TerminalOverlay(session: session, close: { [weak self] in
+            guard let self else { return }
+            self.session.closeTab(self.session.active)
+        }))
         overlayHost.view.backgroundColor = .clear
         addChild(overlayHost)
         view.addSubview(overlayHost.view)
@@ -57,6 +63,7 @@ final class TerminalController: UIViewController {
             copy: { [weak self] in self?.openCopy() },
             paste: { [weak self] in self?.paste() },
             bottom: { [weak self] in self?.session.scrollToBottom() },
+            rename: { [weak self] tab in self?.rename(tab) },
             help: { [weak self] in self?.showHelp() },
             close: { [weak self] in self?.confirmClose() }
         )))
@@ -116,13 +123,18 @@ final class TerminalController: UIViewController {
     private func sessionChanged() {
         let phase = session.phase
         let state = session.termState
-        let web = session.web
-        if web !== shownWeb {
-            shownWeb?.removeFromSuperview()
-            view.insertSubview(web, at: 0)
-            shownWeb = web
-            view.setNeedsLayout()
+        if shownScreen != session.active.screen {
+            keys.session = nil
+            keyField.text = ""
+            keyField.unmarkText()
+            setComposing("")
+            keys.ctrl = .off
+            keys.alt = .off
+            shownScreen = session.active.screen
+            keys.screen = shownScreen
+            keys.session = session
         }
+        canvas.configure()
         overlayHost.view.isHidden = phase == .live && state == .open
         _ = app.toast
         view.setNeedsLayout()
@@ -134,18 +146,21 @@ final class TerminalController: UIViewController {
         let b = view.bounds
         let safe = view.safeAreaInsets
         let width = b.width - safe.left - safe.right
-        topHost.view.frame = CGRect(x: safe.left, y: safe.top, width: width, height: Self.topHeight)
         let bottom = b.height - safe.bottom
-        let termTop = safe.top + Self.topHeight
-        let term = CGRect(x: safe.left, y: termTop, width: width, height: max(0, bottom - Self.barHeight - termTop))
-        shownWeb?.frame = term
+        let barY = keyboardHeight > 0 ? b.height - keyboardHeight - Self.barHeight : bottom - Self.barHeight
+        let compact = keyboardHeight > Self.topHeight && barY - safe.top < 200
+        topHost.view.isHidden = compact
+        topHost.view.frame = CGRect(x: safe.left, y: safe.top, width: width, height: Self.topHeight)
+        let termTop = safe.top + (compact ? 0 : Self.topHeight)
+        let termHeight = max(0, bottom - Self.barHeight - safe.top - Self.topHeight)
+        let term = CGRect(x: safe.left, y: termTop, width: width, height: termHeight)
+        canvas.frame = term
         overlayHost.view.frame = term
         let toast = toastHost.view.intrinsicContentSize
         let toastWidth = min(width - 32, max(toast.width, 0))
         toastHost.view.frame = CGRect(x: b.midX - toastWidth / 2, y: termTop + 8, width: toastWidth, height: max(toast.height, 0))
-        let barY = keyboardHeight > 0 ? b.height - keyboardHeight - Self.barHeight : bottom - Self.barHeight
         barHost.view.frame = CGRect(x: safe.left, y: barY, width: width, height: Self.barHeight)
-        session.setInset(Int(max(0, term.maxY - barY).rounded()))
+        canvas.covered = max(0, term.maxY - barY)
         if !composingLabel.isHidden {
             let size = composingLabel.sizeThatFits(CGSize(width: width - 32, height: 40))
             let w = min(width - 32, size.width + 28)
@@ -195,12 +210,21 @@ final class TerminalController: UIViewController {
     }
 
     private func hardwareKeys(_ presses: Set<UIPress>, _ down: Bool, typing: Bool) -> Bool {
-        guard active else { return false }
         if typing && keyField.markedTextRange != nil { return false }
         var handled = false
         for p in presses {
             guard let k = p.key else { continue }
             let f = k.modifierFlags
+            if f.contains(.control), KeyMap.code(hid: k.keyCode.rawValue) == "Tab" {
+                handled = true
+                if down, let index = session.tabs.firstIndex(where: { $0 === session.active }) {
+                    let count = session.tabs.count
+                    let delta = f.contains(.shift) ? count - 1 : 1
+                    session.select(session.tabs[(index + delta) % count])
+                }
+                continue
+            }
+            guard active else { continue }
             if f.contains(.command) { continue }
             let ctrl = f.contains(.control)
             let alt = f.contains(.alternate)
@@ -276,10 +300,23 @@ final class TerminalController: UIViewController {
         present(a, animated: true)
     }
 
-    private func confirmClose() {
-        let a = UIAlertController(title: L.t("terminal_close_title"), message: L.t("terminal_close_text", session.hostName), preferredStyle: .alert)
+    private func rename(_ tab: TerminalSession.Tab) {
+        let a = UIAlertController(title: L.t("terminal_rename"), message: nil, preferredStyle: .alert)
+        a.addTextField { $0.text = tab.label; $0.clearButtonMode = .whileEditing }
         a.addAction(UIAlertAction(title: L.t("cancel"), style: .cancel))
-        a.addAction(UIAlertAction(title: L.t("terminal_close"), style: .destructive) { [weak self] _ in self?.app.closeTerminal() })
+        a.addAction(UIAlertAction(title: L.t("save"), style: .default) { [weak a] _ in
+            let text = a?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            tab.label = text.isEmpty ? "#\(tab.id)" : String(text.prefix(24))
+        })
+        present(a, animated: true)
+    }
+
+    private func confirmClose() {
+        let tab = session.active
+        let title = "\(session.hostName) · \(tab.label)"
+        let a = UIAlertController(title: L.t("terminal_close_title"), message: L.t("terminal_close_text", title), preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: L.t("cancel"), style: .cancel))
+        a.addAction(UIAlertAction(title: L.t("terminal_close"), style: .destructive) { [weak self] _ in self?.session.closeTab(tab) })
         present(a, animated: true)
     }
 }
@@ -294,6 +331,7 @@ final class TerminalKeyState {
     var ctrl: KeyboardState.Sticky = .off
     var alt: KeyboardState.Sticky = .off
     @ObservationIgnored weak var session: TerminalSession?
+    @ObservationIgnored var screen: Int64 = 0
 
     func toggleCtrl() { ctrl = Self.next(ctrl) }
     func toggleAlt() { alt = Self.next(alt) }
@@ -312,12 +350,13 @@ final class TerminalKeyState {
     }
 
     func key(_ name: String, shift: Bool = false, ctrl withCtrl: Bool = false, alt withAlt: Bool = false) {
+        guard session?.active.screen == screen else { return }
         session?.key(name, ctrl: withCtrl || ctrl != .off, alt: withAlt || alt != .off, shift: shift)
         consumeOnce()
     }
 
     func text(_ s: String, ctrl withCtrl: Bool = false, alt withAlt: Bool = false) {
-        guard !s.isEmpty else { return }
+        guard !s.isEmpty, session?.active.screen == screen else { return }
         session?.text(s, ctrl: withCtrl || ctrl != .off, alt: withAlt || alt != .off)
         consumeOnce()
     }
@@ -340,10 +379,10 @@ final class TerminalCopyController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = L.t("terminal_copy")
-        view.backgroundColor = TerminalWebView.background
+        view.backgroundColor = TerminalCanvas.background
         textView.isEditable = false
         textView.isSelectable = true
-        textView.backgroundColor = TerminalWebView.background
+        textView.backgroundColor = TerminalCanvas.background
         textView.textColor = text.isEmpty ? .gray : UIColor(red: 0.89, green: 0.9, blue: 0.94, alpha: 1)
         textView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         textView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)

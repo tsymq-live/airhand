@@ -22,6 +22,13 @@ Single APK (`android/`, see [building](building.md#android-apk)) for phones, tab
   - **Touch**: drags/taps direct on computers; full multi-touch pass-through on phones (Android 8+ targets; Android 7 single-touch).
   - **External mouse/keyboard**: direct HID mapping; hardware pointer capture on cursor lock / **Mouse lock**, adaptive/linear/smooth wheel options, and per-host **Swap Ctrl and ⌘ Command** for macOS.
 
+### Remote terminal
+
+- **Tabs & multiple hosts**: tap **+** to open an independent terminal (up to 8 per host). Tap a tab to switch, long-press to rename, or press `Ctrl+Tab` / `Ctrl+Shift+Tab` on a hardware keyboard. Each tab preserves its own local draft, command history, and scroll position; return home to open terminals on other computers concurrently.
+- **Direct input**: tap the terminal to show the soft keyboard. Hold arrows to repeat; tap `Ctrl` or `Alt` once for the next key, twice to lock, again to release; **Fn** reveals navigation keys, shortcuts, symbols, and `F1–F12`. In short landscape windows the header hides and the keyboard toggle moves onto the key bar.
+- **Local editor**: tap the pencil button to compose multi-line drafts (`Enter` inserts a newline locally). **Insert** sends as bracketed paste; **Run** appends Enter. Multi-line text or control characters show a confirmation sheet first (some programs execute on newlines). Up to 40 short single-line commands executed here are kept in session memory only (prefix with a space to skip history; direct input is never stored).
+- **Copy & zoom**: swipe to scroll (or tap the bottom button), pinch to resize text, and long-press or tap **Copy** to search/filter the last 2,000 lines, select text, or copy all matching lines (`Ctrl+Shift+C` / `Ctrl+Shift+V` on a hardware keyboard). See also [Remote terminal](usage.md#remote-terminal).
+
 ### Game keys
 
 Overlay buttons/sticks for desktop control:
@@ -43,7 +50,7 @@ Tap **Start sharing screen** (prompts for notifications, Android 10+ playback au
 ## Phone: Settings
 
 - **Account**: password sign-in/register, browser login ticket, OAuth (Google/GitHub/WeChat), manual sync, sign out (automatically binds this device on sign-in and unbinds on sign-out).
-- **Video & display / Audio / Mouse & touch / Keyboard & input / On-screen keys**: default quality, stats overlay, auto-rotate, sound, A/V sync, input mode, wheel/scroll tuning, double-tap menu keyboard, nav bar.
+- **Video & display / Audio / Mouse & touch / Keyboard & input / On-screen keys**: default quality, stats overlay, auto-rotate, sound, A/V sync, input mode, wheel/scroll tuning, double-tap menu keyboard, terminal font size preview / open keyboard on entry / haptic feedback / terminal quick guide, nav bar.
 - **Network & device**: server address, SHA-256 fingerprint (empty = TOFU; switching servers clears old account auth), device name, rotate control code, forget paired devices.
 - **About & data**: under **Language / 语言**, choose **Follow system** (default), **English**, or **简体中文** (takes effect immediately and syncs with Android 13+ per-app language); also clear local devices, version/protocol, [updates](#updates), and **Crash log** (up to 10 Java/native/ANR exit reasons, local only, copy/shareable).
 

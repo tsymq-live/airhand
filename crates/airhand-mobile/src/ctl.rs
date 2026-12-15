@@ -2,12 +2,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use airhand_link::controller::{Command, ConnectOptions, ControllerService, Frontend, HostOnline};
+use airhand_link::controller::{
+    Command, ConnectOptions, ControllerService, Frontend, HostOnline, TerminalResume,
+};
 use airhand_link::net::{Report, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::{Identity, hex, unhex32};
 use airhand_link::{LinkConfig, Problem, ServerState};
 use airhand_proto::handshake::DeviceAction;
 use airhand_proto::signal::ResumeToken;
+use airhand_proto::terminal::TermSize;
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::json;
@@ -140,6 +143,14 @@ pub enum Cmd {
         action: DeviceAction,
     },
     RemoteFiles { sid: u32, clip: u32 },
+    /// Bind before sending Open: even the first prompt goes to the local emulator.
+    OpenScreen {
+        sid: u32,
+        term: u32,
+        screen: i64,
+        size: TermSize,
+        resume: Option<TerminalResume>,
+    },
     #[serde(untagged)]
     Session(Command),
 }
@@ -281,6 +292,33 @@ impl Ctl {
                     Err(p) => err(p),
                 };
             }
+            Cmd::OpenScreen {
+                sid,
+                term,
+                screen,
+                size,
+                resume,
+            } => {
+                let Some(screen) = crate::terminal::lookup(screen) else {
+                    return err(Problem::failed("terminal screen closed"));
+                };
+                let Some(queue) = self
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&sid)
+                    .cloned()
+                else {
+                    return err(Problem::failed("the session has ended"));
+                };
+                queue.bind(term, &screen);
+                self.svc.command(Command::TerminalOpen {
+                    sid,
+                    term,
+                    size,
+                    resume,
+                })
+            }
             Cmd::RemoteFiles { sid, clip } => {
                 return match self.svc.remote_files(sid, clip) {
                     Ok(o) => json!({ "ok": crate::files::register(o) }).to_string(),
@@ -288,6 +326,15 @@ impl Ctl {
                 };
             }
             Cmd::Session(c) => {
+                if let Command::TerminalClose { sid, term } = c
+                    && let Some(q) = self
+                        .sessions
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&sid)
+                {
+                    q.unbind(term);
+                }
                 if let Command::Disconnect { sid } = c
                     && let Some(q) = self
                         .sessions

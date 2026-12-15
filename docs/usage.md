@@ -130,7 +130,7 @@ Forwards up to 4 controllers (and mobile [Game keys](android.md#game-keys)) as w
 
 ### Remote terminal
 
-Click **Terminal** on connect or device list (or **⋮ More → Open terminal** on Android) to open a user-session shell (Windows ConPTY helper / macOS & Linux login shell; custom via `terminal_shell`) without streaming video. Paired/same-account auth only; toggle **Allow remote terminal** in tray. Survives 30-min drops (1 MiB backlog); `Ctrl+C` copies selection or sends SIGINT; mobile clients provide sticky key bar, touch scroll, pinch font size, and copy modal without resizing on keyboard toggle.
+Click **Terminal** on connect or device list (or **⋮ More → Open terminal** on Android) to open a user-session shell (Windows ConPTY helper / macOS & Linux login shell; custom via `terminal_shell`) without streaming video. Paired/same-account auth only; toggle **Allow remote terminal** in tray. Survives 30-min drops (1 MiB backlog); `Ctrl+C` copies selection or sends SIGINT. Mobile clients render natively with up to 8 independent tabs per host across multiple hosts concurrently (`+` new tab, hold tab to rename, green dot for unread output, `Ctrl+Tab` / `Ctrl+Shift+Tab` on external keyboard; closing a home card ends all tabs for that host), sticky key bar, touch scroll, pinch font size, copy filter/selection sheet (Android also includes a multi-line local command editor with session history), and keyboard overlay without resizing the remote PTY.
 
 ## Language
 

@@ -49,10 +49,6 @@ targets:
     sources:
       - path: Airhand
       - path: Shared
-    postCompileScripts:
-      - name: Terminal page
-        script: 'bash "$PROJECT_DIR/scripts/terminal-page.sh"'
-        basedOnDependencyAnalysis: false
     dependencies:
       - target: AirhandRustCore
         embed: false

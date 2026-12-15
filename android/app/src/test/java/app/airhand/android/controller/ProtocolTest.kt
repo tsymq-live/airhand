@@ -148,6 +148,11 @@ class ProtocolTest {
         assertSame(want["terminalAck"], Commands.terminalAck(3, 1, 8192))
         assertSame(want["terminalClose"], Commands.terminalClose(3, 1))
         assertTrue(Commands.terminalOpen(3, 2, 80, 24, null).isNull("resume"))
+        val local = Commands.terminalOpen(3, 37, 60, 25, "0f".repeat(16) to (1L shl 39), screen = 1L shl 42)
+        assertEquals("openScreen", local.getString("cmd"))
+        assertEquals(37, local.getInt("term"))
+        assertEquals(1L shl 42, local.getLong("screen"))
+        assertEquals(1L shl 39, local.getJSONObject("resume").getLong("offset"))
         assertEquals(
             setOf("ack", "clipboardCleared", "mic", "unlockPin", "view"),
             want.keys - setOf(

@@ -129,7 +129,7 @@ fusermount3 -uz "$XDG_RUNTIME_DIR"/airhand-plus-clip/* 2>/dev/null; rm -rf "$XDG
 
 ### 远程终端
 
-新建连接或设备列表点**终端**（Android 设备行点 **⋮ 更多 → 打开终端**）即开登录用户 Shell（Windows ConPTY 助手 / macOS & Linux 登录 Shell，可配 `terminal_shell`），不传画面、仅限已配对/同账号授权（托盘可开关**允许远程终端**）。断线保活 30 分钟（缓存 1 MiB）；`Ctrl+C` 复制选区或中断；手机端支持粘滞键栏、触摸滚动、捏合字号与防重绘浮层键盘。
+新建连接或设备列表点**终端**（Android 设备行点 **⋮ 更多 → 打开终端**）即开登录用户 Shell（Windows ConPTY 助手 / macOS & Linux 登录 Shell，可配 `terminal_shell`），不传画面、仅限已配对/同账号授权（托盘可开关**允许远程终端**）。断线保活 30 分钟（缓存 1 MiB）；`Ctrl+C` 复制选区或中断；手机端采用原生渲染，可同时连接多台电脑、每台最多 8 个独立标签（`+` 新建、长按重命名、绿点提示未读输出、外接键盘支持 `Ctrl+Tab` / `Ctrl+Shift+Tab`，在首页关闭设备卡片会结束该机全部标签），支持粘滞键栏、触摸滚动、捏合字号、复制筛选/选区面板（Android 另支持多行本机编辑器与会话命令历史）与不改远端尺寸的防重绘软键盘。
 
 ## 界面语言
 

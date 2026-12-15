@@ -39,7 +39,7 @@ flowchart LR
 
 ### 远程终端
 
-通过 `ControllerIntro::terminal` 协商（受 `Gate::terminal` 控制），经控制通道收发 `openpty`（macOS/Linux）或以当前登录用户启动的 ConPTY 助手（Windows `airhand-plus.exe --terminal`）。输出设 128 KiB 滑动确认窗口，断线保留 30 分钟（`GRACE`）与最近 1 MiB 缓存；手机端使用 `client/mobile-terminal/` + xterm.js（软键盘覆盖视图但不重设终端尺寸）。
+通过 `ControllerIntro::terminal` 协商（受 `Gate::terminal` 控制），经控制通道收发 `openpty`（macOS/Linux）或以当前登录用户启动的 ConPTY 助手（Windows `airhand-plus.exe --terminal`）。输出设 128 KiB 滑动确认窗口，断线保留 30 分钟（`GRACE`）与最近 1 MiB 缓存；手机端支持同时连接多台主机、每台最多 8 个独立标签，由内置 Rust 终端模拟器 `alacritty_terminal`（`crates/airhand-mobile/src/terminal`）驱动并经 JNI / C ABI 原生绘制（Android Canvas / iOS Core Text），软键盘覆盖视图但不重设终端尺寸。
 
 ### 协议的演进
 
