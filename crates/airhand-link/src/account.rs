@@ -373,6 +373,201 @@ pub struct GroupWrapper {
     pub group: DeviceGroup,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketAttachmentInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketAttachmentView {
+    pub id: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketAttachmentData {
+    pub mime_type: String,
+    pub data_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketMessageView {
+    pub id: String,
+    pub ticket_id: String,
+    #[serde(default)]
+    pub sender_id: Option<String>,
+    pub sender_role: String,
+    #[serde(default)]
+    pub sender_name: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub is_internal: bool,
+    pub created_at: i64,
+    #[serde(default)]
+    pub attachments: Vec<TicketAttachmentView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketSummary {
+    pub id: String,
+    pub ticket_no: i64,
+    pub category: String,
+    pub status: String,
+    pub priority: String,
+    pub subject: String,
+    #[serde(default)]
+    pub client_platform: String,
+    #[serde(default)]
+    pub client_version: String,
+    #[serde(default)]
+    pub client_os: String,
+    #[serde(default)]
+    pub has_diagnostics: bool,
+    pub last_message_at: i64,
+    #[serde(default)]
+    pub last_message_preview: String,
+    #[serde(default)]
+    pub last_reply_by: String,
+    #[serde(default)]
+    pub user_unread: i64,
+    #[serde(default)]
+    pub closed_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketDetail {
+    #[serde(flatten)]
+    pub summary: TicketSummary,
+    #[serde(default)]
+    pub diagnostics_json: String,
+    #[serde(default)]
+    pub diagnostics_log: String,
+    #[serde(default)]
+    pub messages: Vec<TicketMessageView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketListResponse {
+    #[serde(default)]
+    pub tickets: Vec<TicketSummary>,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub unread_count: i64,
+    #[serde(default)]
+    pub open_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketUnreadSummary {
+    #[serde(default)]
+    pub unread_count: i64,
+    #[serde(default)]
+    pub open_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTicketInput {
+    #[serde(default)]
+    pub category: String,
+    pub subject: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_os: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics_log: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<TicketAttachmentInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyTicketInput {
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub attachments: Vec<TicketAttachmentInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTicketStatusInput {
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketDetailWrapper {
+    pub ticket: TicketDetail,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketSummaryWrapper {
+    pub ticket: TicketSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketReplyResponse {
+    pub ticket: TicketSummary,
+    pub message: TicketMessageView,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketReadResponse {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub unread_count: i64,
+}
+
+pub fn encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            _ => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
 pub fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: Deserializer<'de>,

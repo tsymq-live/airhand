@@ -8,6 +8,7 @@ import {
   IconLogout,
   IconLogs,
   IconMenu,
+  IconMessageSquare,
   IconMoon,
   IconNodes,
   IconOverview,
@@ -26,6 +27,8 @@ interface LayoutProps {
   currentPath: string;
   user: UserRecord;
   theme: ThemeMode;
+  adminUnreadTickets?: number;
+  userUnreadTickets?: number;
   onToggleTheme: () => void;
   onSignOut: () => Promise<void>;
   navigate: (to: string, opts?: { replace?: boolean }) => void;
@@ -36,12 +39,15 @@ interface NavItemDef {
   path: string;
   label: string;
   icon: ReactNode;
+  badge?: number;
 }
 
 export function Layout({
   currentPath,
   user,
   theme,
+  adminUnreadTickets = 0,
+  userUnreadTickets = 0,
   onToggleTheme,
   onSignOut,
   navigate,
@@ -60,6 +66,7 @@ export function Layout({
     { path: "/manage/admin/invites", label: t.nav.invites, icon: <IconTicket /> },
     { path: "/manage/admin/devices", label: t.nav.devices, icon: <IconDevices /> },
     { path: "/manage/admin/sessions", label: t.nav.sessions, icon: <IconSessions /> },
+    { path: "/manage/admin/tickets", label: t.nav.tickets, icon: <IconMessageSquare />, badge: adminUnreadTickets },
     { path: "/manage/admin/settings", label: t.nav.settings, icon: <IconSettings /> },
     { path: "/manage/admin/logs", label: t.nav.logs, icon: <IconLogs /> },
   ];
@@ -67,6 +74,7 @@ export function Layout({
   const portalNav: NavItemDef[] = [
     { path: "/manage/account/devices", label: t.nav.myDevices, icon: <IconDevices /> },
     { path: "/manage/account/subscription", label: t.nav.mySubscription, icon: <IconPlan /> },
+    { path: "/manage/account/tickets", label: t.nav.myTickets, icon: <IconMessageSquare />, badge: userUnreadTickets },
     { path: "/manage/account/security", label: t.nav.accountSecurity, icon: <IconSecurity /> },
     { path: "/manage/account/connections", label: t.nav.myConnections, icon: <IconHistory /> },
   ];
@@ -95,6 +103,9 @@ export function Layout({
       >
         {item.icon}
         <span>{item.label}</span>
+        {item.badge && item.badge > 0 ? (
+          <span className="nav-badge num">{item.badge > 99 ? "99+" : item.badge}</span>
+        ) : null}
       </a>
     );
   };

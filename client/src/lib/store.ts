@@ -28,7 +28,7 @@ export const isDesktop = (s: Session): s is RemoteSession => s.kind === "desktop
 
 export type View = "new" | "grid" | string;
 
-export type HomeTab = "devices" | "assist" | "settings";
+export type HomeTab = "devices" | "assist" | "support" | "settings";
 export type SettingsTab = "general" | "keyboard" | "gamepad" | "security" | "proxy" | "about";
 
 export type DraftMode = "desktop" | "application" | "viewOnly" | "terminal";
@@ -92,6 +92,7 @@ interface State {
   cloudLoading: boolean;
   cloudError: AccountError | null;
   logViewerOpen: boolean;
+  ticketUnreadCount: number;
 }
 
 const MAX_RECENT = 8;
@@ -206,6 +207,7 @@ let state: State = {
   cloudLoading: false,
   cloudError: null,
   logViewerOpen: false,
+  ticketUnreadCount: 0,
 };
 
 const listeners = new Set<() => void>();
@@ -367,6 +369,13 @@ export const store = {
       view: "new",
       immersive: false,
     }),
+  openSupport: () =>
+    set({
+      homeTab: "support",
+      draft: { ...(state.draft ?? emptyDraft()), fullHome: true },
+      view: "new",
+      immersive: false,
+    }),
 
   newTab: () =>
     set({
@@ -460,8 +469,10 @@ export const store = {
     set(
       account?.signedIn
         ? { account, authModal: null }
-        : { account, cloud: null, cloudLoading: false, cloudError: null },
+        : { account, cloud: null, cloudLoading: false, cloudError: null, ticketUnreadCount: 0 },
     ),
+  setTicketUnreadCount: (ticketUnreadCount: number) =>
+    set({ ticketUnreadCount: Math.max(0, Math.floor(ticketUnreadCount || 0)) }),
   setCloud: (cloud: CloudDevicesSnapshot | null) => set({ cloud, cloudError: null }),
   setCloudLoading: (cloudLoading: boolean) => set({ cloudLoading }),
   setCloudError: (cloudError: AccountError | null) => set({ cloudError }),

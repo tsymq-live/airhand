@@ -14,6 +14,7 @@ mod settings;
 mod store;
 mod subscriptions;
 mod ticket;
+mod tickets;
 mod tls;
 
 use std::net::SocketAddr;

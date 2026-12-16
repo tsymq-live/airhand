@@ -1,5 +1,6 @@
 mod admin;
 mod subscriptions;
+mod tickets;
 mod auth;
 mod devices;
 mod nodes;
@@ -742,19 +743,67 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
             "/api/admin/nodes/{id}/reset-token",
             post(nodes::reset_token),
         )
-        .route("/api/{*rest}", any(api_not_found));
+        .route("/api/tickets/summary", get(tickets::user_ticket_summary))
+        .route(
+            "/api/tickets/{id}",
+            get(tickets::get_user_ticket).patch(tickets::update_user_ticket_status),
+        )
+        .route("/api/tickets/{id}/read", post(tickets::mark_user_ticket_read))
+        .route(
+            "/api/tickets/{id}/attachments/{att_id}",
+            get(tickets::get_user_ticket_attachment),
+        )
+        .route("/api/admin/tickets", get(tickets::list_admin_tickets))
+        .route(
+            "/api/admin/tickets/summary",
+            get(tickets::admin_ticket_summary),
+        )
+        .route(
+            "/api/admin/tickets/{id}",
+            get(tickets::get_admin_ticket)
+                .patch(tickets::update_admin_ticket)
+                .delete(tickets::delete_admin_ticket),
+        )
+        .route(
+            "/api/admin/tickets/{id}/read",
+            post(tickets::mark_admin_ticket_read),
+        )
+        .route(
+            "/api/admin/tickets/{id}/attachments/{att_id}",
+            get(tickets::get_admin_ticket_attachment),
+        )
+        .route("/api/{*rest}", any(api_not_found))
+        .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024));
+
+    let ticket_upload_routes = Router::new()
+        .route(
+            "/api/tickets",
+            get(tickets::list_user_tickets).post(tickets::create_ticket),
+        )
+        .route(
+            "/api/tickets/{id}/messages",
+            post(tickets::reply_user_ticket),
+        )
+        .route(
+            "/api/admin/tickets/{id}/messages",
+            post(tickets::reply_admin_ticket),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024));
+
+    let api_routes = base.merge(ticket_upload_routes);
 
     let routed = match static_root.filter(|dir| dir.join("index.html").is_file()) {
         Some(dir) => {
             let assets = ServeDir::new(dir.join("assets"));
             let spa = ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html")));
-            base.nest_service("/assets", assets).fallback_service(spa)
+            api_routes
+                .nest_service("/assets", assets)
+                .fallback_service(spa)
         }
-        None => base.route("/", get(index_placeholder)),
+        None => api_routes.route("/", get(index_placeholder)),
     };
 
     routed
-        .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }

@@ -740,7 +740,7 @@ pub async fn send_email_code(
             )
             .await?;
         }
-        EmailPurpose::VerifyEmail | EmailPurpose::Test => {
+        EmailPurpose::VerifyEmail | EmailPurpose::Test | EmailPurpose::TicketNotify => {
             return Err(ApiError::bad_request(
                 "invalid_purpose",
                 "purpose must be register, login, or reset_password",

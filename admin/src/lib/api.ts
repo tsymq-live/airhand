@@ -1,14 +1,18 @@
 import type {
   ActiveSessionSnapshot, AdminAuditLogsQuery, AdminBoundDeviceView, AdminConnectionLogsQuery,
   AdminDevicesQuery, AdminEmailLogsQuery, AdminHostDetail, AdminOverview, AdminPlanView, AdminRelayNode,
-  AdminSessionsQuery, AdminUserDetail, AdminUsersQuery, AdminUserView, AssignSubscriptionPayload,
+  AdminReplyTicketPayload, AdminSessionsQuery, AdminTicketDetail, AdminTicketListResponse,
+  AdminTicketReplyResponse, AdminTicketsQuery, AdminTicketSummary, AdminUpdateTicketPayload,
+  AdminUserDetail, AdminUsersQuery, AdminUserView, AssignSubscriptionPayload,
   AuditLogEntry, AuthSessionResponse, BatchUsersAction, BatchUsersResult, ConnectionLogEntry,
-  CreateNodePayload, CreateNodeResponse, CreatePlanPayload, DeviceGroupRecord, DevicesResponse,
-  EmailLogsResponse, HealthInfo, InviteCodeView, LatestReleaseInfo, LoginResponse, MaskedSettings,
-  NodeDetailResponse, NodesListResponse, OAuthIdentityView, OAuthProviderName, OnlineHostSnapshot,
-  OwnedDeviceView, PurgeLogsResult, SavedDeviceRecord, SendEmailCodeResponse, SessionDebugResponse,
-  SettingsUpdate, SmtpConfigUpdate, StorageStats, SubscriptionPlanRecord, TestSmtpResponse,
-  UpdateNodePayload, UpdatePlanPayload, UserRecord, UserSessionView, UserSubscriptionDetail,
+  CreateMyTicketPayload, CreateNodePayload, CreateNodeResponse, CreatePlanPayload, DeviceGroupRecord,
+  DevicesResponse, EmailLogsResponse, HealthInfo, InviteCodeView, LatestReleaseInfo, LoginResponse,
+  MaskedSettings, NodeDetailResponse, NodesListResponse, OAuthIdentityView, OAuthProviderName,
+  OnlineHostSnapshot, OwnedDeviceView, PurgeLogsResult, ReplyMyTicketPayload, SavedDeviceRecord,
+  SendEmailCodeResponse, SessionDebugResponse, SettingsUpdate, SmtpConfigUpdate, StorageStats,
+  SubscriptionPlanRecord, TestSmtpResponse, TicketDetail, TicketListResponse, TicketReplyResponse,
+  TicketStats, TicketSummary, TicketUnreadSummary, UpdateNodePayload, UpdatePlanPayload, UserRecord,
+  UserSessionView, UserSubscriptionDetail, UserTicketsQuery,
 } from "./types.ts";
 
 export class ApiRequestError extends Error {
@@ -261,4 +265,53 @@ export const api = {
   adminDrainNode: (id: string, draining: boolean) => request<{ node: AdminRelayNode }>("POST", `/api/admin/nodes/${enc(id)}/drain`, { draining }),
   adminResetNodeToken: (id: string) => request<CreateNodeResponse>("POST", `/api/admin/nodes/${enc(id)}/reset-token`, {}),
   adminDeleteNode: (id: string) => request<{ ok: boolean }>("DELETE", `/api/admin/nodes/${enc(id)}`),
+
+  listMyTickets: (params: UserTicketsQuery = {}, signal?: AbortSignal) =>
+    request<TicketListResponse>(
+      "GET",
+      `/api/tickets${buildQueryString(params as Record<string, string | number | undefined | null>)}`,
+      undefined,
+      signal,
+    ),
+  myTicketSummary: (signal?: AbortSignal) =>
+    request<TicketUnreadSummary>("GET", "/api/tickets/summary", undefined, signal),
+  createMyTicket: (d: CreateMyTicketPayload) =>
+    request<{ ticket: TicketDetail }>("POST", "/api/tickets", d),
+  getMyTicket: (id: string, signal?: AbortSignal) =>
+    request<{ ticket: TicketDetail }>("GET", `/api/tickets/${enc(id)}`, undefined, signal),
+  replyMyTicket: (id: string, d: ReplyMyTicketPayload) =>
+    request<TicketReplyResponse>("POST", `/api/tickets/${enc(id)}/messages`, d),
+  updateMyTicketStatus: (id: string, status: "resolved" | "open") =>
+    request<{ ticket: TicketSummary }>("PATCH", `/api/tickets/${enc(id)}`, { status }),
+  markMyTicketRead: (id: string) =>
+    request<{ ok: boolean; unreadCount: number }>("POST", `/api/tickets/${enc(id)}/read`, {}),
+  userTicketAttachmentUrl: (ticketId: string, attId: string) =>
+    `/api/tickets/${enc(ticketId)}/attachments/${enc(attId)}`,
+
+  adminListTickets: (params: AdminTicketsQuery = {}, signal?: AbortSignal) => {
+    const qs = buildQueryString({
+      status: params.status,
+      category: params.category,
+      priority: params.priority,
+      unreadOnly: params.unreadOnly ? "1" : undefined,
+      q: params.q,
+      limit: params.limit,
+      offset: params.offset,
+    });
+    return request<AdminTicketListResponse>("GET", `/api/admin/tickets${qs}`, undefined, signal);
+  },
+  adminTicketSummary: (signal?: AbortSignal) =>
+    request<TicketStats>("GET", "/api/admin/tickets/summary", undefined, signal),
+  adminGetTicket: (id: string, signal?: AbortSignal) =>
+    request<{ ticket: AdminTicketDetail }>("GET", `/api/admin/tickets/${enc(id)}`, undefined, signal),
+  adminReplyTicket: (id: string, d: AdminReplyTicketPayload) =>
+    request<AdminTicketReplyResponse>("POST", `/api/admin/tickets/${enc(id)}/messages`, d),
+  adminUpdateTicket: (id: string, d: AdminUpdateTicketPayload) =>
+    request<{ ticket: AdminTicketSummary }>("PATCH", `/api/admin/tickets/${enc(id)}`, d),
+  adminMarkTicketRead: (id: string) =>
+    request<{ ok: boolean; stats: TicketStats }>("POST", `/api/admin/tickets/${enc(id)}/read`, {}),
+  adminDeleteTicket: (id: string) =>
+    request<{ ok: boolean; ticketNo: number }>("DELETE", `/api/admin/tickets/${enc(id)}`),
+  adminTicketAttachmentUrl: (ticketId: string, attId: string) =>
+    `/api/admin/tickets/${enc(ticketId)}/attachments/${enc(attId)}`,
 };

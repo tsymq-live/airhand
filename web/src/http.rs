@@ -117,11 +117,11 @@ pub(crate) fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>, trust_pro
 }
 
 pub fn router(app: Arc<App>, root: &Path) -> Router {
-    Router::new()
+    let base = Router::new()
         .route("/ws", get(console::upgrade))
-        .nest("/api/account", account::routes())
         .fallback_service(ServeDir::new(root))
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES));
+    base.nest("/api/account", account::routes())
         .layer(middleware::from_fn_with_state(
             app.clone(),
             account::session_cookie,

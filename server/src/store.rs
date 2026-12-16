@@ -562,7 +562,7 @@ impl Store {
             .effective_quotas(user_id, global_file_limit, now)
     }
 
-    async fn db_task<F, T>(&self, f: F) -> StoreResult<T>
+    pub(crate) async fn db_task<F, T>(&self, f: F) -> StoreResult<T>
     where
         F: FnOnce(&mut Connection) -> StoreResult<T> + Send + 'static,
         T: Send + 'static,
@@ -5900,7 +5900,7 @@ fn get_user_assignment_tx(
         .optional()?)
 }
 
-fn resolve_user_badge_tx(
+pub(crate) fn resolve_user_badge_tx(
     conn: &Connection,
     user_id: &str,
     role: &str,

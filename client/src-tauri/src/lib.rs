@@ -1784,6 +1784,86 @@ async fn cloud_delete_group(
     run_account(&state, move |acct| acct.delete_group(&id)).await
 }
 
+#[tauri::command]
+async fn ticket_list(
+    state: tauri::State<'_, AppState>,
+    status: Option<String>,
+    q: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> Result<account::TicketListResponse, account::AccountError> {
+    state.ensure_unlocked_account()?;
+    run_account(&state, move |acct| acct.list_tickets(status, q, limit, offset)).await
+}
+
+#[tauri::command]
+async fn ticket_summary(
+    state: tauri::State<'_, AppState>,
+) -> Result<account::TicketUnreadSummary, account::AccountError> {
+    state.ensure_unlocked_account()?;
+    run_account(&state, move |acct| acct.ticket_summary()).await
+}
+
+#[tauri::command]
+async fn ticket_create(
+    state: tauri::State<'_, AppState>,
+    input: account::CreateTicketInput,
+) -> Result<account::TicketDetail, account::AccountError> {
+    state.ensure_unlocked_account()?;
+    run_account(&state, move |acct| acct.create_ticket(input)).await
+}
+
+#[tauri::command]
+async fn ticket_get(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<account::TicketDetail, account::AccountError> {
+    state.ensure_unlocked_account()?;
+    run_account(&state, move |acct| acct.get_ticket(&id)).await
+}
+
+#[tauri::command]
+async fn ticket_reply(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    input: account::ReplyTicketInput,
+) -> Result<account::TicketReplyResponse, account::AccountError> {
+    state.ensure_unlocked_account()?;
+    run_account(&state, move |acct| acct.reply_ticket(&id, input)).await
+}
+
+#[tauri::command]
+async fn ticket_update_status(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    status: String,
+) -> Result<account::TicketSummary, account::AccountError> {
+    state.ensure_unlocked_account()?;
+    run_account(&state, move |acct| acct.update_ticket_status(&id, status)).await
+}
+
+#[tauri::command]
+async fn ticket_mark_read(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<account::TicketReadResponse, account::AccountError> {
+    state.ensure_unlocked_account()?;
+    run_account(&state, move |acct| acct.mark_ticket_read(&id)).await
+}
+
+#[tauri::command]
+async fn ticket_get_attachment(
+    state: tauri::State<'_, AppState>,
+    ticket_id: String,
+    attachment_id: String,
+) -> Result<account::TicketAttachmentData, account::AccountError> {
+    state.ensure_unlocked_account()?;
+    run_account(&state, move |acct| {
+        acct.get_ticket_attachment(&ticket_id, &attachment_id)
+    })
+    .await
+}
+
 fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
     let display = config::display_settings();
     let keyboard = config::keyboard_settings();
@@ -2691,6 +2771,14 @@ pub fn run() {
             cloud_create_group,
             cloud_update_group,
             cloud_delete_group,
+            ticket_list,
+            ticket_summary,
+            ticket_create,
+            ticket_get,
+            ticket_reply,
+            ticket_update_status,
+            ticket_mark_read,
+            ticket_get_attachment,
             settings_get,
             settings_set_display,
             settings_set_keyboard,

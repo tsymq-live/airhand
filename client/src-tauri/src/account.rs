@@ -5,14 +5,16 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 pub use airhand_link::account::{
-    AccountError, AccountSubscription, AccountUser, DeviceGroup, HTTP_TIMEOUT, LoginChallenge,
-    SendEmailCodeResult, ServerAuthInfo, resolve_api_url,
+    AccountError, AccountSubscription, AccountUser, CreateTicketInput, DeviceGroup,
+    LoginChallenge, ReplyTicketInput, SendEmailCodeResult, ServerAuthInfo, TicketAttachmentData,
+    TicketDetail, TicketListResponse, TicketReadResponse, TicketReplyResponse, TicketSummary,
+    TicketUnreadSummary, UpdateTicketStatusInput, resolve_api_url,
 };
 use airhand_link::account::{
     BindDeviceResponse as SharedBindDeviceResponse, DeviceWrapper as SharedDeviceWrapper,
     GroupWrapper, LoginResponse, MeResponse, PollTicketResponse,
-    SavedWrapper as SharedSavedWrapper, TicketResponse, TlsTrust, candidate_api_urls,
-    validate_path_segment,
+    SavedWrapper as SharedSavedWrapper, TicketDetailWrapper, TicketResponse, TicketSummaryWrapper,
+    TlsTrust, candidate_api_urls, encode_query_component, validate_path_segment,
 };
 #[cfg(test)]
 use airhand_link::account_http::TlsCertificate;
@@ -974,6 +976,100 @@ impl AccountManager {
         let id = validate_path_segment(id)?;
         self.authed_delete(&format!("/api/devices/groups/{id}"))?;
         Ok(())
+    }
+
+    pub fn list_tickets(
+        &self,
+        status: Option<String>,
+        q: Option<String>,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    ) -> Result<TicketListResponse, AccountError> {
+        let mut params = Vec::new();
+        if let Some(s) = status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(format!("status={}", encode_query_component(s)));
+        }
+        if let Some(q_val) = q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(format!("q={}", encode_query_component(q_val)));
+        }
+        if let Some(lim) = limit {
+            params.push(format!("limit={lim}"));
+        }
+        if let Some(off) = offset {
+            params.push(format!("offset={off}"));
+        }
+        let path = if params.is_empty() {
+            "/api/tickets".to_string()
+        } else {
+            format!("/api/tickets?{}", params.join("&"))
+        };
+        Ok(self.authed_json(Method::GET, &path, None)?.1)
+    }
+
+    pub fn ticket_summary(&self) -> Result<TicketUnreadSummary, AccountError> {
+        Ok(self.authed_json(Method::GET, "/api/tickets/summary", None)?.1)
+    }
+
+    pub fn create_ticket(&self, input: CreateTicketInput) -> Result<TicketDetail, AccountError> {
+        let body = Self::to_json(input)?;
+        let res: TicketDetailWrapper =
+            self.authed_json(Method::POST, "/api/tickets", Some(&body))?.1;
+        Ok(res.ticket)
+    }
+
+    pub fn get_ticket(&self, id: &str) -> Result<TicketDetail, AccountError> {
+        let id = validate_path_segment(id)?;
+        let res: TicketDetailWrapper =
+            self.authed_json(Method::GET, &format!("/api/tickets/{id}"), None)?.1;
+        Ok(res.ticket)
+    }
+
+    pub fn reply_ticket(
+        &self,
+        id: &str,
+        input: ReplyTicketInput,
+    ) -> Result<TicketReplyResponse, AccountError> {
+        let id = validate_path_segment(id)?;
+        let body = Self::to_json(input)?;
+        Ok(self
+            .authed_json(Method::POST, &format!("/api/tickets/{id}/messages"), Some(&body))?
+            .1)
+    }
+
+    pub fn update_ticket_status(
+        &self,
+        id: &str,
+        status: String,
+    ) -> Result<TicketSummary, AccountError> {
+        let id = validate_path_segment(id)?;
+        let body = Self::to_json(UpdateTicketStatusInput { status })?;
+        let res: TicketSummaryWrapper =
+            self.authed_json(Method::PATCH, &format!("/api/tickets/{id}"), Some(&body))?.1;
+        Ok(res.ticket)
+    }
+
+    pub fn mark_ticket_read(&self, id: &str) -> Result<TicketReadResponse, AccountError> {
+        let id = validate_path_segment(id)?;
+        let body = serde_json::json!({});
+        Ok(self
+            .authed_json(Method::POST, &format!("/api/tickets/{id}/read"), Some(&body))?
+            .1)
+    }
+
+    pub fn get_ticket_attachment(
+        &self,
+        ticket_id: &str,
+        attachment_id: &str,
+    ) -> Result<TicketAttachmentData, AccountError> {
+        let ticket_id = validate_path_segment(ticket_id)?;
+        let attachment_id = validate_path_segment(attachment_id)?;
+        Ok(self
+            .authed_json(
+                Method::GET,
+                &format!("/api/tickets/{ticket_id}/attachments/{attachment_id}?format=json"),
+                None,
+            )?
+            .1)
     }
 }
 

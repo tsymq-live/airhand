@@ -166,7 +166,8 @@ export function LogsPage({ initialTab }: { initialTab?: LogsTab } = {}) {
 
   const purposeMap: Record<string, string> = {
     register: t.logs.purposeRegister, login: t.logs.purposeLogin,
-    reset_password: t.logs.purposeResetPassword, verify_email: t.logs.purposeVerifyEmail, test: t.logs.purposeTest,
+    reset_password: t.logs.purposeResetPassword, verify_email: t.logs.purposeVerifyEmail,
+    ticket_notify: t.logs.purposeTicketNotify, test: t.logs.purposeTest,
   };
 
   const activeCount = tab === "audit" ? auditLogs.length : tab === "connections" ? connLogs.length : emailLogs.length;

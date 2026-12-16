@@ -28,6 +28,7 @@ pub enum EmailPurpose {
     ResetPassword,
     VerifyEmail,
     Test,
+    TicketNotify,
 }
 
 impl EmailPurpose {
@@ -38,6 +39,7 @@ impl EmailPurpose {
             EmailPurpose::ResetPassword => "reset_password",
             EmailPurpose::VerifyEmail => "verify_email",
             EmailPurpose::Test => "test",
+            EmailPurpose::TicketNotify => "ticket_notify",
         }
     }
 
@@ -48,6 +50,7 @@ impl EmailPurpose {
             "reset_password" => Some(EmailPurpose::ResetPassword),
             "verify_email" => Some(EmailPurpose::VerifyEmail),
             "test" => Some(EmailPurpose::Test),
+            "ticket_notify" => Some(EmailPurpose::TicketNotify),
             _ => None,
         }
     }
@@ -84,7 +87,7 @@ pub fn build_code_email(
                 "我们收到了重置你 Airhand Plus 账号密码的请求，请使用下方验证码完成操作：",
                 "如果不是你本人发起的密码重置，请忽略此邮件，你的密码不会被更改。",
             ),
-            EmailPurpose::VerifyEmail | EmailPurpose::Test => (
+            EmailPurpose::VerifyEmail | EmailPurpose::Test | EmailPurpose::TicketNotify => (
                 "Airhand Plus 邮箱绑定验证码".to_string(),
                 "绑定并验证邮箱",
                 "你正在为 Airhand Plus 账号验证邮箱地址，请输入下方 6 位数字验证码：",
@@ -111,7 +114,7 @@ pub fn build_code_email(
                 "We received a request to reset your Airhand Plus password. Enter this 6-digit code to set a new password:",
                 "If you did not request a password reset, you can safely ignore this email.",
             ),
-            EmailPurpose::VerifyEmail | EmailPurpose::Test => (
+            EmailPurpose::VerifyEmail | EmailPurpose::Test | EmailPurpose::TicketNotify => (
                 "Airhand Plus Email Verification Code".to_string(),
                 "Verify your email address",
                 "Use this 6-digit verification code to verify your Airhand Plus account email:",
@@ -190,6 +193,192 @@ pub fn build_test_email(cfg: &SmtpConfig, lang: Option<&str>) -> (String, String
             "",
         );
         (subject, text, html)
+    }
+}
+
+fn sanitize_http_portal_link(portal_url: Option<&str>, suffix: &str) -> Option<String> {
+    let base = portal_url?.trim().trim_end_matches('/');
+    if !(base.starts_with("https://") || base.starts_with("http://")) {
+        return None;
+    }
+    if base.chars().any(char::is_control) || base.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(format!("{base}{suffix}"))
+}
+
+fn ticket_preview_snippet(raw: &str) -> String {
+    let collapsed: String = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out = String::new();
+    for (i, ch) in collapsed.chars().enumerate() {
+        if i >= 240 {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub fn build_ticket_admin_email(
+    ticket_no: i64,
+    subject: &str,
+    category: &str,
+    username: &str,
+    preview: &str,
+    is_new: bool,
+    portal_url: Option<&str>,
+    lang: Option<&str>,
+) -> (String, String, String) {
+    let zh = is_zh_lang(lang);
+    let clean_preview = ticket_preview_snippet(preview);
+    let link = sanitize_http_portal_link(portal_url, "/manage/admin/tickets");
+    if zh {
+        let mail_subject = if is_new {
+            format!("[Airhand Plus 工单 #{ticket_no}] 新建工单：{subject}")
+        } else {
+            format!("[Airhand Plus 工单 #{ticket_no}] 用户新回复：{subject}")
+        };
+        let heading = if is_new {
+            format!("收到新工单 #{ticket_no}")
+        } else {
+            format!("工单 #{ticket_no} 有新回复")
+        };
+        let intro = format!("用户 @{username}（分类：{category}）提交了消息：{subject}");
+        let mut center = format!(
+            r#"<div style="margin:18px 0;padding:14px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;font-size:13px;line-height:1.6;color:#334155;">{}</div>"#,
+            html_escape(if clean_preview.is_empty() {
+                "（附带图片附件）"
+            } else {
+                &clean_preview
+            })
+        );
+        let mut text = format!("{heading}\n\n{intro}\n\n{clean_preview}");
+        if let Some(url) = &link {
+            center.push_str(&format!(
+                r#"<div style="margin:16px 0 18px;"><a href="{}" style="display:inline-block;padding:10px 18px;background:#10b981;color:#ffffff;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">前往管理后台处理</a></div>"#,
+                html_escape(url)
+            ));
+            text.push_str(&format!("\n\n管理后台：{url}"));
+        }
+        let note = "请在 Airhand Plus 管理后台的「客服工单」页面回复该用户。";
+        text.push_str(&format!("\n\n{note}\n— Airhand Plus"));
+        let html = render_html_card(&heading, &intro, &center, note, "");
+        (mail_subject, text, html)
+    } else {
+        let mail_subject = if is_new {
+            format!("[Airhand Plus Ticket #{ticket_no}] New ticket: {subject}")
+        } else {
+            format!("[Airhand Plus Ticket #{ticket_no}] New user reply: {subject}")
+        };
+        let heading = if is_new {
+            format!("New support ticket #{ticket_no}")
+        } else {
+            format!("New user reply on ticket #{ticket_no}")
+        };
+        let intro = format!("User @{username} (category: {category}) posted a message: {subject}");
+        let mut center = format!(
+            r#"<div style="margin:18px 0;padding:14px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;font-size:13px;line-height:1.6;color:#334155;">{}</div>"#,
+            html_escape(if clean_preview.is_empty() {
+                "(Image attachment)"
+            } else {
+                &clean_preview
+            })
+        );
+        let mut text = format!("{heading}\n\n{intro}\n\n{clean_preview}");
+        if let Some(url) = &link {
+            center.push_str(&format!(
+                r#"<div style="margin:16px 0 18px;"><a href="{}" style="display:inline-block;padding:10px 18px;background:#10b981;color:#ffffff;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">Open Admin Tickets</a></div>"#,
+                html_escape(url)
+            ));
+            text.push_str(&format!("\n\nAdmin Portal: {url}"));
+        }
+        let note = "Reply directly from the Support Tickets view in the Airhand Plus admin console.";
+        text.push_str(&format!("\n\n{note}\n— Airhand Plus"));
+        let html = render_html_card(&heading, &intro, &center, note, "");
+        (mail_subject, text, html)
+    }
+}
+
+pub fn build_ticket_user_reply_email(
+    ticket_no: i64,
+    subject: &str,
+    admin_name: &str,
+    preview: &str,
+    status: &str,
+    portal_url: Option<&str>,
+    lang: Option<&str>,
+) -> (String, String, String) {
+    let zh = is_zh_lang(lang);
+    let clean_preview = ticket_preview_snippet(preview);
+    let link = sanitize_http_portal_link(portal_url, "/manage/account/tickets");
+    if zh {
+        let status_zh = match status {
+            "open" => "待处理",
+            "in_progress" => "处理中",
+            "waiting_user" => "等待您的回复",
+            "resolved" => "已解决",
+            "closed" => "已关闭",
+            _ => status,
+        };
+        let mail_subject = format!("[Airhand Plus 工单 #{ticket_no}] 开发者回复了您的反馈：{subject}");
+        let heading = format!("工单 #{ticket_no} 有新回复");
+        let intro = format!("{admin_name} 回复了您的工单「{subject}」（当前状态：{status_zh}）：");
+        let mut center = format!(
+            r#"<div style="margin:18px 0;padding:14px 16px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;font-size:13px;line-height:1.6;color:#065f46;">{}</div>"#,
+            html_escape(if clean_preview.is_empty() {
+                "（附带图片附件）"
+            } else {
+                &clean_preview
+            })
+        );
+        let mut text = format!("{heading}\n\n{intro}\n\n{clean_preview}");
+        if let Some(url) = &link {
+            center.push_str(&format!(
+                r#"<div style="margin:16px 0 18px;"><a href="{}" style="display:inline-block;padding:10px 18px;background:#10b981;color:#ffffff;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">查看工单详情</a></div>"#,
+                html_escape(url)
+            ));
+            text.push_str(&format!("\n\n查看详情：{url}"));
+        }
+        let note = "您也可以直接在 Airhand Plus 客户端首页的「问题反馈」中查看完整对话并继续回复。";
+        text.push_str(&format!("\n\n{note}\n— Airhand Plus"));
+        let html = render_html_card(&heading, &intro, &center, note, "");
+        (mail_subject, text, html)
+    } else {
+        let status_en = match status {
+            "open" => "Open",
+            "in_progress" => "In Progress",
+            "waiting_user" => "Waiting for your reply",
+            "resolved" => "Resolved",
+            "closed" => "Closed",
+            _ => status,
+        };
+        let mail_subject = format!("[Airhand Plus Ticket #{ticket_no}] Developer replied: {subject}");
+        let heading = format!("New reply on ticket #{ticket_no}");
+        let intro = format!("{admin_name} replied to your ticket \"{subject}\" (status: {status_en}):");
+        let mut center = format!(
+            r#"<div style="margin:18px 0;padding:14px 16px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;font-size:13px;line-height:1.6;color:#065f46;">{}</div>"#,
+            html_escape(if clean_preview.is_empty() {
+                "(Image attachment)"
+            } else {
+                &clean_preview
+            })
+        );
+        let mut text = format!("{heading}\n\n{intro}\n\n{clean_preview}");
+        if let Some(url) = &link {
+            center.push_str(&format!(
+                r#"<div style="margin:16px 0 18px;"><a href="{}" style="display:inline-block;padding:10px 18px;background:#10b981;color:#ffffff;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">View Ticket Thread</a></div>"#,
+                html_escape(url)
+            ));
+            text.push_str(&format!("\n\nView thread: {url}"));
+        }
+        let note = "You can also view the full conversation and reply directly in Airhand Plus under Feedback.";
+        text.push_str(&format!("\n\n{note}\n— Airhand Plus"));
+        let html = render_html_card(&heading, &intro, &center, note, "");
+        (mail_subject, text, html)
     }
 }
 
@@ -1112,5 +1301,36 @@ mod tests {
         let oversized = vec![b'A'; MAX_SMTP_LINE_BYTES + 128];
         let mut reader = tokio::io::BufReader::new(std::io::Cursor::new(oversized));
         assert!(read_bounded_line(&mut reader, MAX_SMTP_LINE_BYTES).await.is_err());
+    }
+
+    #[test]
+    fn ticket_notification_emails_escape_html_and_link_safely() {
+        let (subj, text, html) = build_ticket_admin_email(
+            1005,
+            "Screen <blink>issue</blink>",
+            "connection",
+            "alice",
+            "Failed to connect\nwith code",
+            true,
+            Some("https://portal.example.com/"),
+            Some("zh-CN"),
+        );
+        assert!(subj.contains("#1005"));
+        assert!(text.contains("https://portal.example.com/manage/admin/tickets"));
+        assert!(html.contains("&lt;blink&gt;issue&lt;/blink&gt;"));
+        assert!(html.contains("https://portal.example.com/manage/admin/tickets"));
+
+        let (_s2, t2, h2) = build_ticket_user_reply_email(
+            1005,
+            "Connection fix",
+            "Support",
+            "Please update client",
+            "waiting_user",
+            Some("javascript:alert(1)"),
+            Some("en"),
+        );
+        assert!(!t2.contains("javascript:"));
+        assert!(!h2.contains("javascript:"));
+        assert!(h2.contains("Waiting for your reply"));
     }
 }

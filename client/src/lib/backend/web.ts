@@ -13,6 +13,7 @@ import type {
   Command,
   ConfirmPasswordResetInput,
   ConnectOptions,
+  CreateTicketInput,
   DeviceGroup,
   DisplaySettings,
   GamepadSettings,
@@ -20,6 +21,7 @@ import type {
   LoginOutcome,
   OwnedDevice,
   Problem,
+  ReplyTicketInput,
   SecuritySettingsPatch,
   SecuritySettingsView,
   SendEmailCodeInput,
@@ -27,6 +29,13 @@ import type {
   ServerAuthInfo,
   SessionEvent,
   SessionInfo,
+  TicketAttachmentData,
+  TicketDetail,
+  TicketListResponse,
+  TicketReadResponse,
+  TicketReplyResponse,
+  TicketSummary,
+  TicketUnreadSummary,
   UpdateDevicePatch,
   UpsertSavedDeviceInput,
   VerifyLoginEmailInput,
@@ -493,6 +502,27 @@ class WebConsole extends ConsoleLink implements Backend {
     createGroup: (name, sortOrder) => this.accountJson<DeviceGroup>("devices/groups", "POST", { name, sortOrder }),
     updateGroup: (id, name, sortOrder) => this.accountJson<DeviceGroup>(`devices/groups/${encodeURIComponent(id)}`, "PATCH", { name, sortOrder }),
     deleteGroup: (id) => this.accountJson<void>(`devices/groups/${encodeURIComponent(id)}`, "DELETE"),
+    listTickets: (query) => {
+      const qs = new URLSearchParams();
+      if (query?.status?.trim()) qs.set("status", query.status.trim());
+      if (query?.q?.trim()) qs.set("q", query.q.trim());
+      if (query?.limit !== undefined) qs.set("limit", String(query.limit));
+      if (query?.offset !== undefined) qs.set("offset", String(query.offset));
+      const suffix = qs.toString();
+      return accountFetch<TicketListResponse>(suffix ? `tickets?${suffix}` : "tickets");
+    },
+    ticketSummary: () => accountFetch<TicketUnreadSummary>("tickets/summary"),
+    createTicket: (input: CreateTicketInput) => this.accountJson<TicketDetail>("tickets", "POST", input),
+    getTicket: (id) => accountFetch<TicketDetail>(`tickets/${encodeURIComponent(id)}`),
+    replyTicket: (id, input: ReplyTicketInput) =>
+      this.accountJson<TicketReplyResponse>(`tickets/${encodeURIComponent(id)}/messages`, "POST", input),
+    updateTicketStatus: (id, status) =>
+      this.accountJson<TicketSummary>(`tickets/${encodeURIComponent(id)}`, "PATCH", { status }),
+    markTicketRead: (id) => this.accountJson<TicketReadResponse>(`tickets/${encodeURIComponent(id)}/read`, "POST", {}),
+    getTicketAttachment: (ticketId, attachmentId) =>
+      accountFetch<TicketAttachmentData>(
+        `tickets/${encodeURIComponent(ticketId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      ),
   };
 
   constructor() {

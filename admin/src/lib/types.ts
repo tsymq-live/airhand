@@ -349,6 +349,7 @@ export interface AdminOverview {
   nodeLoads?: OverviewNodeLoad[];
   recentConnections?: ConnectionLogEntry[];
   storageStats?: StorageStats;
+  ticketStats?: TicketStats;
   settings: MaskedSettings;
 }
 
@@ -571,6 +572,7 @@ export type EmailPurpose =
   | "login"
   | "reset_password"
   | "verify_email"
+  | "ticket_notify"
   | "test";
 
 export interface EmailLogEntry {
@@ -1136,4 +1138,193 @@ export interface AssignSubscriptionPayload {
   expiresAt?: number | null;
   permanent?: boolean;
   note?: string;
+}
+
+export type TicketCategory =
+  | "connection"
+  | "display_input"
+  | "account_billing"
+  | "feature"
+  | "other";
+
+export type TicketStatus =
+  | "open"
+  | "in_progress"
+  | "waiting_user"
+  | "resolved"
+  | "closed";
+
+export type TicketPriority = "low" | "normal" | "high" | "urgent";
+
+export interface TicketAttachmentInput {
+  filename?: string;
+  mimeType?: string;
+  dataBase64: string;
+}
+
+export interface TicketAttachmentView {
+  id: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: number;
+}
+
+export interface TicketMessageView {
+  id: string;
+  ticketId: string;
+  senderId: string | null;
+  senderRole: string;
+  senderName: string;
+  body: string;
+  isInternal: boolean;
+  createdAt: number;
+  attachments: TicketAttachmentView[];
+}
+
+export interface TicketSummary {
+  id: string;
+  ticketNo: number;
+  category: TicketCategory | string;
+  status: TicketStatus | string;
+  priority: TicketPriority | string;
+  subject: string;
+  clientPlatform: string;
+  clientVersion: string;
+  clientOs: string;
+  hasDiagnostics: boolean;
+  lastMessageAt: number;
+  lastMessagePreview: string;
+  lastReplyBy: string;
+  userUnread: number;
+  closedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TicketDetail extends TicketSummary {
+  diagnosticsJson: string;
+  diagnosticsLog: string;
+  messages: TicketMessageView[];
+}
+
+export interface TicketListResponse {
+  tickets: TicketSummary[];
+  total: number;
+  unreadCount: number;
+  openCount: number;
+}
+
+export interface TicketUnreadSummary {
+  unreadCount: number;
+  openCount: number;
+}
+
+export interface TicketReplyResponse {
+  ticket: TicketSummary;
+  message: TicketMessageView;
+}
+
+export interface TicketStats {
+  open: number;
+  inProgress: number;
+  waitingUser: number;
+  resolved: number;
+  closed: number;
+  unread: number;
+  active: number;
+}
+
+export interface AdminTicketSummary {
+  id: string;
+  ticketNo: number;
+  userId: string;
+  username: string;
+  displayName: string;
+  email: string;
+  planName: string;
+  planBadge: string;
+  category: TicketCategory | string;
+  status: TicketStatus | string;
+  priority: TicketPriority | string;
+  subject: string;
+  clientPlatform: string;
+  clientVersion: string;
+  clientOs: string;
+  hasDiagnostics: boolean;
+  lastMessageAt: number;
+  lastMessagePreview: string;
+  lastReplyBy: string;
+  userUnread: number;
+  adminUnread: number;
+  closedAt: number | null;
+  closedBy: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AdminTicketDetail extends AdminTicketSummary {
+  diagnosticsJson: string;
+  diagnosticsLog: string;
+  messages: TicketMessageView[];
+}
+
+export interface AdminTicketListResponse {
+  tickets: AdminTicketSummary[];
+  total: number;
+  stats: TicketStats;
+}
+
+export interface AdminTicketReplyResponse {
+  ticket: AdminTicketSummary;
+  message: TicketMessageView;
+  stats: TicketStats;
+}
+
+export interface UserTicketsQuery {
+  status?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface CreateMyTicketPayload {
+  category: TicketCategory;
+  subject: string;
+  body: string;
+  clientPlatform?: string;
+  clientVersion?: string;
+  clientOs?: string;
+  attachments?: TicketAttachmentInput[];
+  lang?: string;
+}
+
+export interface ReplyMyTicketPayload {
+  body: string;
+  attachments?: TicketAttachmentInput[];
+  lang?: string;
+}
+
+export interface AdminTicketsQuery {
+  status?: string;
+  category?: string;
+  priority?: string;
+  unreadOnly?: boolean;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface AdminReplyTicketPayload {
+  body: string;
+  isInternal?: boolean;
+  status?: TicketStatus;
+  attachments?: TicketAttachmentInput[];
+  lang?: string;
+}
+
+export interface AdminUpdateTicketPayload {
+  status?: TicketStatus;
+  priority?: TicketPriority;
+  category?: TicketCategory;
 }
