@@ -2474,3 +2474,383 @@ async fn subscription_invite_grants_and_user_lifecycle() {
     assert_eq!(revoked["subscription"]["effectivePlan"]["id"], "plan_default_free");
     assert_eq!(revoked["subscription"]["status"], "default");
 }
+
+#[tokio::test]
+async fn support_tickets_lifecycle_isolation_attachments_and_admin_workflow() {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD as B64;
+
+    let (app, _state, _broker) = setup_router();
+    let admin_auth = setup_admin_auth(&app).await;
+
+    for uname in ["alice", "bob"] {
+        let (st, _) = create_user(
+            &app,
+            &admin_auth,
+            json!({
+                "username": uname,
+                "password": "password1234",
+                "displayName": format!("User {uname}"),
+                "email": format!("{uname}@example.com"),
+                "emailVerified": true
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+    }
+    let alice_auth = login_bearer(&app, "alice", "password1234").await;
+    let bob_auth = login_bearer(&app, "bob", "password1234").await;
+
+    let png_bytes = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00,
+    ];
+    let jpeg_bytes = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00];
+
+    // Invalid attachment magic bytes rejected
+    let (st, err_body) = jpost(
+        &app,
+        "/api/tickets",
+        json!({
+            "category": "connection",
+            "subject": "Bad image",
+            "body": "Trying svg",
+            "attachments": [{
+                "filename": "evil.svg",
+                "mimeType": "image/png",
+                "dataBase64": B64.encode(b"<svg onload=alert(1)></svg>")
+            }]
+        }),
+        Some(&alice_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(err_body["error"], "unsupported_attachment_type");
+
+    // Alice creates ticket #1001 with redacted diagnostics & valid PNG screenshot
+    let (st, created) = jpost(
+        &app,
+        "/api/tickets",
+        json!({
+            "category": "connection",
+            "subject": "Cannot connect over relay",
+            "body": "Always times out at 90%",
+            "clientPlatform": "desktop",
+            "clientVersion": "0.6.0",
+            "clientOs": "Windows 11",
+            "diagnosticsJson": "{\"platform\":\"desktop\",\"version\":\"0.6.0\"}",
+            "diagnosticsLog": "INFO connecting\nAuthorization: Bearer topsecret_jwt\ntoken=abc12345",
+            "attachments": [{
+                "filename": "../../dir/screenshot.png",
+                "mimeType": "image/png",
+                "dataBase64": format!("data:image/png;base64,{}", B64.encode(&png_bytes))
+            }]
+        }),
+        Some(&alice_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "create failed: {created}");
+    let ticket_id = created["ticket"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created["ticket"]["ticketNo"], 1001);
+    assert_eq!(created["ticket"]["status"], "open");
+    assert_eq!(created["ticket"]["userUnread"], 0);
+    let log_saved = created["ticket"]["diagnosticsLog"].as_str().unwrap();
+    assert!(!log_saved.contains("topsecret_jwt"));
+    assert!(!log_saved.contains("abc12345"));
+    assert!(log_saved.contains("[REDACTED]"));
+    let att_id = created["ticket"]["messages"][0]["attachments"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        created["ticket"]["messages"][0]["attachments"][0]["filename"],
+        "screenshot.png"
+    );
+
+    // Bob cannot view, reply, mark read, patch status, or fetch attachments of Alice's ticket
+    assert_eq!(
+        jget(&app, &format!("/api/tickets/{ticket_id}"), Some(&bob_auth))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        jpost(
+            &app,
+            &format!("/api/tickets/{ticket_id}/messages"),
+            json!({ "body": "hijack" }),
+            Some(&bob_auth),
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        jpost(
+            &app,
+            &format!("/api/tickets/{ticket_id}/read"),
+            json!({}),
+            Some(&bob_auth),
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        jpatch(
+            &app,
+            &format!("/api/tickets/{ticket_id}"),
+            json!({ "status": "resolved" }),
+            Some(&bob_auth),
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        raw_get(
+            &app,
+            &format!("/api/tickets/{ticket_id}/attachments/{att_id}"),
+            Some(&bob_auth),
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Overview includes ticketStats and admin list returns Alice's ticket with plan metadata
+    let (st, ov) = jget(&app, "/api/admin/overview", Some(&admin_auth)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ov["ticketStats"]["open"], 1);
+    assert_eq!(ov["ticketStats"]["unread"], 1);
+    assert_eq!(ov["ticketStats"]["active"], 1);
+
+    let (st, admin_list) = jget(&app, "/api/admin/tickets?unreadOnly=1", Some(&admin_auth)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(admin_list["total"], 1);
+    assert_eq!(admin_list["tickets"][0]["username"], "alice");
+    assert_eq!(admin_list["tickets"][0]["planName"], "免费版");
+
+    // Admin adds internal note with an attachment: hidden from Alice
+    let (st, note_res) = jpost(
+        &app,
+        &format!("/api/admin/tickets/{ticket_id}/messages"),
+        json!({
+            "body": "Internal investigation: check edge node logs",
+            "isInternal": true,
+            "attachments": [{
+                "filename": "internal.jpg",
+                "mimeType": "image/jpeg",
+                "dataBase64": B64.encode(&jpeg_bytes)
+            }]
+        }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(note_res["message"]["isInternal"], true);
+    let internal_att_id = note_res["message"]["attachments"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (st, alice_detail) = jget(&app, &format!("/api/tickets/{ticket_id}"), Some(&alice_auth)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(alice_detail["ticket"]["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(alice_detail["ticket"]["userUnread"], 0);
+    assert_eq!(
+        raw_get(
+            &app,
+            &format!("/api/tickets/{ticket_id}/attachments/{internal_att_id}"),
+            Some(&alice_auth),
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Admin public reply moves status open -> waiting_user and increments userUnread
+    let (st, pub_res) = jpost(
+        &app,
+        &format!("/api/admin/tickets/{ticket_id}/messages"),
+        json!({ "body": "Please try switching relay node and check again." }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(pub_res["ticket"]["status"], "waiting_user");
+    assert_eq!(pub_res["ticket"]["userUnread"], 1);
+
+    let (st, summary) = jget(&app, "/api/tickets/summary", Some(&alice_auth)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(summary["unreadCount"], 1);
+    assert_eq!(summary["openCount"], 1);
+
+    let (st, read_res) = jpost(
+        &app,
+        &format!("/api/tickets/{ticket_id}/read"),
+        json!({}),
+        Some(&alice_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(read_res["unreadCount"], 0);
+
+    // Attachment download supports raw binary and ?format=json
+    let (st, hdrs, raw_bytes) = raw_get(
+        &app,
+        &format!("/api/tickets/{ticket_id}/attachments/{att_id}"),
+        Some(&alice_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(hdrs.get("content-type").unwrap(), "image/png");
+    assert_eq!(hdrs.get("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(raw_bytes, png_bytes);
+
+    let (st, json_att) = jget(
+        &app,
+        &format!("/api/tickets/{ticket_id}/attachments/{att_id}?format=json"),
+        Some(&alice_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(json_att["mimeType"], "image/png");
+    assert!(json_att["dataUrl"].as_str().unwrap().starts_with("data:image/png;base64,"));
+
+    // Image-only user reply reopens waiting_user -> open
+    let (st, img_reply) = jpost(
+        &app,
+        &format!("/api/tickets/{ticket_id}/messages"),
+        json!({
+            "body": "",
+            "attachments": [{
+                "filename": "proof.jpg",
+                "mimeType": "image/jpeg",
+                "dataBase64": B64.encode(&jpeg_bytes)
+            }]
+        }),
+        Some(&alice_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(img_reply["ticket"]["status"], "open");
+    assert_eq!(img_reply["message"]["attachments"].as_array().unwrap().len(), 1);
+
+    // Alice resolves and admin updates + closes ticket
+    let (st, res_patch) = jpatch(
+        &app,
+        &format!("/api/tickets/{ticket_id}"),
+        json!({ "status": "resolved" }),
+        Some(&alice_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(res_patch["ticket"]["status"], "resolved");
+
+    let (st, adm_patch) = jpatch(
+        &app,
+        &format!("/api/admin/tickets/{ticket_id}"),
+        json!({ "status": "closed", "priority": "high", "category": "display_input" }),
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(adm_patch["ticket"]["status"], "closed");
+    assert_eq!(adm_patch["ticket"]["priority"], "high");
+    assert_eq!(adm_patch["ticket"]["category"], "display_input");
+
+    // Closed ticket guards
+    let (st, closed_err) = jpost(
+        &app,
+        &format!("/api/tickets/{ticket_id}/messages"),
+        json!({ "body": "reply after close" }),
+        Some(&alice_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(closed_err["error"], "ticket_closed");
+    assert_eq!(
+        jpatch(
+            &app,
+            &format!("/api/tickets/{ticket_id}"),
+            json!({ "status": "open" }),
+            Some(&alice_auth),
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Large payload (> 2 MiB JSON via 3 ~510 KiB PNGs) passes ticket upload body limit override
+    let mut big_png = png_bytes.clone();
+    big_png.resize(510 * 1024, 0x42);
+    let big_b64 = B64.encode(&big_png);
+    let (st, big_res) = jpost(
+        &app,
+        "/api/tickets",
+        json!({
+            "category": "other",
+            "subject": "Three large screenshots",
+            "body": "Testing 4MiB route limit override",
+            "attachments": [
+                { "filename": "1.png", "dataBase64": big_b64 },
+                { "filename": "2.png", "dataBase64": big_b64 },
+                { "filename": "3.png", "dataBase64": big_b64 },
+            ]
+        }),
+        Some(&alice_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "large upload failed: {big_res}");
+    assert_eq!(big_res["ticket"]["ticketNo"], 1002);
+
+    // Admin deletes ticket #1001 and audit log records it
+    let (st, del_res) = jdel(&app, &format!("/api/admin/tickets/{ticket_id}"), Some(&admin_auth)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(del_res["ticketNo"], 1001);
+
+    let (st, audits) = jget(
+        &app,
+        "/api/admin/logs/audit?action=admin_delete_ticket",
+        Some(&admin_auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(audits["logs"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn support_tickets_rate_limit_prevents_flooding() {
+    let (app, _state, _broker) = setup_router();
+    let admin_auth = setup_admin_auth(&app).await;
+    let (st, _) = create_user(
+        &app,
+        &admin_auth,
+        json!({ "username": "spammer", "password": "password1234" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let auth = login_bearer(&app, "spammer", "password1234").await;
+
+    for i in 1..=5 {
+        let (st, _) = jpost(
+            &app,
+            "/api/tickets",
+            json!({ "category": "other", "subject": format!("Ticket #{i}"), "body": "spam test" }),
+            Some(&auth),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+    }
+
+    let (st, body) = jpost(
+        &app,
+        "/api/tickets",
+        json!({ "category": "other", "subject": "Ticket #6", "body": "should be throttled" }),
+        Some(&auth),
+    )
+    .await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(body["error"], "rate_limited");
+}

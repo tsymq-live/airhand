@@ -7,18 +7,20 @@ use std::time::{Duration, Instant};
 use airhand_link::LinkConfig;
 pub use airhand_link::account::{
     AccountError, AccountSubscription, AccountUser, DeviceGroup, LoginChallenge, ServerAuthInfo,
-    resolve_api_url,
+    TicketAttachmentData, TicketDetail, TicketListResponse, TicketReadResponse,
+    TicketReplyResponse, TicketSummary, TicketUnreadSummary, resolve_api_url,
 };
 use airhand_link::account::{
     DeviceWrapper as SharedDeviceWrapper, GroupWrapper, HTTP_TIMEOUT, LoginResponse, MeResponse,
-    PollTicketResponse, SavedWrapper as SharedSavedWrapper, ServerApiErrorBody, TicketResponse,
-    TlsTrust, candidate_api_urls, error_from_status, looks_like_api_response, normalize_api_base,
+    PollTicketResponse, SavedWrapper as SharedSavedWrapper, ServerApiErrorBody,
+    TicketDetailWrapper, TicketResponse, TicketSummaryWrapper, TlsTrust, candidate_api_urls,
+    encode_query_component, error_from_status, looks_like_api_response, normalize_api_base,
     pinned_or_fallback_tls_config, tofu_tls_config, url_matches_relay_host,
     validate_path_segment as check_path_segment,
 };
 use airhand_link::net::Trust;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, COOKIE, HOST, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::Next;
@@ -1203,7 +1205,7 @@ struct SetupPayload {
 }
 
 pub fn routes() -> Router<Arc<App>> {
-    Router::new()
+    let normal = Router::new()
         .route("/state", get(get_state))
         .route("/server-info", get(get_server_info))
         .route("/login", post(post_login))
@@ -1231,6 +1233,24 @@ pub fn routes() -> Router<Arc<App>> {
             "/devices/groups/{id}",
             patch(patch_group).delete(delete_group),
         )
+        .route("/tickets/summary", get(get_ticket_summary))
+        .route(
+            "/tickets/{id}",
+            get(get_ticket_detail).patch(patch_ticket_status),
+        )
+        .route("/tickets/{id}/read", post(post_ticket_read))
+        .route(
+            "/tickets/{id}/attachments/{att_id}",
+            get(get_ticket_attachment),
+        )
+        .layer(DefaultBodyLimit::max(1024 * 1024));
+
+    let ticket_uploads = Router::new()
+        .route("/tickets", get(get_tickets).post(post_ticket))
+        .route("/tickets/{id}/messages", post(post_ticket_reply))
+        .layer(DefaultBodyLimit::max(4 * 1024 * 1024));
+
+    normal.merge(ticket_uploads)
 }
 
 async fn get_state(
@@ -1956,6 +1976,207 @@ async fn delete_group(
         &id,
     )
     .await
+}
+
+#[derive(Deserialize, Default)]
+struct TicketListQuery {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: Option<usize>,
+}
+
+async fn get_tickets(
+    State(app): State<Arc<App>>,
+    req_sid: Option<axum::Extension<WebSid>>,
+    Query(query): Query<TicketListQuery>,
+) -> Result<Json<TicketListResponse>, ApiRejection> {
+    let mut params = Vec::new();
+    if let Some(s) = query.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        params.push(format!("status={}", encode_query_component(s)));
+    }
+    if let Some(q_val) = query.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        params.push(format!("q={}", encode_query_component(q_val)));
+    }
+    if let Some(lim) = query.limit {
+        params.push(format!("limit={lim}"));
+    }
+    if let Some(off) = query.offset {
+        params.push(format!("offset={off}"));
+    }
+    let path = if params.is_empty() {
+        "/api/tickets".to_string()
+    } else {
+        format!("/api/tickets?{}", params.join("&"))
+    };
+    let res: TicketListResponse = authed_json(
+        &app,
+        None,
+        req_sid.as_ref().map(|e| &e.0),
+        Method::GET,
+        &path,
+        None,
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn get_ticket_summary(
+    State(app): State<Arc<App>>,
+    req_sid: Option<axum::Extension<WebSid>>,
+) -> Result<Json<TicketUnreadSummary>, ApiRejection> {
+    let res: TicketUnreadSummary = authed_json(
+        &app,
+        None,
+        req_sid.as_ref().map(|e| &e.0),
+        Method::GET,
+        "/api/tickets/summary",
+        None,
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn post_ticket(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    req_peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    req_conn: Option<axum::Extension<Conn>>,
+    req_sid: Option<axum::Extension<WebSid>>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<(StatusCode, Json<TicketDetail>), ApiRejection> {
+    let res: TicketDetailWrapper = authed_json(
+        &app,
+        Some((
+            &headers,
+            req_conn.as_ref().map(|e| &e.0),
+            req_peer.map(|e| e.0.0),
+        )),
+        req_sid.as_ref().map(|e| &e.0),
+        Method::POST,
+        "/api/tickets",
+        Some(&body),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(res.ticket)))
+}
+
+async fn get_ticket_detail(
+    State(app): State<Arc<App>>,
+    req_sid: Option<axum::Extension<WebSid>>,
+    Path(id): Path<String>,
+) -> Result<Json<TicketDetail>, ApiRejection> {
+    let id = validate_path_segment(&id)?;
+    let res: TicketDetailWrapper = authed_json(
+        &app,
+        None,
+        req_sid.as_ref().map(|e| &e.0),
+        Method::GET,
+        &format!("/api/tickets/{id}"),
+        None,
+    )
+    .await?;
+    Ok(Json(res.ticket))
+}
+
+async fn post_ticket_reply(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    req_peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    req_conn: Option<axum::Extension<Conn>>,
+    req_sid: Option<axum::Extension<WebSid>>,
+    Path(id): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<(StatusCode, Json<TicketReplyResponse>), ApiRejection> {
+    let id = validate_path_segment(&id)?;
+    let res: TicketReplyResponse = authed_json(
+        &app,
+        Some((
+            &headers,
+            req_conn.as_ref().map(|e| &e.0),
+            req_peer.map(|e| e.0.0),
+        )),
+        req_sid.as_ref().map(|e| &e.0),
+        Method::POST,
+        &format!("/api/tickets/{id}/messages"),
+        Some(&body),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(res)))
+}
+
+async fn patch_ticket_status(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    req_peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    req_conn: Option<axum::Extension<Conn>>,
+    req_sid: Option<axum::Extension<WebSid>>,
+    Path(id): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Json<TicketSummary>, ApiRejection> {
+    let id = validate_path_segment(&id)?;
+    let res: TicketSummaryWrapper = authed_json(
+        &app,
+        Some((
+            &headers,
+            req_conn.as_ref().map(|e| &e.0),
+            req_peer.map(|e| e.0.0),
+        )),
+        req_sid.as_ref().map(|e| &e.0),
+        Method::PATCH,
+        &format!("/api/tickets/{id}"),
+        Some(&body),
+    )
+    .await?;
+    Ok(Json(res.ticket))
+}
+
+async fn post_ticket_read(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    req_peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    req_conn: Option<axum::Extension<Conn>>,
+    req_sid: Option<axum::Extension<WebSid>>,
+    Path(id): Path<String>,
+) -> Result<Json<TicketReadResponse>, ApiRejection> {
+    let id = validate_path_segment(&id)?;
+    let res: TicketReadResponse = authed_json(
+        &app,
+        Some((
+            &headers,
+            req_conn.as_ref().map(|e| &e.0),
+            req_peer.map(|e| e.0.0),
+        )),
+        req_sid.as_ref().map(|e| &e.0),
+        Method::POST,
+        &format!("/api/tickets/{id}/read"),
+        Some(&serde_json::json!({})),
+    )
+    .await?;
+    Ok(Json(res))
+}
+
+async fn get_ticket_attachment(
+    State(app): State<Arc<App>>,
+    req_sid: Option<axum::Extension<WebSid>>,
+    Path((id, att_id)): Path<(String, String)>,
+) -> Result<Json<TicketAttachmentData>, ApiRejection> {
+    let id = validate_path_segment(&id)?;
+    let att_id = validate_path_segment(&att_id)?;
+    let res: TicketAttachmentData = authed_json(
+        &app,
+        None,
+        req_sid.as_ref().map(|e| &e.0),
+        Method::GET,
+        &format!("/api/tickets/{id}/attachments/{att_id}?format=json"),
+        None,
+    )
+    .await?;
+    Ok(Json(res))
 }
 
 #[cfg(test)]
@@ -3123,5 +3344,216 @@ mod tests {
             None,
         ));
         assert_eq!(sess.token().as_deref(), Some("tok2"));
+    }
+
+    #[tokio::test]
+    async fn web_ticket_proxy_roundtrip_and_4mib_upload_limit() {
+        let sample_summary = serde_json::json!({
+            "id": "t1",
+            "ticketNo": 1001,
+            "category": "connection",
+            "status": "open",
+            "priority": "normal",
+            "subject": "Web feedback",
+            "clientPlatform": "web",
+            "clientVersion": "0.6.0",
+            "clientOs": "Linux",
+            "hasDiagnostics": false,
+            "lastMessageAt": 100,
+            "lastMessagePreview": "hello",
+            "lastReplyBy": "user",
+            "userUnread": 0,
+            "closedAt": null,
+            "createdAt": 100,
+            "updatedAt": 100
+        });
+        let sample_detail = serde_json::json!({
+            "id": "t1",
+            "ticketNo": 1001,
+            "category": "connection",
+            "status": "open",
+            "priority": "normal",
+            "subject": "Web feedback",
+            "clientPlatform": "web",
+            "clientVersion": "0.6.0",
+            "clientOs": "Linux",
+            "hasDiagnostics": false,
+            "lastMessageAt": 100,
+            "lastMessagePreview": "hello",
+            "lastReplyBy": "user",
+            "userUnread": 0,
+            "closedAt": null,
+            "createdAt": 100,
+            "updatedAt": 100,
+            "diagnosticsJson": "{}",
+            "diagnosticsLog": "",
+            "messages": []
+        });
+        let upstream_detail = sample_detail.clone();
+        let upstream_detail2 = sample_detail.clone();
+        let upstream_summary = sample_summary.clone();
+        let upstream_summary2 = sample_summary.clone();
+
+        let upstream = Router::new()
+            .route(
+                "/api/tickets",
+                get(move || {
+                    let s = upstream_summary.clone();
+                    async move {
+                        Json(serde_json::json!({
+                            "tickets": [s],
+                            "total": 1,
+                            "unreadCount": 1,
+                            "openCount": 1
+                        }))
+                    }
+                })
+                .post(move || {
+                    let d = upstream_detail.clone();
+                    async move { (StatusCode::CREATED, Json(serde_json::json!({ "ticket": d }))) }
+                }),
+            )
+            .route(
+                "/api/tickets/summary",
+                get(|| async { Json(serde_json::json!({ "unreadCount": 1, "openCount": 1 })) }),
+            )
+            .route(
+                "/api/tickets/{id}",
+                get(move || {
+                    let d = upstream_detail2.clone();
+                    async move { Json(serde_json::json!({ "ticket": d })) }
+                })
+                .patch(move || {
+                    let s = upstream_summary2.clone();
+                    async move { Json(serde_json::json!({ "ticket": s })) }
+                }),
+            )
+            .route(
+                "/api/tickets/{id}/read",
+                post(|| async { Json(serde_json::json!({ "ok": true, "unreadCount": 0 })) }),
+            )
+            .route(
+                "/api/tickets/{id}/attachments/{att_id}",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "mimeType": "image/png",
+                        "dataUrl": "data:image/png;base64,iVBORw0KGgo="
+                    }))
+                }),
+            )
+            .layer(DefaultBodyLimit::max(4 * 1024 * 1024));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, upstream).await;
+        });
+
+        let link = Arc::new(LinkConfig::new("127.0.0.1:4433", "", "Airhand Web", "linux").unwrap());
+        let hub = Arc::new(AccountHub::new(link.clone(), Some(format!("http://{addr}"))));
+        let (sid, sess) = hub.create_anon_session();
+        sess.set_auth(
+            "ahs_tok".into(),
+            AccountUser {
+                id: "u1".into(),
+                username: "alice".into(),
+                display_name: "Alice".into(),
+                email: String::new(),
+                email_verified: false,
+                role: "user".into(),
+            },
+            None,
+        );
+        let app = Arc::new(App {
+            link,
+            auth: None,
+            identity: airhand_link::secure::Identity::generate(),
+            account: hub,
+            trust_proxy: false,
+        });
+        let tmp = std::env::temp_dir().join(format!("airhand-web-ticket-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let router = crate::http::router(app, &tmp);
+        let cookie_pair = format!("{SESSION_COOKIE_NAME}={sid}");
+
+        let sum_res = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/account/tickets/summary")
+                    .header(COOKIE, &cookie_pair)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sum_res.status(), StatusCode::OK);
+
+        let list_res = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/account/tickets?status=active&q=hello%20world")
+                    .header(COOKIE, &cookie_pair)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+
+        // Large payload (> 1.4 MiB) succeeds through 4 MiB upload override
+        let large_b64 = "A".repeat(1_500_000);
+        let big_body = serde_json::json!({
+            "category": "connection",
+            "subject": "Large web upload",
+            "body": "Screenshot attached",
+            "attachments": [{ "filename": "shot.png", "dataBase64": large_b64 }]
+        })
+        .to_string();
+        let create_res = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/account/tickets")
+                    .header(COOKIE, &cookie_pair)
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("X-Airhand-Web", "1")
+                    .body(axum::body::Body::from(big_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_res.status(), StatusCode::CREATED);
+
+        let att_res = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/account/tickets/t1/attachments/att1")
+                    .header(COOKIE, &cookie_pair)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(att_res.status(), StatusCode::OK);
+        let att_bytes = att_res.into_body().collect().await.unwrap().to_bytes();
+        let att_json: serde_json::Value = serde_json::from_slice(&att_bytes).unwrap();
+        assert_eq!(att_json["mimeType"], "image/png");
+
+        // Invalid path segment rejected
+        let bad_seg = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/account/tickets/bad..id")
+                    .header(COOKIE, &cookie_pair)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_seg.status(), StatusCode::BAD_REQUEST);
     }
 }

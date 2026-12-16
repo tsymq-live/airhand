@@ -22,6 +22,7 @@ import { AccountSecurityPage } from "./pages/account/AccountSecurityPage";
 import { MyConnectionsPage } from "./pages/account/MyConnectionsPage";
 import { MyDevicesPage } from "./pages/account/MyDevicesPage";
 import { MySubscriptionPage } from "./pages/account/MySubscriptionPage";
+import { MyTicketsPage } from "./pages/account/MyTicketsPage";
 import { DevicesPage } from "./pages/admin/DevicesPage";
 import { InvitesPage } from "./pages/admin/InvitesPage";
 import { LogsPage } from "./pages/admin/LogsPage";
@@ -30,6 +31,7 @@ import { OverviewPage } from "./pages/admin/OverviewPage";
 import { PlansPage } from "./pages/admin/PlansPage";
 import { SessionsPage } from "./pages/admin/SessionsPage";
 import { SettingsPage } from "./pages/admin/SettingsPage";
+import { TicketsPage } from "./pages/admin/TicketsPage";
 import { UsersPage } from "./pages/admin/UsersPage";
 import { ForgotPasswordPage } from "./pages/auth/ForgotPasswordPage";
 import { LoginPage } from "./pages/auth/LoginPage";
@@ -63,6 +65,8 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [user, setUser] = useState<UserRecord | null>(null);
   const [releaseInfo, setReleaseInfo] = useState<LatestReleaseInfo | null>(null);
+  const [adminUnreadTickets, setAdminUnreadTickets] = useState(0);
+  const [userUnreadTickets, setUserUnreadTickets] = useState(0);
 
   const bootstrap = useCallback(async () => {
     bootAbortRef.current?.abort();
@@ -103,6 +107,45 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
   useEffect(() => onUnauthorized(() => {
     setUser(null);
   }), []);
+
+  const refreshTicketBadges = useCallback(async (currentUser: UserRecord | null) => {
+    if (!currentUser) {
+      setAdminUnreadTickets(0);
+      setUserUnreadTickets(0);
+      return;
+    }
+    try {
+      const userSum = await api.myTicketSummary();
+      setUserUnreadTickets(userSum.unreadCount);
+    } catch {
+      // Non-fatal badge poll error.
+    }
+    if (currentUser.role === "admin") {
+      try {
+        const adminSum = await api.adminTicketSummary();
+        setAdminUnreadTickets(adminSum.unread);
+      } catch {
+        // Non-fatal badge poll error.
+      }
+    } else {
+      setAdminUnreadTickets(0);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user) {
+      setAdminUnreadTickets(0);
+      setUserUnreadTickets(0);
+      return;
+    }
+    void refreshTicketBadges(user);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void refreshTicketBadges(user);
+      }
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, [user, refreshTicketBadges]);
 
   const refreshHealth = useCallback(async () => {
     try { setHealth(await api.health()); } catch {   }
@@ -284,10 +327,12 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
       case "/manage/admin/invites": return <InvitesPage />;
       case "/manage/admin/devices": return <DevicesPage />;
       case "/manage/admin/sessions": return <SessionsPage />;
+      case "/manage/admin/tickets": return <TicketsPage onTicketStatsChange={(stats) => setAdminUnreadTickets(stats.unread)} />;
       case "/manage/admin/settings": return <SettingsPage onHealthRefresh={refreshHealth} navigate={navigate} />;
       case "/manage/admin/logs": return <LogsPage initialTab={initialLogTab} />;
       case "/manage/account/devices": return <MyDevicesPage />;
       case "/manage/account/subscription": return <MySubscriptionPage />;
+      case "/manage/account/tickets": return <MyTicketsPage onUnreadChange={setUserUnreadTickets} />;
       case "/manage/account/security":
         return <AccountSecurityPage user={user} health={health} initialErrorCode={route.params.get("error")} onUserUpdated={setUser} />;
       case "/manage/account/connections": return <MyConnectionsPage />;
@@ -296,7 +341,16 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
   };
 
   return (
-    <Layout currentPath={route.path} user={user} theme={theme} onToggleTheme={onToggleTheme} onSignOut={handleSignOut} navigate={navigate}>
+    <Layout
+      currentPath={route.path}
+      user={user}
+      theme={theme}
+      adminUnreadTickets={adminUnreadTickets}
+      userUnreadTickets={userUnreadTickets}
+      onToggleTheme={onToggleTheme}
+      onSignOut={handleSignOut}
+      navigate={navigate}
+    >
       {renderPage()}
     </Layout>
   );

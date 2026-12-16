@@ -9,6 +9,7 @@ import {
   type CloudSavedDevice,
   type Codec,
   type ConfirmPasswordResetInput,
+  type CreateTicketInput,
   type HostSettingsAction,
   type LockVerifyResult,
   type LoginOutcome,
@@ -20,12 +21,20 @@ import {
   type QualitySettings,
   type RegisterPasswordInput,
   type RemoteOpenRequest,
+  type ReplyTicketInput,
   type ResumeToken,
   type SavedDevice,
   type SecuritySettingsPatch,
   type SecuritySettingsView,
   type SendEmailCodeInput,
   type SetupAccountInput,
+  type TicketAttachmentData,
+  type TicketDetail,
+  type TicketListResponse,
+  type TicketReadResponse,
+  type TicketReplyResponse,
+  type TicketSummary,
+  type TicketUnreadSummary,
   type UpdateDevicePatch,
   type VerifyLoginEmailInput,
 } from "./api";
@@ -604,6 +613,8 @@ const CLOUD_PREFS_DEBOUNCE_MS = 400;
 let accountGen = 0;
 let cloudLoadSeq = 0;
 let lastCloudLoadAt = 0;
+let ticketSummarySeq = 0;
+let lastTicketSummaryAt = 0;
 
 function accountSessionKey(a: AccountState | null | undefined): string | null {
   if (!a?.signedIn) return null;
@@ -636,11 +647,14 @@ function syncAccountGen(next: AccountState | null): boolean {
   accountGen++;
   cloudLoadSeq++;
   lastCloudLoadAt = 0;
+  ticketSummarySeq++;
+  lastTicketSummaryAt = 0;
   cancelCloudPrefsSync();
   store.setCloudLoading(false);
   if (!next?.signedIn || prev?.signedIn) {
     store.setCloud(null);
     store.setCloudError(null);
+    store.setTicketUnreadCount(0);
   }
   return true;
 }
@@ -1118,9 +1132,13 @@ export function initAccount(): () => void {
     if (disposed) return;
     const changedSession = syncAccountGen(next);
     const needCloud = next.signedIn && (changedSession || (!store.get().cloud && !store.get().cloudLoading));
+    const needTicketUnread = next.signedIn && (changedSession || lastTicketSummaryAt === 0);
     store.setAccount(next);
     if (needCloud) {
       void loadCloudDevices();
+    }
+    if (needTicketUnread) {
+      void refreshTicketUnreadCount();
     }
   };
   const unChanged = accountBackend.onChanged(applyState);
@@ -1147,8 +1165,80 @@ function reqAccount() {
 function commitAccount(st: AccountState): AccountState {
   syncAccountGen(st);
   store.setAccount(st);
-  if (st.signedIn) void loadCloudDevices();
+  if (st.signedIn) {
+    void loadCloudDevices();
+    void refreshTicketUnreadCount();
+  }
   return st;
+}
+
+export async function refreshTicketUnreadCount(): Promise<TicketUnreadSummary | null> {
+  const accountBackend = api.account;
+  const startAccount = store.get().account;
+  if (!accountBackend || !startAccount?.signedIn) {
+    store.setTicketUnreadCount(0);
+    return null;
+  }
+  const seq = ++ticketSummarySeq;
+  const gen = accountGen;
+  try {
+    const summary = await accountBackend.ticketSummary();
+    if (seq !== ticketSummarySeq || gen !== accountGen || !sameAccountSession(store.get().account, startAccount)) {
+      return null;
+    }
+    store.setTicketUnreadCount(summary.unreadCount);
+    lastTicketSummaryAt = Date.now();
+    return summary;
+  } catch {
+    return null;
+  }
+}
+
+export async function refreshTicketUnreadIfStale(maxAgeMs = 15_000): Promise<void> {
+  if (!api.account || !store.get().account?.signedIn) return;
+  if (lastTicketSummaryAt > 0 && Date.now() - lastTicketSummaryAt < maxAgeMs) return;
+  await refreshTicketUnreadCount();
+}
+
+export async function listTickets(query?: {
+  status?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<TicketListResponse> {
+  const res = await reqAccount().listTickets(query);
+  store.setTicketUnreadCount(res.unreadCount);
+  lastTicketSummaryAt = Date.now();
+  return res;
+}
+
+export async function createTicket(input: CreateTicketInput): Promise<TicketDetail> {
+  const detail = await reqAccount().createTicket(input);
+  void refreshTicketUnreadCount();
+  return detail;
+}
+
+export async function getTicket(id: string): Promise<TicketDetail> {
+  return reqAccount().getTicket(id);
+}
+
+export async function replyTicket(id: string, input: ReplyTicketInput): Promise<TicketReplyResponse> {
+  return reqAccount().replyTicket(id, input);
+}
+
+export async function updateTicketStatus(id: string, status: "resolved" | "open"): Promise<TicketSummary> {
+  return reqAccount().updateTicketStatus(id, status);
+}
+
+export async function markTicketRead(id: string): Promise<TicketReadResponse> {
+  const res = await reqAccount().markTicketRead(id);
+  store.setTicketUnreadCount(res.unreadCount);
+  lastTicketSummaryAt = Date.now();
+  return res;
+}
+
+export async function getTicketAttachment(ticketId: string, attachmentId: string): Promise<TicketAttachmentData> {
+  return reqAccount().getTicketAttachment(ticketId, attachmentId);
 }
 
 export function fetchServerAuthInfo() { return reqAccount().serverInfo(); }

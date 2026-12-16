@@ -919,6 +919,108 @@ export interface SetupAccountInput {
   displayName?: string;
 }
 
+export type TicketCategory = "connection" | "display_input" | "account_billing" | "feature" | "other";
+export type TicketStatus = "open" | "in_progress" | "waiting_user" | "resolved" | "closed";
+export type TicketPriority = "low" | "normal" | "high" | "urgent";
+
+export interface TicketAttachmentInput {
+  filename?: string;
+  mimeType?: string;
+  dataBase64: string;
+}
+
+export interface TicketAttachmentView {
+  id: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: number;
+}
+
+export interface TicketAttachmentData {
+  mimeType: string;
+  dataUrl: string;
+}
+
+export interface TicketMessageView {
+  id: string;
+  ticketId: string;
+  senderId?: string | null;
+  senderRole: "user" | "admin" | string;
+  senderName: string;
+  body: string;
+  isInternal: boolean;
+  createdAt: number;
+  attachments: TicketAttachmentView[];
+}
+
+export interface TicketSummary {
+  id: string;
+  ticketNo: number;
+  category: TicketCategory | string;
+  status: TicketStatus | string;
+  priority: TicketPriority | string;
+  subject: string;
+  clientPlatform: string;
+  clientVersion: string;
+  clientOs: string;
+  hasDiagnostics: boolean;
+  lastMessageAt: number;
+  lastMessagePreview: string;
+  lastReplyBy: string;
+  userUnread: number;
+  closedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface TicketDetail extends TicketSummary {
+  diagnosticsJson: string;
+  diagnosticsLog: string;
+  messages: TicketMessageView[];
+}
+
+export interface TicketListResponse {
+  tickets: TicketSummary[];
+  total: number;
+  unreadCount: number;
+  openCount: number;
+}
+
+export interface TicketUnreadSummary {
+  unreadCount: number;
+  openCount: number;
+}
+
+export interface CreateTicketInput {
+  category: TicketCategory | string;
+  subject: string;
+  body: string;
+  clientPlatform?: string;
+  clientVersion?: string;
+  clientOs?: string;
+  diagnosticsJson?: string;
+  diagnosticsLog?: string;
+  attachments?: TicketAttachmentInput[];
+  lang?: string;
+}
+
+export interface ReplyTicketInput {
+  body: string;
+  attachments?: TicketAttachmentInput[];
+  lang?: string;
+}
+
+export interface TicketReplyResponse {
+  ticket: TicketSummary;
+  message: TicketMessageView;
+}
+
+export interface TicketReadResponse {
+  ok: boolean;
+  unreadCount: number;
+}
+
 export interface AccountBackend {
   state(refresh?: boolean): Promise<AccountState>;
   onChanged(cb: (s: AccountState) => void): () => void;
@@ -943,9 +1045,17 @@ export interface AccountBackend {
   createGroup(name: string, sortOrder?: number): Promise<DeviceGroup>;
   updateGroup(id: string, name?: string, sortOrder?: number): Promise<DeviceGroup>;
   deleteGroup(id: string): Promise<void>;
+  listTickets(query?: { status?: string; q?: string; limit?: number; offset?: number }): Promise<TicketListResponse>;
+  ticketSummary(): Promise<TicketUnreadSummary>;
+  createTicket(input: CreateTicketInput): Promise<TicketDetail>;
+  getTicket(id: string): Promise<TicketDetail>;
+  replyTicket(id: string, input: ReplyTicketInput): Promise<TicketReplyResponse>;
+  updateTicketStatus(id: string, status: "resolved" | "open"): Promise<TicketSummary>;
+  markTicketRead(id: string): Promise<TicketReadResponse>;
+  getTicketAttachment(ticketId: string, attachmentId: string): Promise<TicketAttachmentData>;
 }
 
-export type MainNavTab = "devices" | "assist" | "settings";
+export type MainNavTab = "devices" | "assist" | "support" | "settings";
 
 export interface RemoteOpenRequest {
   kind: "desktop" | "terminal";

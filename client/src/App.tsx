@@ -21,6 +21,7 @@ import {
   refreshCloudDevicesIfStale,
   refreshSettings,
   refreshKeyboardLock,
+  refreshTicketUnreadIfStale,
 } from "./lib/actions";
 import { api } from "./lib/api";
 import { registerNativeDecoders } from "./lib/codec";
@@ -112,7 +113,10 @@ function Console() {
         if (visible) {
           api.setConsoleSuspended?.(false);
           void refreshSettings();
-          if (!store.get().appLocked) void refreshCloudDevicesIfStale(5000);
+          if (!store.get().appLocked) {
+            void refreshCloudDevicesIfStale(5000);
+            void refreshTicketUnreadIfStale(15000);
+          }
         } else {
           api.setConsoleSuspended?.(true);
         }
@@ -125,11 +129,15 @@ function Console() {
       }, 0);
     }
     const onFocusRefresh = () => {
-      if (!store.get().appLocked) void refreshCloudDevicesIfStale(5000);
+      if (!store.get().appLocked) {
+        void refreshCloudDevicesIfStale(5000);
+        void refreshTicketUnreadIfStale(15000);
+      }
     };
     const onVisibilityRefresh = () => {
       if (document.visibilityState === "visible" && !store.get().appLocked) {
         void refreshCloudDevicesIfStale(5000);
+        void refreshTicketUnreadIfStale(15000);
       }
     };
     window.addEventListener("focus", onFocusRefresh);
@@ -146,7 +154,7 @@ function Console() {
     };
     window.addEventListener("keydown", onKey);
     const noMenu = (e: MouseEvent) => {
-      if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
+      if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) e.preventDefault();
     };
     window.addEventListener("contextmenu", noMenu);
     const confirmLeave = (e: BeforeUnloadEvent) => {

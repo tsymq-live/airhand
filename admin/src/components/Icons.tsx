@@ -199,6 +199,20 @@ export function IconGitHub({ size = 16, ...rest }: BrandProps) {
   );
 }
 
+export const IconMessageSquare = mk(
+  <>
+    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+  </>
+);
+
+export const IconImage = mk(
+  <>
+    <rect x="3" y="3" width="18" height="18" rx="2" />
+    <circle cx="8.5" cy="8.5" r="1.5" />
+    <path d="m21 15-5-5L5 21" />
+  </>
+);
+
 export function IconWeChat({ size = 16, ...rest }: BrandProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" {...rest}>

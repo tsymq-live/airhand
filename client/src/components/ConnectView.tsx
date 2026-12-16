@@ -26,13 +26,14 @@ import {
   DeviceOsIcon, IconAppWindow, IconAssist, IconBolt, IconChevronLeft, IconChevronRight, IconClose,
   IconEye, IconEyeOff, IconFolder, IconGridFilled, IconInfo, IconLock, IconMonitor,
   IconMoreVertical, IconPencil, IconPlay, IconRefresh, IconSearch, IconSettings,
-  IconShield, IconSort, IconTerminal, IconUser, IconWarn,
+  IconShield, IconSort, IconSupport, IconTerminal, IconUser, IconWarn,
 } from "./Icons";
 import { Logo } from "./Logo";
 import { Popover } from "./Popover";
 import { BeingControlledBadge, WindowButtons } from "./TitleBar";
 
 const SettingsPage = lazy(() => import("./SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const SupportPage = lazy(() => import("./SupportPage").then((m) => ({ default: m.SupportPage })));
 
 type SortMode = "default" | "name" | "status";
 const PAGE_SIZES = [10, 20, 50] as const;
@@ -46,6 +47,7 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
   const tab = useStore((s) => s.homeTab);
   const canLock = useStore((s) => Boolean(s.settings?.security.appLockEnabled && s.settings?.security.hasLockPassword));
   const updateAvailable = useStore((s) => s.update?.enabled && s.update.state === "available");
+  const ticketUnread = useStore((s) => s.ticketUnreadCount);
   const aboutTapRef = useRef(createTapTrigger(5, 1500));
 
   useEffect(() => {
@@ -59,9 +61,10 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
 
   if (!draft) return null;
 
-  const navItems: { id: HomeTab; icon: typeof IconMonitor; label: string; dot?: boolean }[] = [
+  const navItems: { id: HomeTab; icon: typeof IconMonitor; label: string; dot?: boolean; badge?: number }[] = [
     { id: "devices", icon: IconMonitor, label: t("home.nav.devices") },
     { id: "assist", icon: IconAssist, label: t("home.nav.assist") },
+    { id: "support", icon: IconSupport, label: t("home.nav.support"), badge: ticketUnread },
     { id: "settings", icon: IconSettings, label: t("home.nav.settings"), dot: Boolean(updateAvailable) },
   ];
 
@@ -72,9 +75,15 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
           <Logo size={28} /><span className="home-brand-name">Airhand Plus</span>
         </div>
         <nav className="home-nav" aria-label={t("app.title")}>
-          {navItems.map(({ id, icon: Icon, label, dot }) => (
+          {navItems.map(({ id, icon: Icon, label, dot, badge }) => (
             <button key={id} type="button" className={`home-nav-item ${tab === id ? "active" : ""}`} aria-current={tab === id ? "page" : undefined} onClick={() => store.setHomeTab(id)}>
-              <Icon size={18} /><span>{label}</span>{dot && <span className="home-nav-dot" />}
+              <Icon size={18} />
+              <span>{label}</span>
+              {badge !== undefined && badge > 0 ? (
+                <span className="home-nav-badge">{badge > 99 ? "99+" : badge}</span>
+              ) : dot ? (
+                <span className="home-nav-dot" />
+              ) : null}
             </button>
           ))}
         </nav>
@@ -115,6 +124,10 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
             <DeviceListPage onGoAssist={() => store.setHomeTab("assist")} />
           ) : tab === "assist" ? (
             <RemoteAssistPage />
+          ) : tab === "support" ? (
+            <Suspense fallback={null}>
+              <SupportPage />
+            </Suspense>
           ) : (
             <Suspense fallback={null}>
               <SettingsPage />

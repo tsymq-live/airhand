@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { BandwidthChart } from "../../components/BandwidthChart";
-import { IconDatabase, IconDevices, IconNodes, IconRefresh, IconSessions, IconUsers } from "../../components/Icons";
+import { IconDatabase, IconDevices, IconMessageSquare, IconNodes, IconRefresh, IconSessions, IconUsers } from "../../components/Icons";
 import { CompositionDonutChart, ConnectionTrendChart, NodeLoadChart, OsDistributionChart, PlanDistributionChart, RecentConnectionsCard } from "../../components/OverviewCharts";
 import { CopyBox, PageHeader, SwitchRow } from "../../components/Ui";
 import { api, isAbortError } from "../../lib/api";
@@ -76,6 +76,7 @@ export function OverviewPage({ health, navigate }: OverviewPageProps) {
   };
 
   const nodesSummary = data?.nodesSummary ?? { total: 0, online: 0, draining: 0, offline: 0, totalBps: 0, totalActiveSessions: 0 };
+  const ticketStats = data?.ticketStats ?? { open: 0, inProgress: 0, waitingUser: 0, resolved: 0, closed: 0, unread: 0, active: 0 };
   const serverMode = data?.serverMode ?? health.serverMode ?? "full";
 
   const kpis = data ? [
@@ -84,6 +85,7 @@ export function OverviewPage({ health, navigate }: OverviewPageProps) {
     { to: "/manage/admin/users", label: t.overview.kpiRegisteredUsers, icon: <IconUsers />, val: data.userCount, sub: <>{t.overview.registrationMode}: <span className="badge badge-neutral">{data.settings.registrationMode}</span></> },
     { to: "/manage/admin/devices", label: t.overview.kpiBoundDevices, icon: <IconDatabase />, val: data.boundDeviceCount, sub: `${t.overview.kpiRelayTraffic}${formatBytes(data.relayTotalBytes)} / ${formatBytes(data.relayedFileBytes)}`, subNum: true },
     { to: "/manage/admin/nodes", label: t.overview.kpiRelayNodes, icon: <IconNodes />, val: `${nodesSummary.online} / ${nodesSummary.total}`, sub: t.overview.kpiNodesSummary.replace("{online}", String(nodesSummary.online)).replace("{draining}", String(nodesSummary.draining)).replace("{offline}", String(nodesSummary.offline)) },
+    { to: "/manage/admin/tickets", label: t.overview.kpiOpenTickets, icon: <IconMessageSquare />, val: ticketStats.active, sub: t.overview.kpiTicketsSummary.replace("{unread}", String(ticketStats.unread)).replace("{open}", String(ticketStats.open)).replace("{waiting}", String(ticketStats.waitingUser)) },
   ] : [];
 
   const serverRows: Array<[string, string, string?]> = data ? [
@@ -120,7 +122,7 @@ export function OverviewPage({ health, navigate }: OverviewPageProps) {
         <div className="card"><div className="empty-state">{t.common.loading}</div></div>
       ) : data ? (
         <div className="form-stack" style={{ gap: "18px" }}>
-          <div className="kpi-grid kpi-grid-5">
+          <div className="kpi-grid kpi-grid-6">
             {kpis.map((k, idx) => (
               <div key={idx} className="kpi-card kpi-card-link" role="button" tabIndex={0} onClick={() => navigate(k.to)} onKeyDown={kpiKeyHandler(k.to)}>
                 <div className="kpi-card-top">

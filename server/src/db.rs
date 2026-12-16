@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 pub fn open_and_migrate(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent() {
@@ -391,6 +391,64 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
             );
 
             PRAGMA user_version = 10;
+            COMMIT;"#,
+        )?;
+    }
+    if version < 11 {
+        db.execute_batch(
+            r#"BEGIN IMMEDIATE;
+            CREATE TABLE support_tickets (
+                id TEXT PRIMARY KEY,
+                ticket_no INTEGER NOT NULL UNIQUE,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                category TEXT NOT NULL DEFAULT 'other',
+                status TEXT NOT NULL DEFAULT 'open',
+                priority TEXT NOT NULL DEFAULT 'normal',
+                subject TEXT NOT NULL,
+                client_platform TEXT NOT NULL DEFAULT '',
+                client_version TEXT NOT NULL DEFAULT '',
+                client_os TEXT NOT NULL DEFAULT '',
+                diagnostics_json TEXT NOT NULL DEFAULT '',
+                diagnostics_log TEXT NOT NULL DEFAULT '',
+                last_message_at INTEGER NOT NULL,
+                last_reply_by TEXT NOT NULL DEFAULT 'user',
+                user_unread INTEGER NOT NULL DEFAULT 0,
+                admin_unread INTEGER NOT NULL DEFAULT 1,
+                closed_at INTEGER,
+                closed_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX support_tickets_user_updated ON support_tickets (user_id, last_message_at DESC);
+            CREATE INDEX support_tickets_status_updated ON support_tickets (status, last_message_at DESC);
+            CREATE INDEX support_tickets_admin_unread ON support_tickets (admin_unread, last_message_at DESC);
+
+            CREATE TABLE support_ticket_messages (
+                id TEXT PRIMARY KEY,
+                ticket_id TEXT NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE,
+                sender_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+                sender_role TEXT NOT NULL,
+                sender_name TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL DEFAULT '',
+                is_internal INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX support_ticket_messages_ticket_created ON support_ticket_messages (ticket_id, created_at ASC, id ASC);
+
+            CREATE TABLE support_ticket_attachments (
+                id TEXT PRIMARY KEY,
+                ticket_id TEXT NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE,
+                message_id TEXT NOT NULL REFERENCES support_ticket_messages(id) ON DELETE CASCADE,
+                filename TEXT NOT NULL DEFAULT '',
+                mime_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX support_ticket_attachments_message ON support_ticket_attachments (message_id, created_at ASC);
+            CREATE INDEX support_ticket_attachments_ticket ON support_ticket_attachments (ticket_id);
+
+            PRAGMA user_version = 11;
             COMMIT;"#,
         )?;
     }

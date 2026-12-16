@@ -12,6 +12,7 @@ import type {
   CloudDevicesSnapshot,
   CloudSavedDevice,
   ConfirmPasswordResetInput,
+  CreateTicketInput,
   DeviceGroup,
   DisplaySettings,
   GamepadSettings,
@@ -32,6 +33,7 @@ import type {
   ProxyTestResult,
   RemoteOpenRequest,
   RemoteWindowBridge,
+  ReplyTicketInput,
   SavedDevice,
   SecuritySettingsView,
   SendEmailCodeInput,
@@ -39,6 +41,13 @@ import type {
   ServerAuthInfo,
   ServerConfig,
   ServerSettings,
+  TicketAttachmentData,
+  TicketDetail,
+  TicketListResponse,
+  TicketReadResponse,
+  TicketReplyResponse,
+  TicketSummary,
+  TicketUnreadSummary,
   UpdateDevicePatch,
   UpdateStatus,
   Updates,
@@ -186,6 +195,21 @@ const account: AccountBackend = {
   createGroup: (name, sortOrder) => invoke<DeviceGroup>("cloud_create_group", { name, sortOrder }),
   updateGroup: (id, name, sortOrder) => invoke<DeviceGroup>("cloud_update_group", { id, name, sortOrder }),
   deleteGroup: (id) => invoke<void>("cloud_delete_group", { id }),
+  listTickets: (query) =>
+    invoke<TicketListResponse>("ticket_list", {
+      ...(query?.status !== undefined ? { status: query.status } : {}),
+      ...(query?.q !== undefined ? { q: query.q } : {}),
+      ...(query?.limit !== undefined ? { limit: query.limit } : {}),
+      ...(query?.offset !== undefined ? { offset: query.offset } : {}),
+    }),
+  ticketSummary: () => invoke<TicketUnreadSummary>("ticket_summary"),
+  createTicket: (input: CreateTicketInput) => invoke<TicketDetail>("ticket_create", { input }),
+  getTicket: (id) => invoke<TicketDetail>("ticket_get", { id }),
+  replyTicket: (id, input: ReplyTicketInput) => invoke<TicketReplyResponse>("ticket_reply", { id, input }),
+  updateTicketStatus: (id, status) => invoke<TicketSummary>("ticket_update_status", { id, status }),
+  markTicketRead: (id) => invoke<TicketReadResponse>("ticket_mark_read", { id }),
+  getTicketAttachment: (ticketId, attachmentId) =>
+    invoke<TicketAttachmentData>("ticket_get_attachment", { ticketId, attachmentId }),
 };
 
 const remoteWindow: RemoteWindowBridge = {

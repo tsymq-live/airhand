@@ -142,6 +142,7 @@ pub async fn overview(
         .await?;
     let recent_connections = state.store.list_connection_logs(6, 0).await?;
     let storage_stats = state.store.storage_stats().await?;
+    let ticket_stats = state.store.get_admin_ticket_stats().await?;
 
     let plan_distribution = state.store.overview_plan_distribution().await?;
 
@@ -179,6 +180,7 @@ pub async fn overview(
         "nodeLoads": node_loads,
         "recentConnections": recent_connections,
         "storageStats": storage_stats,
+        "ticketStats": ticket_stats,
         "settings": settings,
     })))
 }
