@@ -442,7 +442,6 @@ export class RemoteInput {
         if (!this.pressed.size && !this.buttons && !this.swallowed.size) return;
         this.releaseAll();
       };
-      doc.defaultView?.addEventListener("blur", releaseHeld, { signal });
       doc.addEventListener("visibilitychange", () => { if (doc.hidden) releaseHeld(); }, { signal });
       doc.addEventListener("fullscreenchange", () => { if (!doc.fullscreenElement) releaseHeld(); }, { signal });
       doc.addEventListener("pointerlockchange", () => this.onLockChange(), { signal });
@@ -460,7 +459,10 @@ export class RemoteInput {
           this.swallowing = false;
         }, { signal });
         win.addEventListener("blur", () => {
-          if (!this._interactive && !this._focused) return;
+          if (!this._interactive && !this._focused) {
+            releaseHeld();
+            return;
+          }
           if (this._focused) {
             this._focused = false;
             this.syncCapture();
