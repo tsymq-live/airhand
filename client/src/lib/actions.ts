@@ -989,7 +989,11 @@ export async function quit() {
 const WEB_FULLSCREEN = !(api.frame && OS === "mac");
 
 // 锁哪些键由设置 → 键盘里的透传规则决定（全屏、窗口接管、弹出窗口都一样），见 keyboard-lock.ts
-setKeyboardLockCodes(() => keyboardLockCodes(store.get().settings?.keyboard ?? defaultKeyboardSettings()));
+setKeyboardLockCodes(() =>
+  keyboardLockCodes(store.get().settings?.keyboard ?? defaultKeyboardSettings(), {
+    nativeHook: Boolean(api.keyboardCapture),
+  }),
+);
 
 /** 键盘设置变了：已经锁着键盘的窗口按新规则重新锁定 */
 export function refreshKeyboardLock() {

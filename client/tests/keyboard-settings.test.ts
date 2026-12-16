@@ -153,6 +153,12 @@ test("keyboardLockCodes and formatHotkeyLabel", () => {
 
   const disabled = { ...cfg, passthrough: { ...cfg.passthrough, enabled: false } };
   assert.deepEqual(keyboardLockCodes(disabled), []);
+  assert.deepEqual(keyboardLockCodes(cfg, { nativeHook: true }), ["Escape"]);
+  assert.deepEqual(keyboardLockCodes(disabled, { nativeHook: true }), []);
+  assert.deepEqual(
+    keyboardLockCodes({ ...cfg, passthrough: { ...cfg.passthrough, escape: false } }, { nativeHook: true }),
+    [],
+  );
 
   assert.equal(
     formatHotkeyLabel({ code: "KeyK", ctrl: true, alt: true, shift: false, meta: false }, false),

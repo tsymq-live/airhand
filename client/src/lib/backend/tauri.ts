@@ -17,6 +17,7 @@ import type {
   GamepadSettings,
   GpuSettings,
   GpuStatus,
+  KeyboardCaptureBackend,
   LockVerifyResult,
   LoginOutcome,
   LogsBackend,
@@ -24,6 +25,7 @@ import type {
   LogSourceId,
   LogsSnapshot,
   MainNavTab,
+  NativeKeyEvent,
   OwnedDevice,
   PopoutFrames,
   ProxySettingsView,
@@ -47,6 +49,9 @@ import type {
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
 import type { KeyboardSettings } from "../keyboard-settings";
+
+const IS_WINDOWS =
+  typeof navigator !== "undefined" && /Win/.test(navigator.platform || navigator.userAgent);
 
 function unlistenLater(p: Promise<UnlistenFn>): () => void {
   return () => void p.then((f) => f());
@@ -77,6 +82,15 @@ const popoutFrames: PopoutFrames = {
   isFullscreen: (label) => invoke<boolean>("popout_fullscreen", { label }),
   focus: (label) => invoke<void>("popout_focus", { label }),
   close: (label) => invoke<void>("popout_close", { label }),
+};
+
+const keyboardCapture: KeyboardCaptureBackend = {
+  set: (active, windowLabel) =>
+    invoke<void>("set_keyboard_capture", {
+      active,
+      ...(windowLabel ? { windowLabel } : {}),
+    }),
+  onKey: (cb) => unlistenLater(listen<NativeKeyEvent>("native-key", (e) => cb(e.payload))),
 };
 
 const updates: Updates = {
@@ -205,6 +219,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly frame = windowFrame();
   readonly remoteWindow = remoteWindow;
   readonly popouts = popoutFrames;
+  readonly keyboardCapture = IS_WINDOWS ? keyboardCapture : undefined;
   readonly updates = updates;
   readonly serverSettings = serverSettings;
   readonly gpuSettings = gpuSettings;

@@ -400,6 +400,21 @@ export interface PopoutFrames {
   close(label: string): Promise<void>;
 }
 
+export interface NativeKeyEvent {
+  code: string;
+  down: boolean;
+  repeat: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  metaKey: boolean;
+}
+
+export interface KeyboardCaptureBackend {
+  set(active: boolean, windowLabel?: string | null): Promise<void>;
+  onKey(cb: (ev: NativeKeyEvent) => void): () => void;
+}
+
 export interface Backend {
   readonly kind: "desktop" | "web";
   appInfo(): Promise<AppInfo>;
@@ -424,6 +439,7 @@ export interface Backend {
   onWindowFullscreenExit(cb: () => void): () => void;
   readonly warpPointer?: (x: number, y: number) => Promise<void>;
   readonly popouts?: PopoutFrames;
+  readonly keyboardCapture?: KeyboardCaptureBackend;
   loadDevices(): Promise<SavedDevice[] | null>;
   saveDevices(devices: SavedDevice[]): Promise<void>;
   offerFiles(sid: number, files: LocalFiles): Promise<void>;

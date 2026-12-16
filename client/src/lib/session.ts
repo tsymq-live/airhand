@@ -129,6 +129,31 @@ export const sessionHotkeys: {
   onToggleFullscreen: null,
 };
 
+let activeNativeCapture: { input: RemoteInput; windowLabel: string | null } | null = null;
+let unlistenNativeKey: (() => void) | null = null;
+
+function ensureNativeKeyListener() {
+  if (unlistenNativeKey) return;
+  const cap = api.keyboardCapture;
+  if (!cap) return;
+  unlistenNativeKey = cap.onKey((ev) => {
+    activeNativeCapture?.input.handleNativeKey(ev);
+  });
+}
+
+function setNativeCapture(input: RemoteInput, active: boolean, windowLabel: string | null) {
+  const cap = api.keyboardCapture;
+  if (!cap) return;
+  if (active) {
+    ensureNativeKeyListener();
+    activeNativeCapture = { input, windowLabel };
+    void cap.set(true, windowLabel).catch(() => {});
+  } else if (activeNativeCapture?.input === input) {
+    activeNativeCapture = null;
+    void cap.set(false, null).catch(() => {});
+  }
+}
+
 function clampVirtualRes(width?: number, height?: number): { width: number; height: number } {
   if (
     typeof width !== "number" ||
@@ -564,7 +589,11 @@ export class RemoteSession implements GamepadTarget {
     this.emit();
   }
 
-  private newInput(screen: HTMLElement, locate: (x: number, y: number) => { x: number; y: number; stream: number } | null) {
+  private newInput(
+    screen: HTMLElement,
+    locate: (x: number, y: number) => { x: number; y: number; stream: number } | null,
+    windowLabel: string | null = null,
+  ) {
     const input = new RemoteInput(
       screen,
       // 入队和发送时都检查，包括失焦时的 releaseAll、菜单快捷键以及所有弹出窗口。
@@ -610,6 +639,7 @@ export class RemoteSession implements GamepadTarget {
       );
     input.onLocalConsoleShortcut = (e) => sessionHotkeys.onConsoleShortcut?.(e);
     input.onLocalFullscreen = () => sessionHotkeys.onToggleFullscreen?.();
+    input.onCaptureChange = (active) => setNativeCapture(input, active, windowLabel);
     input.onReleaseAll = () => {
       if (!this.viewOnly && !this.application && this.gamepadClaimed) gamepads.resync(this);
     };
@@ -2014,7 +2044,7 @@ export class RemoteSession implements GamepadTarget {
   private attachPopout(name: string, popout: Popout) {
     this.appPopupBlocked = false;
     if (this.application) popout.root.classList.add("application");
-    const input = this.newInput(popout.screen, (x, y) => this.locatePopout(popout, x, y));
+    const input = this.newInput(popout.screen, (x, y) => this.locatePopout(popout, x, y), popout.label);
     input.setMode(this.input.mode, false);
     input.setRemoteCursorHidden(!this.cursorVisible);
     const d: Detached = { name, popout, input };
