@@ -490,6 +490,8 @@ pub struct SecuritySettingsView {
     pub lock_on_end: bool,
     pub remote_terminal: bool,
     pub privacy_mode: bool,
+    #[serde(default)]
+    pub privacy_on_start: bool,
     pub pairing_updated_at: u64,
 }
 
@@ -508,6 +510,8 @@ pub struct SecuritySettingsPatch {
     pub lock_on_end: bool,
     pub remote_terminal: bool,
     pub privacy_mode: bool,
+    #[serde(default)]
+    pub privacy_on_start: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -751,6 +755,9 @@ pub struct HostControllerView {
     pub ip: String,
     pub safety: Option<String>,
     pub terminal: bool,
+    #[serde(default)]
+    pub application: bool,
+    pub view_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -785,6 +792,8 @@ pub struct HostRuntimeView {
     pub prevent_sleep: Option<bool>,
     pub pause_awdl: Option<bool>,
     pub supports_privacy_mode: bool,
+    #[serde(default)]
+    pub privacy_settings: Option<crate::status::PrivacySettings>,
     #[serde(default)]
     pub permissions: Option<HostPermissionsView>,
     #[serde(default)]

@@ -249,12 +249,13 @@ impl Paths {
         *self.0.state.lock().unwrap() = State::default();
     }
 
-    pub(crate) fn set_media(&self, via: Via) {
+    pub(crate) fn set_media(&self, via: Via) -> bool {
         let mut st = self.0.state.lock().unwrap();
         st.media = match slot_index(via) {
             Some(idx) if st.direct[idx].is_some() => via,
             _ => Via::Relay,
         };
+        st.media.is_direct()
     }
 
     pub(crate) fn mirror(&self, sealed: &Bytes) {
@@ -381,13 +382,13 @@ mod tests {
 
         assert_eq!(paths.media_via(), Via::Relay);
         assert_eq!(paths.active_direct_via(), Some(Via::Direct));
-        paths.set_media(Via::Direct);
+        assert!(paths.set_media(Via::Direct));
         assert_eq!(paths.media_via(), Via::Direct);
         assert_eq!(paths.active_direct_via(), Some(Via::Direct));
         assert_eq!(paths.active_direct_kind(), Some(PathKind::System));
         assert_eq!(paths.alt_direct().unwrap().1, PathKind::PhysicalBypass);
 
-        paths.set_media(Via::DirectAlt);
+        assert!(paths.set_media(Via::DirectAlt));
         assert_eq!(paths.media_via(), Via::DirectAlt);
         assert_eq!(paths.active_direct_via(), Some(Via::DirectAlt));
         assert_eq!(paths.active_direct_kind(), Some(PathKind::PhysicalBypass));
@@ -414,7 +415,9 @@ mod tests {
         assert!(paths.direct_slot(Via::DirectAlt).is_none());
         assert!(paths.direct_slot(Via::Direct).is_some());
 
+        assert!(paths.set_media(Via::Direct));
         paths.detach();
+        assert!(!paths.set_media(Via::Direct));
         assert!(paths.direct().is_none());
         m1.abort();
         m2.abort();

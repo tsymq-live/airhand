@@ -11,7 +11,6 @@ import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
 import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
 import { RemoteInput } from "../src/lib/input.ts";
-import { keyboardLockCodes } from "../src/lib/keyboard-settings.ts";
 
 function loadRecovers(): Record<string, string> {
   const src = fs.readFileSync(new URL("../src/lib/messages.ts", import.meta.url), "utf8")
@@ -39,6 +38,7 @@ function fakeCanvas() {
 function fakePopout(w: number, h: number) {
   const p: any = {
     screen: { style: {}, addEventListener() {}, focus() {}, getBoundingClientRect: () => ({ left: 0, top: 0 }) },
+    root: { classList: { add() {} } },
     viewport: { w, h }, dpr: 1, closed: false, onClosed: null, onResize: null, onChange: null,
     focus() {},
     close() {
@@ -60,7 +60,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", systemCursor: false, decoders: ["h264"] };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
-    fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, keyboardLockCodes, devicePixelRatio: dpr,
+    fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: dpr,
     isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
     codecUsable: () => true, bestCodec: () => "h264", hevcProbeStatus: () => "supported:test",
     nativeDecodeCodecs: () => [], canFallbackToNativeDecoder: () => false,
@@ -85,6 +85,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "privacy" ? [c.cmd, c.sid, c.on]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
+          : c.cmd === "application" ? [c.cmd, c.sid, c.window]
           : [c.cmd, c.sid],
         );
       },
@@ -422,6 +423,48 @@ test("开始时的画质和要不要声音在连接选项里（对方在握手�
   Object.assign(h2.session, { settings, audioEnabled: true, foreground: false });
   await h2.session.start();
   assert.equal(opts2.audio, false);
+});
+
+test("后台会话：握手和切换标签都按帧率同比降码率，弹出窗口和切回前台恢复原画质", async () => {
+  let initial: any;
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    initial = opts.settings;
+    return granted;
+  });
+  const s = h.session;
+  const settings = Object.freeze({ fps: 60, bitrateKbps: 12000, maxShort: 1080, adaptive: true, codec: "h264" });
+  const background = { ...settings, fps: 5, bitrateKbps: 1000 };
+  s.settings = settings;
+  s.input = { mode: "auto", releaseAll() {}, reset() {}, setRemoteCursorHidden() {} };
+  s.applyCursor = () => {};
+  s.view.requestKeyframe = () => {};
+  s.setVisible(false);
+  await s.start();
+  assert.deepEqual(plain(initial), background);
+
+  s.setVisible(true);
+  s.setVisible(false);
+  const popout = fakePopout(1280, 720);
+  s.attachPopout("B", popout);
+  popout.close();
+  const sent = h.calls.filter((c) => c[0] === "settings").map((c) => plain(c[2]));
+  assert.deepEqual(sent, [settings, background, settings, background]);
+  assert.equal(s.settings, settings);
+});
+
+test("后台限速：按当前画质计算整数 kbps，不低于协议下限，不提高低帧率", () => {
+  const s = sessionHarness().session;
+  s.setVisible(false);
+  for (const [fps, bitrateKbps, wantFps, wantKbps] of [
+    [30, 4000, 5, 667],
+    [120, 500, 5, 100],
+    [5, 1200, 5, 1200],
+    [2, 500, 2, 500],
+  ]) {
+    const settings = { fps, bitrateKbps, maxShort: 720, adaptive: false, codec: "h265" };
+    s.updateSettings(settings, false);
+    assert.deepEqual(plain(s.effectiveSettings()), { ...settings, fps: wantFps, bitrateKbps: wantKbps });
+  }
 });
 
 test("游戏模式：连接选项里就让对方把光标画进画面；换了模式马上发新的画质；保存的画质里不带它", async () => {
@@ -777,6 +820,11 @@ test("防窥模式：对方说了状态才能开；打开时先显示正在打�
   assert.deepEqual(sent(), [["privacy", 7, true]]);
   assert.equal(s.privacyState, "starting");
   h.event({ type: "privacy", state: "on", detail: null });
+  assert.equal(s.privacyWanted, true);
+
+  // USB HID 就绪后只遮屏，不宣称已拦截本机键鼠；重连保持开启。
+  h.event({ type: "privacy", state: "screenOnly", detail: null });
+  assert.equal(s.privacyWarning, true);
   assert.equal(s.privacyWanted, true);
 
   await s.start();
@@ -1197,6 +1245,7 @@ test("第 2 层工具栏提示队列：多种提示共存、权限升级/降级�
   r.emit({ type: "notice", notice: { kind: "missingPermissions", screen: false, input: true } });
   assert.equal(s.toastNotice, null);
 
+  r.emit({ type: "displays", displays: [{ index: 0, name: "DISP-1", x: 0, y: 0, width: 1920, height: 1080, primary: true }], current: 0, shown: [0] });
   r.emit({ type: "notice", notice: { kind: "wayland" } });
   r.emit({ type: "notice", notice: { kind: "windowsToGo" } });
   assert.deepEqual(plain(s.toolbarNotices.map((n: any) => n.kind)), ["missingPermissions", "wayland", "windowsToGo"]);
@@ -1365,12 +1414,14 @@ test("虚拟屏幕与防窥模式联动：开防窥自动开虚拟屏、关防�
   s.setVirtualDisplay(false);
   r.commands.length = 0;
   s.setPrivacy(true);
-  assert.deepEqual(r.commands, [
-    { cmd: "virtualDisplay", sid: 12, on: true, width: 2560, height: 1440 },
-    { cmd: "privacy", sid: 12, on: true },
-  ]);
-  assert.equal(s.virtualDisplayWanted, true);
+  assert.deepEqual(r.commands, [{ cmd: "privacy", sid: 12, on: true }]);
+  assert.equal(s.virtualDisplayWanted, false);
   assert.equal(s.privacyWanted, true);
+
+  r.emit({ type: "virtualDisplay", state: "unavailable", index: null, width: 0, height: 0, detail: null });
+  r.commands.length = 0;
+  s.setPrivacy(true);
+  assert.deepEqual(r.commands, [{ cmd: "privacy", sid: 12, on: true }]);
 
   r.emit({ type: "virtualDisplay", state: "on", index: 2, width: 2560, height: 1440, detail: null });
   r.emit({ type: "privacy", state: "on", detail: null });
@@ -1664,4 +1715,365 @@ test("小数倍 DPR 下按四舍五入计算视口物理尺寸，避免 1 像素
   assert.deepEqual(plain(s.viewport), { w: 2040, h: 1148 });
   assert.equal(s.screen.style.width, `${2040 / 1.5}px`);
   assert.equal(s.screen.style.height, `${1148 / 1.5}px`);
+});
+
+test("系统快捷键默认仅全屏，窗口接管只属于当前连接，应用锁或不可交互时释放", () => {
+  const r1 = createRealSession();
+  const r2 = createRealSession();
+  const s = new r1.RemoteSession("482913", r1.q, { name: "Box", os: "Windows 11", hostKey: "aa".repeat(32) });
+  const other = new r2.RemoteSession("482914", r2.q, { name: "Box2", os: "Windows 11", hostKey: "bb".repeat(32) });
+  assert.equal(s.shortcutMode, "fullscreen");
+  s.setShortcutMode("focus");
+  assert.equal(s.shortcutMode, "focus");
+  assert.equal(other.shortcutMode, "fullscreen");
+  s.state = "live";
+  assert.equal(s.canCaptureKeyboard, false);
+  s.sid = 7;
+  assert.equal(s.canCaptureKeyboard, true);
+  s.setAppLocked(true);
+  assert.equal(s.canCaptureKeyboard, false);
+  s.setAppLocked(false);
+  assert.equal(s.canCaptureKeyboard, true);
+  s.hostPlatform = "ios";
+  assert.equal(s.canCaptureKeyboard, false);
+  s.hostPlatform = "windows";
+  s.state = "reconnecting";
+  assert.equal(s.canCaptureKeyboard, false);
+});
+
+test("媒体路径初始为空，收到统计后更新，重连时重置", async () => {
+  const r = createRealSession();
+  const s = new r.RemoteSession("482913", r.q, { name: "Box", os: "Windows 11", hostKey: "aa".repeat(32) });
+  assert.equal(s.stats.direct, null);
+  await s.start();
+  r.emit({
+    type: "stats",
+    fps: 60,
+    kbps: 4000,
+    rttMs: 12,
+    jitterMs: 1,
+    stallPct: 0,
+    width: 1920,
+    height: 1080,
+    frames: 60,
+    direct: true,
+  });
+  assert.equal(s.stats.direct, true);
+  s.sid = null;
+  await s.start();
+  assert.equal(s.stats.direct, null);
+});
+
+test("自动防窥失败或缺少权限时单独提示，不顶掉其他提示", async () => {
+  const r = createRealSession();
+  const s = new r.RemoteSession("482913", r.q, { name: "Box", os: "Windows 11", hostKey: "aa".repeat(32) });
+  await s.start();
+  s.onEvent({ type: "notice", notice: { kind: "noDisplays" } });
+  s.onEvent({ type: "privacy", state: "unavailable", detail: null });
+  assert.equal(s.privacyWarning, false);
+  s.onEvent({ type: "privacy", state: "unavailable", detail: "privacy mode is unavailable" });
+  assert.equal(s.privacyWarning, true);
+  assert.equal(s.blockingNotice?.kind, "noDisplays");
+  s.dismissPrivacyWarning();
+  assert.equal(s.privacyWarning, false);
+  assert.equal(s.blockingNotice?.kind, "noDisplays");
+  s.onEvent({ type: "privacy", state: "failed", detail: "timed out" });
+  assert.equal(s.privacyWarning, true);
+  s.onEvent({ type: "privacy", state: "screenOnly", detail: null });
+  assert.equal(s.privacyWarning, true);
+  s.onEvent({ type: "privacy", state: "on", detail: null });
+  assert.equal(s.privacyWarning, false);
+});
+
+test("被控端静音和声音播放独立；只在对方支持时发送，重连等待新会话确认支持", async () => {
+  const r = createRealSession();
+  const s = new r.RemoteSession("482913", r.q, { name: "Box", os: "Windows 11", hostKey: "aa".repeat(32) });
+  const sent = () => r.commands.filter((c) => c.cmd === "hostMute");
+  const report = (on: boolean, failed = false) => r.emit({ type: "hostMute", on, failed });
+
+  r.setDeferConnect(true);
+  let connecting = s.start();
+  r.resolveConnect();
+  await connecting;
+
+  s.setHostMute(true);
+  assert.deepEqual(sent(), []);
+  report(false);
+  assert.deepEqual(sent(), []);
+  s.setHostMute(true);
+  assert.deepEqual(sent(), [{ cmd: "hostMute", sid: 11, on: true }]);
+  report(true, true);
+  assert.equal(s.hostMuteFailed, true);
+  report(true);
+  assert.equal(s.hostMuteFailed, false);
+  s.setAudioEnabled(false);
+  s.setAudioEnabled(true);
+  assert.equal(s.hostMute, true);
+  assert.equal(sent().length, 1);
+
+  // 能力通知可以在 connect 返回前或后到达，两种顺序都只补发一次。
+  for (const [idx, early] of [true, false].entries()) {
+    const before = sent().length;
+    s.sid = null;
+    connecting = s.start();
+    assert.equal(s.hostMute, null);
+    if (early) report(false);
+    assert.equal(sent().length, before);
+    r.setDeferConnect(false);
+    r.resolveConnect();
+    await connecting;
+    if (!early) report(false);
+    report(true);
+    assert.deepEqual(sent().slice(before), [{ cmd: "hostMute", sid: 12 + idx, on: true }]);
+    r.setDeferConnect(true);
+  }
+
+  s.setHostMute(false);
+  report(false);
+  assert.deepEqual(sent().at(-1), { cmd: "hostMute", sid: 13, on: false });
+  assert.equal(s.audioEnabled, true);
+});
+
+test("仅观看模式抑制控制权限、提示与控制状态变更，但保留设备原偏好并允许本端声音开关", async () => {
+  const r = createRealSession(
+    {
+      prefs: {
+        clipboardSync: true,
+        gamepad: true,
+        mouse: "game",
+        audio: true,
+        privacy: true,
+        virtualDisplay: true,
+      },
+    },
+    { extra: { viewOnly: true } },
+  );
+  const s = r.session;
+  assert.equal(s.viewOnly, true);
+  assert.equal(s.canCaptureKeyboard, false);
+  assert.equal(s.clipboardSync, false);
+  assert.equal(s.gamepadEnabled, false);
+  assert.equal(s.privacyWanted, false);
+  assert.equal(s.virtualDisplayWanted, false);
+  assert.equal(s.mouseMode, "desktop");
+
+  const savedPrefs = plain(s.exportPrefs());
+  assert.equal(savedPrefs.clipboardSync, true);
+  assert.equal(savedPrefs.gamepad, true);
+  assert.equal(savedPrefs.mouse, "game");
+  assert.equal(savedPrefs.privacy, true);
+  assert.equal(savedPrefs.virtualDisplay, true);
+
+  await s.start();
+  assert.equal(r.connectCalls.length, 1);
+  assert.equal(r.connectCalls[0].opts.viewOnly, true);
+  assert.equal(Boolean(r.connectCalls[0].opts.privacy), false);
+  assert.equal(Boolean(r.connectCalls[0].opts.virtualDisplay), false);
+  assert.equal(r.connectCalls[0].clipboard, false);
+
+  r.emit({
+    type: "hello",
+    hostname: "iPhone",
+    os: "iOS 18",
+    platform: "ios",
+    actions: ["home"],
+    version: 3,
+    maxStreams: 1,
+    displays: [{ index: 0, width: 1200, height: 800, left: 0, top: 0, primary: true, scale: 1 }],
+    current: 0,
+    shown: [0],
+    codecs: ["h264"],
+  });
+  assert.deepEqual(plain(s.toolbarNotices), []);
+
+  r.emit({ type: "hostMute", on: false, failed: false });
+  r.emit({ type: "mic", state: "ready", detail: null });
+  r.emit({ type: "privacy", state: "on", detail: null });
+  r.emit({ type: "virtualDisplay", state: "on", display: 1, width: 1920, height: 1080 });
+  r.emit({ type: "gamepad", state: "ready", detail: null });
+  r.emit({ type: "clipboardFiles", clip: 1, items: [] });
+  r.emit({ type: "notice", notice: { kind: "missingPermissions", screen: false, input: true } });
+
+  assert.equal(s.hostMute, null);
+  assert.equal(s.micState, null);
+  assert.equal(s.privacyState, null);
+  assert.equal(s.virtualDisplayState, null);
+  assert.equal(s.gamepadState, null);
+  assert.equal(s.remoteFiles, null);
+  assert.equal(s.blockingNotice, null);
+  assert.deepEqual(plain(s.toolbarNotices), []);
+
+  s.setClipboardSync(true);
+  s.setGamepadEnabled(true);
+  s.setHostMute(true);
+  s.setMicEnabled(true);
+  s.setPrivacy(true);
+  s.setVirtualDisplay(true);
+  s.setMouseMode("game");
+  s.sendSystem("ctrlAltDel");
+  s.sendCombo(["Control", "c"]);
+  s.sendText("blocked");
+  assert.deepEqual(
+    plain(r.commands.filter((c) => ["mic", "hostMute", "privacy", "virtualDisplay", "system", "unlock"].includes(c.cmd))),
+    [],
+  );
+
+  s.setAudioEnabled(false);
+  assert.equal(s.audioEnabled, false);
+  s.setAudioEnabled(true);
+  assert.equal(s.audioEnabled, true);
+});
+
+test("Wayland 提示按是否已有显示器区分阻断与次级，且 Linux missingPermissions 文案独立映射", async () => {
+  const src = fs.readFileSync(new URL("../src/lib/messages.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
+  const js = stripTypeScriptTypes(src).replace(/\bexport\s+/g, "") + "\nglobalThis.noticeText = noticeText;";
+  const box: any = { t: (k: string, p?: any) => (p ? `${k}:${JSON.stringify(p)}` : k) };
+  vm.runInNewContext(js, box);
+
+  assert.equal(box.noticeText({ kind: "missingPermissions", screen: true, input: true }, "linux"), "notice.waylandWaiting");
+  assert.equal(box.noticeText({ kind: "missingPermissions", screen: false, input: true }, "linux"), "notice.waylandInput");
+  assert.equal(box.noticeText({ kind: "missingPermissions", screen: false, input: false }, "linux"), "");
+  assert.match(box.noticeText({ kind: "missingPermissions", screen: true, input: false }, "macos"), /^notice\.missingPermissions:/);
+
+  const r = createRealSession();
+  const s = r.session;
+  await s.start();
+  r.emit({ type: "notice", notice: { kind: "missingPermissions", screen: true, input: true } });
+  assert.deepEqual(plain(s.blockingNotice), { kind: "missingPermissions", screen: true, input: true });
+  r.emit({ type: "notice", notice: { kind: "missingPermissions", screen: false, input: false } });
+  r.emit({ type: "notice", notice: { kind: "wayland" } });
+  assert.deepEqual(plain(s.blockingNotice), { kind: "wayland" });
+  assert.deepEqual(plain(s.toolbarNotices), []);
+});
+
+test("远程应用模式禁用音频、防窥、虚拟屏、剪贴板、手柄与游戏鼠标，并完整保留设备原偏好", async () => {
+  const r = createRealSession(
+    {
+      prefs: {
+        clipboardSync: true,
+        gamepad: true,
+        mouse: "game",
+        audio: true,
+        avSync: true,
+        privacy: true,
+        virtualDisplay: true,
+      },
+    },
+    { extra: { application: true } },
+  );
+  const s = r.session;
+  assert.equal(s.application, true);
+  assert.equal(s.viewOnly, false);
+  assert.equal(s.canCaptureKeyboard, false);
+  assert.equal(s.clipboardSync, false);
+  assert.equal(s.gamepadEnabled, false);
+  assert.equal(s.privacyWanted, false);
+  assert.equal(s.virtualDisplayWanted, false);
+  assert.equal(s.audioEnabled, false);
+  assert.equal(s.avSync, false);
+  assert.equal(s.mouseMode, "desktop");
+
+  const exported = s.exportPrefs();
+  assert.equal(exported.audio, true);
+  assert.equal(exported.avSync, true);
+  assert.equal(exported.clipboardSync, true);
+  assert.equal(exported.gamepad, true);
+  assert.equal(exported.mouse, "game");
+  assert.equal(exported.privacy, true);
+  assert.equal(exported.virtualDisplay, true);
+
+  await s.start();
+  assert.equal(r.connectCalls.length, 1);
+  assert.equal(r.connectCalls[0].opts.application, true);
+  assert.equal(r.connectCalls[0].opts.audio, false);
+  assert.deepEqual(plain(r.connectCalls[0].opts.view), []);
+
+  s.state = "live";
+  s.hostActions = ["ctrlAltDel"];
+  s.setClipboardSync(true);
+  s.setGamepadEnabled(true);
+  s.setPrivacy(true);
+  s.setVirtualDisplay(true);
+  s.setAudioEnabled(true);
+  s.setAvSync(true);
+  s.setMouseMode("game");
+  s.sendSystem("ctrlAltDel");
+  assert.deepEqual(
+    plain(r.commands.filter((c: any) => ["clipboardSync", "privacy", "virtualDisplay", "audio", "system"].includes(c.cmd))),
+    [],
+  );
+  assert.equal(s.audioEnabled, false);
+  assert.equal(s.avSync, false);
+  assert.equal(s.mouseMode, "desktop");
+});
+
+test("应用会话：不选屏，弹窗被拦截时在标签内接收，关闭目标和重连不会恢复旧窗口", async () => {
+  const attempts: any[] = [];
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    attempts.push(opts);
+    return { sid: 7, resume: [], hostName: "PC", hostOs: "Windows" };
+  });
+  const s = h.session;
+  const canvases: any[] = [];
+  Object.assign(s.screen, { appendChild() {}, replaceChildren() {} });
+  Object.assign(s, {
+    application: true, audioEnabled: false, clipboardSync: false, foreground: true,
+    scaleMode: "fit", hostPlatform: "windows", appLocked: false,
+    appWindows: [], appWindow: null, appState: null, appFirstSeq: undefined, appReady: false, appPopupBlocked: false, appSeparate: false,
+    canvases: [Object.assign(s.canvases[0], { remove() {} })],
+    newCanvas(home: any) { const c: any = Object.assign(fakeCanvas(), { remove() {} }); c.home = home; return c; },
+    input: { mode: "desktop", interactive: false, reset() {}, releaseAll() {}, setRemoteCursorHidden() {} },
+    applyCursor() {}, popOut: () => false, viewport: { w: 800, h: 600 },
+    hostEl: { getBoundingClientRect: () => ({ width: 800, height: 600 }) },
+  });
+  s.view.addCanvas = (_i: number, c: any, seq: number) => canvases.push([c.home, seq]);
+  await s.start();
+  s.state = "live";
+  const w = { id: 12, title: "Editor", width: 1600, height: 1200 };
+  const report = (state: string, windows = [w], firstSeq = 4) =>
+    h.event({ type: "applications", windows, firstSeq, state });
+  report("choose");
+  s.selectApplication(99, true);
+  assert.equal(s.appWindow, null);
+  assert.equal(h.calls.some((c) => c[0] === "view" || c[0] === "application"), false);
+  s.selectApplication(12, true);
+  assert.equal(s.appPopupBlocked, true);
+  assert.deepEqual(h.calls.at(-1), ["application", 7, 12]);
+  assert.equal(s.appInteractive, false);
+  report("active");
+  assert.deepEqual(canvases, [[null, 4]]);
+  assert.deepEqual(h.calls.at(-1), ["view", 7, [{ display: 0, maxShort: 600 }]]);
+  s.appReady = true;
+  assert.equal(s.appInteractive, true);
+  assert.equal(s.canCaptureKeyboard, true);
+  report("minimized");
+  assert.equal(s.appInteractive, false);
+  report("active", [{ ...w, title: "Saved" }]);
+  assert.equal(s.appWindow.title, "Saved");
+  assert.equal(canvases.length, 1, "更改标题不重建解码器");
+  const p = fakePopout(1600, 1200);
+  s.attachPopout(s.displays[0].name, p);
+  assert.deepEqual(canvases.at(-1), [p, 4], "唯一的一路可以放在独立窗口");
+  p.close();
+  assert.deepEqual(canvases.at(-1), [null, 4]);
+  report("closed", [], 0);
+  assert.equal(s.appWindow, null);
+  assert.equal(s.appInteractive, false);
+  report("active");
+  assert.equal(s.appWindow, null, "过期状态不能恢复已经关闭的窗口");
+  report("choose");
+  s.selectApplication(12, false);
+  report("active", [w], 30);
+  s.listApplications();
+  assert.deepEqual(h.calls.at(-1), ["application", 7, null]);
+  assert.equal(s.appInteractive, false);
+  await s.start();
+  assert.equal(attempts.length, 2);
+  for (const opts of attempts) {
+    assert.equal(opts.application, true);
+    assert.equal(opts.audio, false);
+    assert.deepEqual(plain(opts.view), []);
+  }
+  assert.equal(s.appWindow, null);
 });

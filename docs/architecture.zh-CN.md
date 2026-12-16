@@ -26,7 +26,7 @@ flowchart LR
 
 1. **候选地址与 NAT 探测**：两端主动向中心/中继反射节点发送 `ReflexPacket` 探测 NAT 映射类型（`open`、`cone`、`symmetric_seq`、`symmetric_rand`），并尝试通过 PCP/NAT-PMP/UPnP IGD 自动申请端口映射。入站放行后在加密控制通道交换最多 16 个分层优先级候选地址（`HostMsg::Direct`/`ControllerMsg::Direct`：端口映射、双栈 IPv6/IPv4 公网映射、出网本机 IP、物理/VPN/虚拟网卡及 `DirectNatInfo`）与临时证书指纹（`DirectOffer::cert`）。
 2. **打洞、升级策略与认证**：两端复用连中转的 UDP socket 保活映射，持续按节奏互发带会话派生命牌的 `PunchPacket`（`Ping`/`Pong`/`AuxPing`/`Ready`），动态发现并反打 peer-reflexive（`prflx`）地址，对 `symmetric_seq` 做端口步长预测；第 2 轮起若一端为锥形/直通、另一端为对称 NAT，则升级协同多 socket Birthday 喷洒探测（`spray_ports` + `host_probe`/`controller_probe`）。控制端对同局域网候选 0 ms 立即建连、广域网候选在 180 ms 宽限或收到对端 `Ping`/`Pong`/`Ready` 后建连 `ALPN airhand-direct/2`（双向 TLS 严格校验双方临时指纹），首条连通者开启控制通道并关闭其余冗余连接；失败后监听网卡/映射拓扑变化并按 120 秒周期重试。
-3. **选路**：控制消息与数据报双发并在 `crates/airhand-link/src/merge.rs` 按序号去重；大块流走中转。被控端每 250 ms 发探测（`HostDatagram::Probe`/`Echo`），直连 ≤ 中转 + 2 ms 即切换直连；仅当中转持续快 5 ms 或 10% 达 3 秒、或直连失联 >1 秒（触发 `Acks::path_changed` + 关键帧）时回切中转。
+3. **选路**：控制消息与数据报双发并在 `crates/airhand-link/src/merge.rs` 按序号去重；大块流走中转。被控端每 250 ms 发探测（`HostDatagram::Probe`/`Echo`），直连 ≤ 中转 + 2 ms 即切换直连；仅当中转持续快 5 ms 或 10% 达 3 秒、或直连失联 >1 秒（触发 `Acks::path_changed` + 关键帧）时回切中转。被控端在接上直连与每次换路时都会经加密控制通道发送 `HostMsg::MediaPath`，让控制端的路径标签与麦克风在静止画面下也能实时同步且不被迟到帧改回。
 
 ### 帧流与参考帧失效
 
@@ -37,9 +37,15 @@ flowchart LR
 
 最多 4 个显示器通过 `SessionLane::Video(0..3)` 独立编码、流控（`host::Flows`）与恢复。`ControllerMsg::View` 声明显示布局与每路 `StreamView::max_short`；`client/src/lib/screens.ts` 按整像素拼接；`popout.ts` / `popout.rs` 支持弹出独立窗口。桌面被控端由 `host/cursor.rs` 对跨屏光标去重。
 
+### 远程应用
+
+握手的 `ControllerIntro::mode` 区分桌面（省略）、终端（`true`）、应用（整数 `2`）、仅观看（整数 `3`）与一次性设备操作（`[5, action]`），确保只认识终端开关的旧被控端不会把应用请求误当成桌面请求。未实现 `Gate::application` 的平台在握手时拒绝（`Refusal::ApplicationUnavailable`）。应用会话由独立的 `host/application.rs` 处理，确认后才发送窗口标题与尺寸列表（`HostMsg::Applications`），且 `ControllerMsg::Application` 只接受本次列出的临时编号，不把系统句柄发给控制端。
+
+Windows Graphics Capture 按窗口采集，并将纹理交给原有 D3D11 编码管线；切换窗口时先停止旧编码器再用 `Flow::next_seq` 标记新画面起点，使控制台丢弃旧窗口的在途帧。输入注入按 DWM 实时可见边界换算物理像素，并校验输入桌面、窗口身份、前台焦点与鼠标命中目标。它不是独立用户会话，详见[使用指南](usage.zh-CN.md#远程应用)。
+
 ### 远程终端
 
-通过 `ControllerIntro::terminal` 协商（受 `Gate::terminal` 控制），经控制通道收发 `openpty`（macOS/Linux）或以当前登录用户启动的 ConPTY 助手（Windows `airhand-plus.exe --terminal`）。输出设 128 KiB 滑动确认窗口，断线保留 30 分钟（`GRACE`）与最近 1 MiB 缓存；手机端使用 `client/mobile-terminal/` + xterm.js（软键盘覆盖视图但不重设终端尺寸）。
+通过 `ControllerIntro::mode` 协商（`SessionMode::Terminal`，受 `Gate::terminal` 控制），经控制通道收发 `openpty`（macOS/Linux）或以当前登录用户启动的 ConPTY 助手（Windows `airhand-plus.exe --terminal`）。输出设 128 KiB 滑动确认窗口，断线保留 30 分钟（`GRACE`）与最近 1 MiB 缓存；手机端支持同时连接多台主机、每台最多 8 个独立标签，由内置 Rust 终端模拟器 `alacritty_terminal`（`crates/airhand-mobile/src/terminal`）驱动并经 JNI / C ABI 原生绘制（Android Canvas / iOS Core Text），软键盘覆盖视图但不重设终端尺寸。
 
 ### 协议的演进
 
@@ -62,37 +68,39 @@ flowchart LR
 
 ### 被控端在各平台上的实现
 
-| 环节 | Windows | macOS | Linux（X11） | Android |
+Linux Wayland 会话通过 `xdg-desktop-portal`（`ScreenCast` + PipeWire + `gstreamer1.0-pipewire`）采集画面，键鼠注入使用 `RemoteDesktop` 门户；X11 仍走 MIT-SHM + XTEST。
+
+| 环节 | Windows | macOS | Linux（X11 / Wayland） | Android |
 |---|---|---|---|---|
-| 屏幕采集 | DXGI 桌面复制 | ScreenCaptureKit | MIT-SHM + DAMAGE + RandR | MediaProjection |
-| 光标 / 游戏绘制 | DXGI / GPU 局部贴图 | `NSCursor` / SCK `showsCursor` | XFIXES 图像 + 轮询 | — |
+| 屏幕采集 | DXGI 桌面复制 | ScreenCaptureKit | MIT-SHM + DAMAGE + RandR / 门户 + PipeWire | MediaProjection |
+| 光标 / 游戏绘制 | DXGI / GPU 局部贴图 | `NSCursor` / SCK `showsCursor` | XFIXES 图像 + 轮询 / 门户 | — |
 | 视频编码 | MF 硬编 + OpenH264 | VideoToolbox + OpenH264 | GStreamer VA-API/NVENC + OpenH264 | MediaCodec |
-| 输入注入 | `SendInput`（扫描码） | `CGEvent` | XTEST（evdev 键码） | 无障碍服务 |
+| 输入注入 | USB/IP 键鼠（`airhand-dock` HID），兜底 `SendInput` | `CGEvent` | XTEST（evdev 键码）/ RemoteDesktop 门户 | 无障碍服务 |
 | 音频采集 | WASAPI 环回 | ScreenCaptureKit 混音 | PulseAudio/PipeWire 监视器 | AudioPlaybackCapture（10+） |
 | 麦克风转发 | usbip-win2 虚拟麦 | Core Audio tap（14.2+） | PipeWire `Audio/Source` | — |
-| 剪贴板 / 文件 | 序号 + OLE 虚拟文件（托盘） | Pasteboard + 菜单接收 | XFIXES + FUSE | 只写 + `ClipFilesProvider` / 分享 |
+| 剪贴板 / 文件 | 序号 + OLE 虚拟文件（托盘） | Pasteboard + 菜单接收 | XFIXES（X11/XWayland）+ FUSE | 只写 + `ClipFilesProvider` / 分享 |
 
 ## Windows 服务
 
-同一 `airhand-plus.exe` 按参数切换角色（`client/src-tauri/src/winsvc/`）：默认（托盘/控制台）、`--service`（`AirhandPlus` SYSTEM 守护）、`--agent`（控制台会话 SYSTEM 被控端，经 `host/desktop.rs` 切 `Winlogon` 安全桌面，并在 `dxgi/hybrid.rs` 替换 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 解决双显卡 `0x887A0004`）、`--install`、`--stop`/`--uninstall` 及 `--terminal`（登录用户终端助手）。托盘与服务经带权限校验的命名管道（`airhand-plus-host-<sid>`、`airhand-plus-clip-<sid>`）通信。
+同一 `airhand-plus.exe` 按参数切换角色（`client/src-tauri/src/winsvc/`）：默认（托盘/控制台）、`--service`（`AirhandPlus` SYSTEM 守护）、`--agent`（控制台会话 SYSTEM 被控端，经 `host/desktop.rs` 切 `Winlogon` 安全桌面，并在 `dxgi/hybrid.rs` 替换 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 解决双显卡 `0x887A0004`）、`--install`、`--stop`/`--uninstall` 及 `--terminal`（登录用户终端助手）。托盘与服务经带权限校验的命名管道（`airhand-plus-host-<sid>`、`airhand-plus-clip-<sid>`）通信。物理控制台会话确认握手后会经 `airhand-dock`（`usbip-win2`）接入共用虚拟 USB HID 键鼠，未就绪、无驱动、拦截本机键鼠期间、Unicode 文本与多屏绝对定位则回退带标记 `SendInput`（`host/input/windows.rs`）。
 
 ### 虚拟显示器、防窥模式、不熄屏
 
 - **防熄屏与唤醒**：Windows 持有 `PowerRequestDisplayRequired`/`SystemRequired`；macOS 持有 IOKit 电源断言（含 `PreventSystemSleep`），通过 `IOPMAssertionDeclareUserActivity` 唤醒并在 `CGSSessionScreenIsLocked` 变化时重建采集。
 - **虚拟显示器**：Windows 用 `plan.rs`（`QueryDisplayConfig` + `CM_Locate_DevNodeW` 断连检测）控制 MttVDD（`ROOT\AIRHANDPLUSVIRTUALDISPLAY\0000`）补屏与自定义虚拟屏；macOS 在合盖前创建镜像 `CGVirtualDisplay*`（`mac.rs`/`mac.m` 配合子进程 `ModeWatch` 校正 HiDPI）并为无屏主机补屏。
-- **防窥与退出锁屏**：Windows 启用纯虚拟屏 `SetDisplayConfig`（从不写入 `SDC_SAVE_TO_DATABASE`，异常记录于 `HKLM\SOFTWARE\AirhandPlus\VirtualDisplay`）+ 低级钩子（`block.rs`）；macOS 叠加全零 gamma 表、排除采集的黑窗与 `CGEventTap`（`curtain.rs`/`curtain.m`）。会话结束或断线 30 秒（本机输入提前结束）后由 `ending.rs` **先锁屏再恢复显示器**。
+- **防窥与退出锁屏**：Windows 10 2004 起默认隐私屏保（`privacy_saver = true`，`saver.rs`/`saver/cover.rs` 每屏置顶不激活穿透窗并在显示前校验 `WDA_EXCLUDEFROMCAPTURE`，等钩子与全部窗口合成后再回报 `on`，切安全桌面暂回 `starting`，托盘解码后的 PNG 仅写固定 `airhand-privacy.png`）；物理屏幕隔离（`privacy_saver = false`）保持纯虚拟屏 `SetDisplayConfig`（从不写入 `SDC_SAVE_TO_DATABASE`，异常记录于 `HKLM\SOFTWARE\AirhandPlus\VirtualDisplay`）。两者默认都用共用低级钩子（`block.rs`）拦截本机键鼠；仅隐私屏保并勾选 `privacy_saver_usb = true` 时，才在普通桌面、有防窥会话且 USB HID 已就绪（`input::usb_ready()`）时撤掉钩子并报告 `PrivacyState::ScreenOnly`，掉线/重连/安全桌面立即恢复拦截且按下键仍按原路松开。macOS 叠加全零 gamma 表、排除采集的黑窗与 `CGEventTap`（`curtain.rs`/`curtain.m`）。会话结束或断线 30 秒（本机输入提前结束）后由 `ending.rs` **先锁屏再恢复显示器或撤掉屏保**。
 
 ## 画面
 
-按采集时间戳节流（`pace.rs`），静止 200 ms 后最多补 8 帧残差细化。Windows 走 D3D11→NV12→MF 零拷贝；macOS 直传 `CVPixelBuffer`；Linux/软件路径使用 `fast_image_resize` + `yuvutils-rs`。码率控制（`airhand_link::flow`）限制在途字节 `码率 × (基础RTT + 50 ms)`（≤32 帧 / 4 MiB），遇 >30 ms 排队或限速丢包（含等重传时间）降码 15%，丢包 >2% 停增、>10% 再降，20 秒无 ACK 断开重连。控制端 Worker 用 WebCodecs（`optimizeForLatency`）渲染到 `desynchronized` Canvas，可选 WebGL2 Catmull-Rom + 亮度锐化（`enhance.ts`）并每 8 ms 发 10 字节二进制 ACK。
+按采集时间戳节流（`pace.rs`），静止 200 ms 后最多补 8 帧残差细化。Windows 走 D3D11→NV12→MF 零拷贝；macOS 直传 `CVPixelBuffer`；Linux/软件路径使用 `fast_image_resize` + `yuvutils-rs`。码率控制（`airhand_link::flow`）限制在途字节 `码率 × (基础RTT + 50 ms)`（≤32 帧 / 4 MiB），遇 >30 ms 排队或限速丢包（含等重传时间）降码 15%，丢包 >2% 停增、>10% 再降，20 秒无 ACK 断开重连。控制端 Worker 用 WebCodecs（`optimizeForLatency`）渲染到 `desynchronized` Canvas，可选 WebGL2 Catmull-Rom + 亮度锐化（`enhance.ts`）并每 8 ms 发 10 字节二进制 ACK。不可见且无弹出窗口的后台标签会限制到最多 5 fps 并同比降低码率上限（最低 100 kbps），切回可见后恢复原画质。
 
 ## 声音
 
-48 kHz 立体声 Opus（96 kbps，20 ms，静音抑制）走 QUIC 数据报，附带前 2 包 RED 冗余（16 KiB 缓冲，最多等 40 ms）与自适应抖动缓冲（约 40 ms 起，±1–2% 变速抗漂移）；仅聚焦会话采集与播放。
+48 kHz 立体声 Opus（96 kbps，20 ms，静音抑制）走 QUIC 数据报，附带前 2 包 RED 冗余（16 KiB 缓冲，最多等 40 ms）与自适应抖动缓冲（约 40 ms 起，±1–2% 变速抗漂移）；仅聚焦会话采集与播放。控制台 Worker 按方向探测 WebCodecs，不支持或运行时报错时自动改用内置 `libopus-wasm`（`opus.ts`，初始化期间最多保留 100 ms 声音）。**被控端静音**独立于声音订阅持有一份主机输出静音租约（最后一份释放后恢复原状）：Windows 静音期间改用位于主音量之前的 WASAPI 进程环回（排除 Airhand Plus 进程树）；PulseAudio 按默认输出下的播放流分别监听混音；PipeWire 与 macOS 沿用原监视器 / ScreenCaptureKit。
 
 ### 麦克风
 
-Worker（`mic.ts`、`mic-worklet.ts`、`mic-encoder.ts`）以 WebCodecs 编 48 kHz 单声道 Opus（32 kbps，开回声消除）经二进制 WS 与 RED 数据报发至被控端 `MicSink`（60 ms 缓冲 / 40 ms 设备队列），注入 `Airhand Plus Microphone`（Windows `airhand-dock` + `usbip-win2`、macOS 14.2+ `CATapMuted`、Linux PipeWire `Audio/Source`）。
+Worker（`mic.ts`、`mic-worklet.ts`、`mic-encoder.ts`）以 WebCodecs 或 `libopus-wasm` 编 48 kHz 单声道 Opus（32 kbps，开回声消除）经二进制 WS 与 RED 数据报发至被控端 `MicSink`（60 ms 缓冲 / 40 ms 设备队列），注入 `Airhand Plus Microphone`（Windows `airhand-dock` + `usbip-win2`、macOS 14.2+ `CATapMuted`、Linux PipeWire `Audio/Source`）。
 
 ## 手柄
 
@@ -108,4 +116,4 @@ Worker（`mic.ts`、`mic-worklet.ts`、`mic-encoder.ts`）以 WebCodecs 编 48 k
 
 ## 磁盘上的文件
 
-桌面端仅持久化 `config.toml`，日志写 stderr 或 `OutputDebugString`；控制台关闭时不创建 WebView（打开时使用临时隐私目录并在退出清理）；单实例依赖内核锁（互斥量/抽象 Unix 套接字/Mach 端口）；Linux 运行时文件与 FUSE 位于 `$XDG_RUNTIME_DIR`；网页控制台在 `web/data/` 存证书、内存存浏览器会话。
+桌面端仅持久化 `config.toml`（Windows 自定义防窥图片同目录保存为 `airhand-privacy.png`），日志写 stderr 或 `OutputDebugString`；控制台关闭时不创建 WebView（打开时使用临时隐私目录并在退出清理）；单实例依赖内核锁（互斥量/抽象 Unix 套接字/Mach 端口）；Linux 运行时文件与 FUSE 位于 `$XDG_RUNTIME_DIR`；网页控制台在 `web/data/` 存证书、内存存浏览器会话。

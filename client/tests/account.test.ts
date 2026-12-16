@@ -156,6 +156,9 @@ function accountHarness(opts: { signedIn?: boolean; devicesSaved?: boolean } = {
     OS: "linux",
     matchedDecoderProfiles: () => ({}),
     supportedDecoders: async () => ["h264"],
+    setKeyboardLockCodes: () => {},
+    pageFullscreen: () => ({ setImmersive: async () => {}, relock: () => {} }),
+    relockPopouts: () => {},
     RemoteSession: FakeRemoteSession,
     api: {
       saveDevices: async () => {},

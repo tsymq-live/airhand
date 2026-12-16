@@ -49,6 +49,10 @@ object Messages {
         "peerIncompatible" -> if ((p.peer ?: 0) > (p.ours ?: 0)) R.string.problem_peer_incompatible_update_app
         else R.string.problem_peer_incompatible_update_peer
         "terminalUnavailable" -> R.string.problem_terminal_unavailable
+        "applicationUnavailable" -> R.string.problem_application_unavailable
+        "deviceActionUnavailable" -> R.string.device_action_unavailable
+        "deviceActionFailed" -> R.string.device_action_failed
+        "deviceActionUnknown" -> R.string.device_action_unknown
         "remoteControlDisabled" -> R.string.problem_remote_control_disabled
         "doNotDisturb" -> R.string.problem_do_not_disturb
         "hostEnded" -> R.string.problem_host_ended
@@ -92,6 +96,7 @@ object Messages {
         "audioFailed" -> R.string.notice_audio_failed
         "missingPermissions" -> when {
             os == OsKind.ANDROID -> R.string.notice_android_no_input
+            os == OsKind.LINUX -> if (n.screen) R.string.notice_wayland_waiting else R.string.notice_wayland_input
             n.screen && n.input -> R.string.notice_mac_no_screen_input
             n.input -> R.string.notice_mac_no_input
             else -> R.string.notice_mac_no_screen

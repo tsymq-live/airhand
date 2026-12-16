@@ -69,9 +69,9 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> docker compose 
 
 ## 镜像与升级
 
-每次发布提供 `linux/amd64` 与 `linux/arm64` 镜像：`ghcr.io/tsymq-live/airhand-plus-server`（`docker-compose.yml`）与 `ghcr.io/tsymq-live/airhand-plus-web`（`web/docker-compose.yml`），含版本标签（`0.5.0`、`0.5.0-rc.1`）、次版本标签（`0.5`）和 `latest`。
+每次发布提供 `linux/amd64` 与 `linux/arm64` 镜像：`ghcr.io/tsymq-live/airhand-plus-server`（`docker-compose.yml`）与 `ghcr.io/tsymq-live/airhand-plus-web`（`web/docker-compose.yml`），含版本标签（`0.6.0`、`0.6.0-rc.1`）、次版本标签（`0.6`）和 `latest`。
 
 - **升级**（先备份中转 `data/`）：`docker compose pull && docker compose up -d`
-- **固定版本**：在 `.env`（网页控制台为 `web/.env`）写入 `AIRHAND_VERSION=0.5.0`
+- **固定版本**：在 `.env`（网页控制台为 `web/.env`）写入 `AIRHAND_VERSION=0.6.0`
 - **源码构建**：`docker compose up -d --build`
 - **直接运行**：`docker run -d --name airhand-plus-server --restart unless-stopped -p 4433:4433/udp -p 8091:8091/tcp -v "$PWD/data:/data" ghcr.io/tsymq-live/airhand-plus-server:latest`

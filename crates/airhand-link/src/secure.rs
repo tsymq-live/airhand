@@ -6,7 +6,7 @@ use airhand_proto::framing::{self, PREFIX};
 use airhand_proto::handshake::{
     self, ControllerIntro, HandshakeError, HandshakeFinish, HandshakeInit, HandshakeReply,
     HostVerdict, MAX_MSG, NONCE_LEN, PAKE_CONTROLLER, PAKE_HOST, Pattern, PublicKey, Refusal,
-    SEAL_OVERHEAD,
+    SEAL_OVERHEAD, SessionMode,
 };
 use airhand_proto::minicbor::{self, Encode};
 use airhand_proto::session::{QualitySettings, StreamView};
@@ -653,6 +653,9 @@ impl Initiator {
             Some(Refusal::TerminalUnavailable) => {
                 return Err(Problem::TerminalUnavailable.into());
             }
+            Some(Refusal::ApplicationUnavailable) => {
+                return Err(Problem::ApplicationUnavailable.into());
+            }
             Some(Refusal::RemoteControlDisabled) => {
                 return Err(Problem::RemoteControlDisabled.into());
             }
@@ -709,6 +712,10 @@ pub trait Gate: Send + Sync + 'static {
         false
     }
     fn terminal(&self) -> bool {
+        false
+    }
+    /// 必须有独立窗口采集路径，不能退回显示器采集。
+    fn application(&self) -> bool {
         false
     }
     fn incoming_policy(&self) -> IncomingPolicy {
@@ -892,7 +899,10 @@ where
         Some(Refusal::Incompatible)
     } else if let Some(r) = policy_refusal {
         Some(r)
-    } else if admission.is_none() {
+    } else if admission.is_none()
+        || (matches!(intro.mode, SessionMode::DeviceAction(_)) && pattern != Pattern::Known)
+    {
+        // 设备操作要求双方已有既有信任（Pattern::Known），不能顺带配对或重新信任另一台设备。
         Some(Refusal::PairingRequired)
     } else {
         None
@@ -904,8 +914,11 @@ where
         }
         info!(name = %intro.name, key = %hex(&secured.peer), "a controller paired with this host");
     }
-    let refused =
-        refused.or((intro.terminal && !p.gate.terminal()).then_some(Refusal::TerminalUnavailable));
+    let refused = refused.or_else(|| match intro.mode {
+        SessionMode::Terminal if !p.gate.terminal() => Some(Refusal::TerminalUnavailable),
+        SessionMode::Application if !p.gate.application() => Some(Refusal::ApplicationUnavailable),
+        _ => None,
+    });
     let verdict = HostVerdict {
         version: SESSION_VERSION,
         refused,
@@ -954,7 +967,7 @@ pub fn controller_intro(
         audio,
         view,
         privacy,
-        terminal: false,
+        mode: SessionMode::Desktop,
         virtual_display: None,
     }
 }
@@ -972,6 +985,7 @@ mod tests {
         failures: AtomicU32,
         known: Mutex<HashSet<PublicKey>>,
         terminal: std::sync::atomic::AtomicBool,
+        application: std::sync::atomic::AtomicBool,
         same_account: std::sync::atomic::AtomicBool,
         policy: Mutex<IncomingPolicy>,
     }
@@ -984,6 +998,7 @@ mod tests {
                 failures: AtomicU32::new(0),
                 known: Mutex::default(),
                 terminal: Default::default(),
+                application: Default::default(),
                 same_account: Default::default(),
                 policy: Mutex::new(IncomingPolicy::Allow),
             }
@@ -1009,6 +1024,9 @@ mod tests {
         }
         fn terminal(&self) -> bool {
             self.terminal.load(Ordering::Relaxed)
+        }
+        fn application(&self) -> bool {
+            self.application.load(Ordering::Relaxed)
         }
         fn incoming_policy(&self) -> IncomingPolicy {
             *self.policy.lock().unwrap()
@@ -1140,7 +1158,7 @@ mod tests {
         let gate = TestGate::new(Some("123456"));
         let me = Identity::generate();
         let terminal = || ControllerIntro {
-            terminal: true,
+            mode: SessionMode::Terminal,
             ..test_intro()
         };
         let (c, h) = run_with(&gate, &me, None, Some("123456"), terminal()).await;
@@ -1149,11 +1167,40 @@ mod tests {
         assert!(gate.known.lock().unwrap().contains(me.public()));
         assert_eq!(gate.failures.load(Ordering::Relaxed), 0);
         let (c, h) = run(&gate, &me, None, None).await;
-        assert!(c.is_ok() && !h.unwrap().intro.terminal);
+        assert!(c.is_ok() && h.unwrap().intro.mode == SessionMode::Desktop);
         gate.terminal.store(true, Ordering::Relaxed);
         let (c, h) = run_with(&gate, &me, None, None, terminal()).await;
         assert!(c.is_ok());
-        assert!(h.unwrap().intro.terminal);
+        assert_eq!(h.unwrap().intro.mode, SessionMode::Terminal);
+        let app = || ControllerIntro {
+            mode: SessionMode::Application,
+            ..test_intro()
+        };
+        let (c, h) = run_with(&gate, &me, None, None, app()).await;
+        assert!(h.is_err());
+        assert_eq!(problem(c), Problem::ApplicationUnavailable);
+        gate.application.store(true, Ordering::Relaxed);
+        let (c, h) = run_with(&gate, &me, None, None, app()).await;
+        assert!(c.is_ok());
+        assert_eq!(h.unwrap().intro.mode, SessionMode::Application);
+    }
+
+    #[tokio::test]
+    async fn view_only_requires_pairing_and_survives_reconnect() {
+        let gate = TestGate::new(Some("482913"));
+        let me = Identity::generate();
+        let viewer = || ControllerIntro {
+            mode: SessionMode::ViewOnly,
+            ..test_intro()
+        };
+        let (c, h) = run_with(&gate, &me, None, None, viewer()).await;
+        assert_eq!(problem(c), Problem::PairingRequired);
+        assert!(h.is_err());
+        let (c, h) = run_with(&gate, &me, None, Some("482913"), viewer()).await;
+        assert_eq!(h.unwrap().intro.mode, SessionMode::ViewOnly);
+        let (c, h) = run_with(&gate, &me, Some(c.unwrap().secured.peer), None, viewer()).await;
+        assert!(c.is_ok());
+        assert_eq!(h.unwrap().intro.mode, SessionMode::ViewOnly);
     }
 
     #[tokio::test]
@@ -1602,5 +1649,43 @@ mod tests {
         read_frame(&mut cr, 1 << 16, &mut buf).await.unwrap();
         let reply: HandshakeReply = framing::decode_known(&buf).unwrap();
         assert_eq!(reply.error, Some(HandshakeError::Malformed));
+    }
+
+    #[tokio::test]
+    async fn device_actions_require_mutual_prior_pairing() {
+        let gate = TestGate::new(Some("123456"));
+        let me = Identity::generate();
+        let key = Some(*gate.me.public());
+        let intro = || ControllerIntro {
+            mode: SessionMode::DeviceAction(handshake::DeviceAction::Restart),
+            ..test_intro()
+        };
+        for (host, pairing) in [(key, None), (None, Some("123456")), (key, Some("123456"))] {
+            let (c, h) = run_with(&gate, &me, host, pairing, intro()).await;
+            assert_eq!(problem(c), Problem::PairingRequired);
+            assert!(h.is_err() && !gate.is_known(me.public()));
+        }
+        gate.same_account.store(true, Ordering::Relaxed);
+        let (c, h) = run_with_account(&gate, &me, None, None, intro(), true).await;
+        assert_eq!(problem(c), Problem::PairingRequired);
+        assert!(h.is_err());
+        let (c, h) = run_with_account(&gate, &me, key, None, intro(), true).await;
+        assert!(c.is_ok());
+        assert_eq!(h.unwrap().admission, Admission::SameAccount);
+        gate.same_account.store(false, Ordering::Relaxed);
+
+        gate.known.lock().unwrap().insert(*me.public());
+        let (c, _) = run_with(&gate, &me, None, None, intro()).await;
+        assert_eq!(problem(c), Problem::PairingRequired);
+        let (c, h) = run_with(&gate, &me, key, None, intro()).await;
+        assert!(c.is_ok());
+        let h = h.unwrap();
+        assert_eq!(h.admission, Admission::Known);
+        assert_eq!(h.intro.mode, intro().mode);
+
+        *gate.policy.lock().unwrap() = IncomingPolicy::Disabled;
+        let (c, h) = run_with(&gate, &me, key, None, intro()).await;
+        assert_eq!(problem(c), Problem::RemoteControlDisabled);
+        assert!(h.is_err());
     }
 }

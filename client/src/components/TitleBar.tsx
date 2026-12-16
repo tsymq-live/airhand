@@ -9,7 +9,7 @@ import { isDesktop, showGrid, store, useSession, useSessionBadge, useSessionTitl
 import { AccountButton } from "./AccountMenu";
 import { ServerIndicator, SettingsButton } from "./AppMenu";
 import {
-  IconClose, IconGrid, IconLock, IconMonitor, IconMonitorPlus, IconPlus,
+  IconAppWindow, IconClose, IconEye, IconGrid, IconLock, IconMonitor, IconMonitorPlus, IconPlus,
   IconRefresh, IconTerminal, IconWarn, IconWinClose, IconWinMaximize, IconWinMinimize, IconWinRestore,
 } from "./Icons";
 import { Logo } from "./Logo";
@@ -162,7 +162,7 @@ function TabStrip() {
       {ctxMenu && ctxSession && (
         <TabContextMenu
           x={ctxMenu.x} y={ctxMenu.y} session={ctxSession}
-          hostDesktopCount={sessions.filter((x) => isDesktop(x) && x.code === ctxSession.code).length}
+          hostDesktopCount={sessions.filter((x) => isDesktop(x) && !x.application && x.code === ctxSession.code).length}
           onClose={() => setCtxMenu(null)}
         />
       )}
@@ -198,7 +198,7 @@ function TabContextMenu({ x, y, session, hostDesktopCount, onClose }: {
 
   return createPortal(
     <div ref={ref} className="tab-ctx-menu" style={{ left: Math.max(8, Math.min(x, window.innerWidth - 236)), top: Math.max(8, Math.min(y, window.innerHeight - 160)) }} role="menu" onMouseDown={keepFocus}>
-      {desktop && (
+      {desktop && !desktop.viewOnly && !desktop.application && (
         <button className={`dd-item ${newDisabled ? "disabled" : ""}`} disabled={newDisabled} onClick={() => { onClose(); void openVirtualScreen(desktop); }}>
           <span className="tab-ctx-label">
             <IconMonitorPlus size={15} />
@@ -234,11 +234,16 @@ function SessionTab({ s, active, onPress, onContextMenu }: {
   const name = useSessionTitle(s);
   const badge = useSessionBadge(s);
   const terminal = s.kind === "terminal";
+  const app = !terminal && s.application;
+  const viewOnly = s.kind === "desktop" && s.viewOnly;
+  const tabName = app ? (s.appWindow?.title ?? t("connect.application")) : name;
+  const mode = t(terminal ? "terminal.label" : app ? "connect.application" : viewOnly ? "connect.viewOnly" : "connect.desktop");
+  const title = `${app && s.appWindow ? `${tabName} · ` : ""}${name} · ${mode} · ${fmtCode(s.code)}\n${sessionStateText(s)}`;
   return (
     <div
       role="tab" aria-selected={active} data-session={s.id}
       className={`tab ${active ? "active" : ""} ${s.state} ${terminal ? "terminal" : ""}`}
-      title={`${name}${terminal ? ` · ${t("terminal.label")}` : ""} · ${fmtCode(s.code)}\n${sessionStateText(s)}`}
+      title={title}
       onPointerDown={(e) => onPress(e, s.id)}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onContextMenu(e.clientX, e.clientY, s.id); }}
       {...middleClickCloses(s.id)}
@@ -247,9 +252,11 @@ function SessionTab({ s, active, onPress, onContextMenu }: {
         {BUSY.has(s.state) ? <span className="spinner tiny" />
           : s.state === "closed" ? <IconWarn size={14} className="tab-warn" />
           : terminal ? <IconTerminal size={15} className={`tab-term ${s.state}`} />
+          : app ? <IconAppWindow size={16} className={`tab-term ${s.state}`} />
+          : viewOnly ? <IconEye size={15} className={`tab-term ${s.state}`} />
           : <span className={`avatar tiny ${s.state}`}>{name.slice(0, 1).toUpperCase()}</span>}
       </span>
-      <span className="tab-title">{name}</span>
+      <span className="tab-title">{tabName}</span>
       {badge && (
         <span className={`tab-badge ${badge.virtual ? "virtual" : ""}`}>
           {badge.virtual ? (badge.total > 1 ? t("tabs.virtualIndexBadge", { n: badge.index }) : t("tabs.virtualBadge")) : t("tabs.sessionIndexBadge", { n: badge.index })}

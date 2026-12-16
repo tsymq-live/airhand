@@ -4,11 +4,11 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use airhand_proto::session::{Codec, EncoderInfo};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIFactory1,
 };
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -20,8 +20,19 @@ use super::{
     AsyncWaitAction, EncodedFrame, LtrControl, LtrReport, ProbeOutcome, VideoEncoder,
     annexb_nal_types, decide_async_wait, extract_parameter_sets,
 };
-use crate::host::capture::{D3dSource, GpuFrame, Rotation, create_device};
+use crate::host::capture::{D3dSource, GpuFrame, Rotation, adapter1_luid, create_device};
 use crate::host::gpu::{ResolvedWindowsGpu, resolved_windows_target};
+
+/// Media Foundation 的 H.264 恒定码率编码器会在静止画面下用一串 `0x00` 把帧填到平均码率。
+/// 这些 Annex-B 末尾多余的填充字节可以安全裁掉（最多保留两个零，兼容尾部零值语法元素），
+/// 其余帧尾填充不复制、不计入补画质的大小，也不发给控制端。
+fn without_cbr_padding(codec: Codec, data: &[u8]) -> &[u8] {
+    if codec != Codec::H264 || !matches!(data, [0, 0, 1, ..] | [0, 0, 0, 1, ..]) {
+        return data;
+    }
+    let zeros = data.iter().rev().take_while(|&&b| b == 0).count();
+    &data[..data.len() - zeros.saturating_sub(2)]
+}
 
 struct BufferLock<'a>(&'a IMFMediaBuffer);
 
@@ -72,9 +83,16 @@ fn ensure_init() -> Result<()> {
 }
 
 fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
-    if ensure_init().is_err() {
-        return Vec::new();
-    }
+    enum_mfts(codec, None).unwrap_or_default()
+}
+
+/// `MFTEnumEx` 列的是整机的编码器，返回的 IMFActivate 不一定带显卡的 LUID。
+/// 要找某一块卡上的编码器，按 `MFTEnum2` 的约定把 LUID 当作 8 字节的 blob 传进去。
+fn enum_mfts(codec: Codec, luid: Option<u64>) -> Result<Vec<IMFActivate>> {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+    ensure_init()?;
+    let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
     let output = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
         guidSubtype: subtype(codec),
@@ -82,26 +100,119 @@ fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
     let mut pp: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut n = 0u32;
     unsafe {
-        if MFTEnumEx(
-            MFT_CATEGORY_VIDEO_ENCODER,
-            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-            None,
-            Some(&output),
-            &mut pp,
-            &mut n,
-        )
-        .is_err()
-            || pp.is_null()
-        {
-            return Vec::new();
+        if let Some(luid) = luid {
+            // 早期的 Windows 10 没有这个入口，延迟加载前先检查（同 mf_available）。
+            let module = GetModuleHandleW(windows::core::w!("mfplat.dll"))?;
+            ensure!(
+                GetProcAddress(module, windows::core::s!("MFTEnum2")).is_some(),
+                "MFTEnum2 is unavailable"
+            );
+            let mut attrs = None;
+            MFCreateAttributes(&mut attrs, 1)?;
+            let attrs = attrs.context("MFCreateAttributes returned null")?;
+            attrs.SetBlob(&MFT_ENUM_ADAPTER_LUID, &luid.to_le_bytes())?;
+            MFTEnum2(
+                MFT_CATEGORY_VIDEO_ENCODER,
+                flags,
+                None,
+                Some(&output),
+                &attrs,
+                &mut pp,
+                &mut n,
+            )?;
+        } else {
+            MFTEnumEx(
+                MFT_CATEGORY_VIDEO_ENCODER,
+                flags,
+                None,
+                Some(&output),
+                &mut pp,
+                &mut n,
+            )?;
+        }
+        if pp.is_null() {
+            return Ok(Vec::new());
         }
         let list = std::slice::from_raw_parts_mut(pp, n as usize)
             .iter_mut()
             .filter_map(Option::take)
             .collect();
         CoTaskMemFree(Some(pp as *const _));
-        list
+        Ok(list)
     }
+}
+
+/// 虚拟显示器选卡时用。驱动可能给不支持 AV1 编码的卡也注册 AV1 MFT（实测 Intel UHD），
+/// 用这块卡自己的 D3D11 纹理跑一次冒烟测试，不回退到内存或别的显卡。
+pub(crate) fn probe_adapter(adapter: &IDXGIAdapter1, codec: Codec) -> Result<bool> {
+    let desc = unsafe { adapter.GetDesc1() }.context("IDXGIAdapter1::GetDesc1")?;
+    let luid = adapter1_luid(adapter)?;
+    if desc.VendorId == 0x10de
+        && codec != Codec::AV1
+        && super::nvenc::dll_available()
+        && super::nvenc::probe_in_process(codec, Some(luid), Some(0x10de)).is_ok()
+    {
+        return Ok(true);
+    }
+    if desc.VendorId == 0x1002
+        && super::amf::dll_available()
+        && super::amf::probe_in_process(codec, Some(luid), Some(0x1002)).is_ok()
+    {
+        return Ok(true);
+    }
+    let encoders = enum_mfts(codec, Some(luid))?;
+    if encoders.is_empty() {
+        return Ok(false);
+    }
+    let (device, ctx, video) = create_device(adapter)?;
+    if !video {
+        return Ok(false);
+    }
+    let source = Arc::new(D3dSource::new(device, ctx)?);
+    let frame = GpuFrame::new(source, PROBE_WIDTH, PROBE_HEIGHT, Rotation::None)?;
+    let mut last_err = None;
+    for activate in encoders {
+        let name = friendly_name(&activate);
+        let input = match GpuInput::new(&frame, PROBE_WIDTH, PROBE_HEIGHT, 30) {
+            Ok(i) => i,
+            Err(e) => {
+                unsafe {
+                    let _ = activate.ShutdownObject();
+                }
+                return Err(e);
+            }
+        };
+        match unsafe {
+            MfEncoder::open(
+                activate.clone(),
+                &name,
+                codec,
+                PROBE_WIDTH,
+                PROBE_HEIGHT,
+                30,
+                3000,
+                Some(input),
+                Some(&frame),
+                false,
+                PROBE_ENCODE_TIMEOUT,
+            )
+        } {
+            Ok(enc) => {
+                drop(enc);
+                return Ok(true);
+            }
+            Err(e) => {
+                unsafe {
+                    let _ = activate.ShutdownObject();
+                }
+                last_err = Some(e.context(name));
+            }
+        }
+    }
+    if let Some(e) = last_err {
+        tracing::debug!(?codec, "adapter MF probe failed: {e:#}");
+    }
+    Ok(false)
 }
 
 pub(crate) fn encoder_luids() -> (HashSet<u64>, bool) {
@@ -613,7 +724,14 @@ impl MfEncoder {
         let mut last_err = anyhow!("no hardware encoder available");
         let (target_luid, target_vendor) =
             target.map_or((None, None), |t| (Some(t.luid), Some(t.vendor_id)));
-        for activate in filter_activates(enum_hardware(codec), target_luid, target_vendor) {
+        let luid_hint = gpu.map(|g| g.d3d().luid()).or(target_luid);
+        let activates = luid_hint
+            .and_then(|luid| enum_mfts(codec, Some(luid)).ok())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| {
+                filter_activates(enum_hardware(codec), target_luid, target_vendor)
+            });
+        for activate in activates {
             let name = friendly_name(&activate);
             if let Some(g) = gpu
                 && let Ok(luid) = unsafe { activate.GetUINT64(&MFT_ENUM_ADAPTER_LUID) }
@@ -1264,7 +1382,8 @@ impl MfEncoder {
                 if ptr.is_null() {
                     bail!("IMFMediaBuffer::Lock returned null pointer");
                 }
-                std::slice::from_raw_parts(ptr, len as usize).to_vec()
+                let bytes = std::slice::from_raw_parts(ptr, len as usize);
+                without_cbr_padding(self.info.codec, bytes).to_vec()
             };
             drop(lock);
             let clean = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
@@ -1393,29 +1512,31 @@ impl Drop for MfEncoder {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_h264_annex_b_tail_padding_is_removed() {
+        // 保留帧内的起始码和防竞争字节，也不动只有一两个零的短尾。
+        let frame = [0, 0, 0, 1, 9, 0xf0, 0, 0, 1, 0x41, 0x80, 0, 0, 3, 0, 0];
+        for data in [&frame[..], &frame[1..]] {
+            assert_eq!(without_cbr_padding(Codec::H264, data), data);
+            let mut padded = data.to_vec();
+            padded.resize(300_000, 0);
+            assert_eq!(without_cbr_padding(Codec::H264, &padded), data);
+            for codec in [Codec::H265, Codec::AV1] {
+                assert_eq!(without_cbr_padding(codec, &padded), padded);
+            }
+        }
+        let other = [0, 0, 0, 5, 0x41, 0x80, 0, 0, 0];
+        assert_eq!(without_cbr_padding(Codec::H264, &other), other);
+    }
+
     fn sources() -> Vec<(String, Arc<D3dSource>)> {
+        use crate::host::capture::hardware_adapters;
         let mut out = Vec::new();
-        unsafe {
-            let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
-                return out;
-            };
-            let mut i = 0;
-            while let Ok(adapter) = factory.EnumAdapters1(i) {
-                i += 1;
-                let Ok(desc) = adapter.GetDesc1() else {
-                    continue;
-                };
-                if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
-                    continue;
-                }
-                let name = String::from_utf16_lossy(&desc.Description)
-                    .trim_end_matches('\0')
-                    .to_string();
-                match create_device(&adapter) {
-                    Ok((d, c, true)) => out.push((name, Arc::new(D3dSource::new(d, c).unwrap()))),
-                    Ok(_) => println!("{name}: no video support"),
-                    Err(e) => println!("{name}: {e:#}"),
-                }
+        for (name, adapter) in hardware_adapters().unwrap_or_default() {
+            match create_device(&adapter) {
+                Ok((d, c, true)) => out.push((name, Arc::new(D3dSource::new(d, c).unwrap()))),
+                Ok(_) => println!("{name}: no video support"),
+                Err(e) => println!("{name}: {e:#}"),
             }
         }
         out

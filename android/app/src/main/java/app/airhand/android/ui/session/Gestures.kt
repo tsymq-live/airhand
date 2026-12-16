@@ -81,11 +81,10 @@ class Gestures(
     private var lastY = 0f
     private var lastT = 0L
     private var moved = false
-    private var longFired = false
+    private var touchRightClicked = false
     private var dragging = false
 
     private var looking = false
-    private var doubleTapDrag = false
     private var longTimer: Any? = null
 
     private var pendingDown = false
@@ -110,10 +109,6 @@ class Gestures(
     private val touchIds = HashMap<Int, Int>()
     private val touchPos = HashMap<Int, Pair<Float, Float>>()
 
-    private var lastTapT = -10_000L
-    private var lastTapX = 0f
-    private var lastTapY = 0f
-
     fun down(p: P, t: Long) {
         stopFling()
         if (mode == Mode.MULTITOUCH) {
@@ -129,16 +124,12 @@ class Gestures(
         startX = p.x; startY = p.y; startT = t
         lastX = p.x; lastY = p.y; lastT = t
         moved = false
-        longFired = false
+        touchRightClicked = false
         dragging = false
         looking = false
-        doubleTapDrag = false
         when (mode) {
             Mode.MULTITOUCH -> {}
-            Mode.TRACKPAD -> {
-                doubleTapDrag = t - lastTapT < DOUBLE_TAP_MS && hypot(p.x - lastTapX, p.y - lastTapY) < slop * 4
-                if (!doubleTapDrag) longTimer = timers.after(LONG_PRESS_MS) { onLongPress() }
-            }
+            Mode.TRACKPAD -> longTimer = timers.after(TAP_MS) { onLongPress() }
             Mode.TOUCH -> {
                 if (!relative) {
                     val r = out.toRemote(p.x, p.y) ?: return
@@ -173,16 +164,12 @@ class Gestures(
     private fun onLongPress() {
         longTimer = null
         if (kind != Kind.ONE || moved || turning) return
-        longFired = true
         out.haptic()
-        when (mode) {
-            Mode.MULTITOUCH -> {}
-            Mode.TRACKPAD -> click(RIGHT)
-            Mode.TOUCH -> {
-                out.ripple(startX, startY)
-                click(RIGHT)
-            }
-            Mode.PASSTHROUGH -> {}
+        // 触控板长按只振动提示，拖动或右键按抬手/移动时间戳判断，不依赖计时器准时回调。
+        if (mode == Mode.TOUCH) {
+            touchRightClicked = true
+            out.ripple(startX, startY)
+            click(RIGHT)
         }
     }
 
@@ -250,13 +237,12 @@ class Gestures(
             longTimer = null
             when (mode) {
                 Mode.MULTITOUCH -> {}
-                Mode.TRACKPAD -> if (doubleTapDrag) {
-                    out.haptic()
+                Mode.TRACKPAD -> if (!turning && t - startT >= TAP_MS) {
                     if (!relative) out.move(cursorX, cursorY)
                     out.button(LEFT, true)
                     dragging = true
                 }
-                Mode.TOUCH -> if (!longFired) {
+                Mode.TOUCH -> if (!touchRightClicked) {
                     if (relative && lookGain != null) {
                         looking = true
                     } else {
@@ -390,17 +376,14 @@ class Gestures(
                 Mode.TRACKPAD -> {
                     if (dragging) {
                         out.button(LEFT, false)
-                    } else if (!moved && !longFired && t - startT < TAP_MS) {
-                        click(LEFT)
-                        lastTapT = t
-                        lastTapX = p.x
-                        lastTapY = p.y
+                    } else if (!moved && (!turning || t - startT < TAP_MS)) {
+                        click(if (t - startT < TAP_MS) LEFT else RIGHT)
                     }
                 }
                 Mode.TOUCH -> {
                     if (dragging) {
                         out.button(LEFT, false)
-                    } else if (!longFired && !looking && !(turning && t - startT >= TAP_MS)) {
+                    } else if (!touchRightClicked && !looking && !(turning && t - startT >= TAP_MS)) {
                         out.ripple(startX, startY)
                         click(LEFT)
                     }
@@ -507,7 +490,6 @@ class Gestures(
         const val MAX_TOUCH = 10
         const val LONG_PRESS_MS = 450L
         const val TAP_MS = 350L
-        const val DOUBLE_TAP_MS = 300L
         const val TWO_TAP_MS = 300L
         const val THREE_TAP_MS = 400L
         const val PASSTHROUGH_DELAY_MS = 60L

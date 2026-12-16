@@ -4,6 +4,7 @@ import app.airhand.android.R
 import app.airhand.android.core.Codec
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
+import app.airhand.android.data.AppLanguage
 import app.airhand.android.core.Problem
 import app.airhand.android.core.SystemAction
 import org.junit.Assert.assertEquals
@@ -133,6 +134,8 @@ class MessagesTest {
         val mac = listOf(true to true, true to false, false to true).map { (s, i) -> Messages.noticeRes(Notice("missingPermissions", screen = s, input = i), OsKind.MAC) }
         assertEquals(3, mac.toSet().size)
         assertEquals(R.string.notice_android_no_input, Messages.noticeRes(Notice("missingPermissions", input = true), OsKind.ANDROID))
+        assertEquals(R.string.notice_wayland_waiting, Messages.noticeRes(Notice("missingPermissions", screen = true, input = true), OsKind.LINUX))
+        assertEquals(R.string.notice_wayland_input, Messages.noticeRes(Notice("missingPermissions", screen = false, input = true), OsKind.LINUX))
     }
 
     @Test
@@ -180,6 +183,14 @@ class MessagesTest {
                 assertNotNull("$lang 缺少系统操作 ${a.wire} 的文案 $name", s.strings[name])
             }
         }
+    }
+
+    @Test
+    fun languagePickerMatchesAndroidSettings() {
+        val file = File(repo, "android/app/src/main/res/xml/locales_config.xml")
+        val locales = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file).getElementsByTagName("locale")
+        val tags = (0 until locales.length).map { (locales.item(it) as Element).getAttribute("android:name") }
+        assertEquals(tags.toSet(), AppLanguage.entries.filterNot { it == AppLanguage.SYSTEM }.map { it.tag }.toSet())
     }
 
     @Test

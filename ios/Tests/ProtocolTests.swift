@@ -97,6 +97,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(same(Commands.keyframe(3), find("keyframe")))
         XCTAssertTrue(same(Commands.display(3, 1), find("display")))
         XCTAssertTrue(same(Commands.audio(3, true), find("audio")))
+        XCTAssertTrue(same(Commands.hostMute(3, true), find("hostMute")))
         XCTAssertTrue(same(Commands.mic(3, true), find("mic")))
         XCTAssertTrue(same(Commands.clipboard(3, "hi"), find("clipboard")))
         XCTAssertTrue(same(Commands.clipboardSync(3, false), find("clipboardSync")))
@@ -109,6 +110,13 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(same(Commands.terminalAck(3, 1, 8192), find("terminalAck")))
         XCTAssertTrue(same(Commands.terminalClose(3, 1), find("terminalClose")))
         XCTAssertTrue(Commands.terminalOpen(3, 2, cols: 80, rows: 24, resume: nil)["resume"] is NSNull)
+        let local = Commands.terminalOpen(3, 37, cols: 60, rows: 25,
+                                          resume: (token: String(repeating: "0f", count: 16), offset: 1 << 39),
+                                          screen: 1 << 42)
+        XCTAssertEqual(local.str("cmd"), "openScreen")
+        XCTAssertEqual(local.int("term"), 37)
+        XCTAssertEqual(local.int("screen"), 1 << 42)
+        XCTAssertEqual(local.obj("resume")?.int("offset"), 1 << 39)
     }
 
     func testTerminalConnectOption() {
@@ -117,6 +125,10 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(t["terminal"] as? Bool, true)
         let d = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: false)
         XCTAssertNil(d["terminal"])
+        XCTAssertNil(d["viewOnly"])
+        let v = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: true, viewOnly: true)
+        XCTAssertEqual(v["viewOnly"] as? Bool, true)
+        XCTAssertNil(v["terminal"])
     }
 
     func testVirtualDisplayConnectOption() {
@@ -163,12 +175,12 @@ final class ProtocolTests: XCTestCase {
     }
 
     func testPrivacyStates() {
-        XCTAssertEqual(PrivacyState.allCases.map(\.rawValue), ["unavailable", "notAllowed", "off", "starting", "on", "failed"])
+        XCTAssertEqual(PrivacyState.allCases.map(\.rawValue), ["unavailable", "notAllowed", "off", "starting", "on", "failed", "screenOnly"])
         XCTAssertEqual(PrivacyState.fromWire("notAllowed"), .notAllowed)
         XCTAssertEqual(PrivacyState.fromWire("somethingNew"), .unavailable)
         XCTAssertEqual(PrivacyState.fromWire(nil), .unavailable)
-        XCTAssertEqual(PrivacyState.allCases.filter(\.active), [.starting, .on])
-        XCTAssertEqual(PrivacyState.allCases.filter(\.usable), [.off, .starting, .on, .failed])
+        XCTAssertEqual(PrivacyState.allCases.filter(\.active), [.starting, .on, .screenOnly])
+        XCTAssertEqual(PrivacyState.allCases.filter(\.usable), [.off, .starting, .on, .failed, .screenOnly])
     }
 
     func testConnectOptions() {
@@ -222,6 +234,38 @@ final class ProtocolTests: XCTestCase {
 }
 
 final class CodecTests: XCTestCase {
+    func testInitialCodecUsesTheSamePreferenceAsHello() {
+        let local: [Codec] = [.h264, .h265, .av1]
+        XCTAssertEqual(RemoteSession.preferredCodec(local: local, preferred: nil), .av1)
+        XCTAssertEqual(RemoteSession.preferredCodec(local: local, preferred: .h265), .h265)
+        XCTAssertEqual(RemoteSession.preferredCodec(local: [.h264, .h265], preferred: .av1), .h265)
+        XCTAssertEqual(RemoteSession.preferredCodec(local: local, host: [.h264, .h265], preferred: .av1), .h265)
+        XCTAssertEqual(RemoteSession.preferredCodec(local: local, host: [.h264], preferred: .h265), .h264)
+    }
+
+    func testSyncWindowAndStableCheckInterval() {
+        let sync = AvSync()
+        let token = sync.reset()
+        let ms: Int64 = 1_000_000
+        XCTAssertFalse(sync.onVideo(hostUs: 0, arrivalNs: 0, decodeNs: 0))
+        sync.setEnabled(true)
+        func sample(_ at: Int64, _ lag: Int64) {
+            sync.onAudioClock(token: token, hostUs: at * 1000, localNs: (at + 100) * ms, appliedMs: 0, nowNs: at * ms)
+            XCTAssertTrue(sync.onVideo(hostUs: (at - lag) * 1000, arrivalNs: at * ms, decodeNs: 0))
+        }
+        for i in 0..<10 { sample(1000 + Int64(i) * 10, 50) }
+        for i in 0..<19 { sample(1100 + Int64(i) * 10, 250) }
+        XCTAssertEqual(sync.extraMs, 0)
+        sample(1290, 250)
+        XCTAssertEqual(sync.extraMs, 163)
+        for i in 0..<800 { sample(1300 + Int64(i) * 8, 250) }
+        for i in 0..<10 { sample(11_000 + Int64(i) * 10, 50) }
+        XCTAssertEqual(sync.extraMs, 0)
+        XCTAssertEqual(sync.decodeTimeNs(hostUs: 11_090_000, nowNs: 11_090 * ms, decodeNs: 10 * ms), 11_172 * ms)
+        sync.setEnabled(false)
+        XCTAssertEqual(sync.renderTimeNs(hostUs: 11_090_000, nowNs: 11_090 * ms), 11_090 * ms)
+    }
+
     func testAnnexBToLengthPrefixed() {
         let stream: [UInt8] = [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 9, 9, 9]
         stream.withUnsafeBytes { b in
@@ -323,11 +367,31 @@ final class CodecTests: XCTestCase {
         XCTAssertGreaterThan(r[479], 0.02)
         pcm[0] = 0
     }
+
+    func testJitterBufferWrapsInsideAStereoPacket() {
+        let j = JitterBuffer(rate: 1000)
+        let l = UnsafeMutablePointer<Float>.allocate(capacity: 63), r = UnsafeMutablePointer<Float>.allocate(capacity: 63)
+        defer { l.deallocate(); r.deallocate() }
+        for i in 0..<70 {
+            let pcm = (0..<126).map { Int16(i * 126 + $0) }
+            let pts = Int64(i) * 63_000
+            pcm.withUnsafeBufferPointer { j.push($0, frames: 63, start: i == 0, hostUs: pts, arrivedMs: nil) }
+            let clock = j.pull(left: l, right: r, frames: 63, finishBurst: true)
+            XCTAssertEqual(clock?.hostUs, pts)
+            if i == 0 { continue } // 第一包渐入
+            for k in 0..<63 {
+                XCTAssertEqual(l[k], Float(pcm[2 * k]) / 32768)
+                XCTAssertEqual(r[k], Float(pcm[2 * k + 1]) / 32768)
+            }
+        }
+    }
 }
 
 final class GestureTests: XCTestCase {
     final class Out: Gestures.Out {
         var events: [String] = []
+        var haptics = 0
+        var onHaptic: (() -> Void)?
         func toRemote(_ p: CGPoint) -> CGPoint? { CGPoint(x: p.x / 1000, y: p.y / 500) }
         func contentSize() -> CGSize { CGSize(width: 1000, height: 500) }
         func move(_ nx: CGFloat, _ ny: CGFloat) { events.append("move") }
@@ -337,7 +401,7 @@ final class GestureTests: XCTestCase {
         func zoom(_ factor: CGFloat, _ focus: CGPoint) { events.append("zoom") }
         func pan(_ dx: CGFloat, _ dy: CGFloat) {}
         func follow() {}
-        func haptic() {}
+        func haptic() { haptics += 1; onHaptic?() }
         func ripple(_ p: CGPoint) {}
         func toggleKeyboard() { events.append("keyboard") }
         func touch(_ id: Int, _ phase: String, _ nx: CGFloat, _ ny: CGFloat) { events.append("touch-\(phase)") }
@@ -349,6 +413,45 @@ final class GestureTests: XCTestCase {
         g.out = o
         g.down(.init(id: 1, x: 100, y: 100), 0)
         g.up(.init(id: 1, x: 100, y: 100), 80)
+        XCTAssertEqual(o.events.filter { $0 != "move" }, ["left↓", "left↑"])
+    }
+
+    func testTrackpadHoldDragsWithoutClickingFirst() {
+        let o = Out()
+        let g = Gestures()
+        g.out = o
+        g.down(.init(id: 1, x: 100, y: 100), 0)
+        g.move([.init(id: 1, x: 160, y: 100)], Gestures.tapMs + 40)
+        g.move([.init(id: 1, x: 220, y: 100)], Gestures.tapMs + 90)
+        g.up(.init(id: 1, x: 220, y: 100), Gestures.tapMs + 140)
+        XCTAssertEqual(o.events.filter { $0 != "move" }, ["left↓", "left↑"])
+        let down = o.events.firstIndex(of: "left↓")!
+        XCTAssertTrue(o.events[down...].contains("move"))
+    }
+
+    func testTrackpadHoldRightClicksOnRelease() {
+        let o = Out()
+        let g = Gestures()
+        g.out = o
+        let h = expectation(description: "hold haptic")
+        o.onHaptic = { h.fulfill() }
+        g.down(.init(id: 1, x: 100, y: 100), 0)
+        wait(for: [h], timeout: 2.0)
+        XCTAssertTrue(o.events.filter { $0 != "move" }.isEmpty)
+        g.up(.init(id: 1, x: 100, y: 100), Gestures.tapMs + 50)
+        XCTAssertEqual(o.haptics, 1)
+        XCTAssertEqual(o.events.filter { $0 != "move" }, ["right↓", "right↑"])
+    }
+
+    func testTrackpadTapThenSlideMovesWithoutDragging() {
+        let o = Out()
+        let g = Gestures()
+        g.out = o
+        g.down(.init(id: 1, x: 100, y: 100), 0)
+        g.up(.init(id: 1, x: 100, y: 100), 60)
+        g.down(.init(id: 1, x: 102, y: 101), 150)
+        g.move([.init(id: 1, x: 160, y: 101)], 200)
+        g.up(.init(id: 1, x: 160, y: 101), 250)
         XCTAssertEqual(o.events.filter { $0 != "move" }, ["left↓", "left↑"])
     }
 

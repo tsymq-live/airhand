@@ -1,5 +1,5 @@
 use std::ptr::NonNull;
-use std::sync::mpsc;
+use std::sync::{Arc, Once, mpsc};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -17,6 +17,25 @@ use objc2_screen_capture_kit::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 让系统登记屏幕录制请求。只查询可共享内容，不读取结果，也不启动采集流。
+/// 无论是否授权都在主线程继续；系统没回应也不能一直挡着辅助功能提示或“打开设置”。
+pub(super) fn request_access(next: fn()) {
+    let once = Arc::new(Once::new());
+    let reply = once.clone();
+    let block = RcBlock::new(move |_: *mut SCShareableContent, error: *mut NSError| {
+        if let Some(e) = unsafe { error.as_ref() } {
+            tracing::debug!("requesting screen recording access: {}", error_code(e));
+        }
+        reply.call_once(|| DispatchQueue::main().exec_async(next));
+    });
+    unsafe {
+        SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
+            true, true, &block,
+        );
+    }
+    let _ = DispatchQueue::main().after(TIMEOUT.try_into().unwrap(), move || once.call_once(next));
+}
 
 struct Handoff<T>(T);
 unsafe impl<T> Send for Handoff<T> {}

@@ -62,6 +62,7 @@ enum Messages {
         case "peerIncompatible":
             return (p.peer ?? 0) > (p.ours ?? 0) ? L.t("problem_peer_incompatible_update_app") : L.t("problem_peer_incompatible_update_peer")
         case "terminalUnavailable": return L.t("problem_terminal_unavailable")
+        case "applicationUnavailable": return L.t("problem_application_unavailable")
         case "remoteControlDisabled": return L.t("problem_remote_control_disabled")
         case "doNotDisturb": return L.t("problem_do_not_disturb")
         case "hostEnded": return L.t("problem_host_ended")
@@ -82,6 +83,10 @@ enum Messages {
         case "audioFailed": return L.t("notice_audio_failed", n.detail ?? "")
         case "missingPermissions":
             if host == .android { return n.input ? L.t("notice_android_no_input") : nil }
+            if host == .linux {
+                if n.screen { return L.t("notice_wayland_waiting") }
+                return n.input ? L.t("notice_wayland_input") : nil
+            }
             if n.screen && n.input { return L.t("notice_mac_no_screen_input") }
             if n.input { return L.t("notice_mac_no_input") }
             if n.screen { return L.t("notice_mac_no_screen") }

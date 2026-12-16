@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { closeTab } from "../lib/actions";
 import { type Problem } from "../lib/api";
 import { t } from "../lib/i18n";
@@ -21,38 +21,6 @@ export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: 
   }, [s, active]);
   const native = active && s.scaleMode === "native";
   return <div ref={ref} className={`canvas-host ${native ? "native" : ""} ${native && s.zoom === 1 && scrollStyle !== "bar" ? "auto-scroll" : ""}`} />;
-}
-
-const HOT_EDGE = 6, LEAVE_TOP = 48, KEEP_NEAR = 32;
-
-export function useToolbarReveal(active: boolean, toolbar: RefObject<HTMLElement | null>, win: Window = window) {
-  const [revealed, setRevealed] = useState(active);
-  const shown = useRef(active);
-  useEffect(() => {
-    const set = (v: boolean) => { shown.current = v; setRevealed(v); };
-    if (!active) return set(false);
-    const near = (x: number, y: number) => {
-      const r = toolbar.current?.getBoundingClientRect();
-      return !!r && x >= r.left - KEEP_NEAR && x <= r.right + KEEP_NEAR && y <= r.bottom + KEEP_NEAR;
-    };
-    const onPointer = (e: PointerEvent) => {
-      if (e.clientY <= HOT_EDGE && (e.buttons === 0 || e.type === "pointerdown")) set(true);
-      else if (shown.current && !near(e.clientX, e.clientY)) set(false);
-    };
-    const onLeave = (e: MouseEvent) => {
-      if (!e.relatedTarget) set(e.clientY <= LEAVE_TOP && e.buttons === 0);
-    };
-    const doc = win.document;
-    win.addEventListener("pointermove", onPointer);
-    win.addEventListener("pointerdown", onPointer);
-    doc.addEventListener("mouseout", onLeave);
-    return () => {
-      win.removeEventListener("pointermove", onPointer);
-      win.removeEventListener("pointerdown", onPointer);
-      doc.removeEventListener("mouseout", onLeave);
-    };
-  }, [active, toolbar, win]);
-  return revealed;
 }
 
 export function SessionStatusOverlay({ s }: {

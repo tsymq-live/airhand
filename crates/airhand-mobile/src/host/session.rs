@@ -6,7 +6,10 @@ use airhand_link::host::{
     Acks, Admitted, Encoded, Outbox, Platform, Request, SendError, Senders, Start, serve,
 };
 use airhand_proto::SessionLane;
-use airhand_proto::session::{HostHello, HostMsg, InputEvent, Notice};
+use airhand_proto::handshake::DeviceAction;
+use airhand_proto::session::{
+    ByeReason, DeviceActionStatus, HostHello, HostMsg, InputEvent, Notice, SystemAction,
+};
 use anyhow::{Result, bail};
 use bytes::Bytes;
 use serde_json::json;
@@ -19,14 +22,20 @@ use airhand_link::host::Incoming;
 pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
     let id = inc.session_id;
     let ip = inc.peer.ip;
-    let sh = shared.clone();
+    let sh_act = shared.clone();
+    let sh = shared;
     serve(
         inc,
-        &*shared,
+        &*sh.clone(),
         video::QUEUE,
         audio::QUEUE,
+        move |admitted, action| {
+            sh_act.admitted(id, ip, admitted);
+            std::future::ready(device_action(&sh_act, action))
+        },
         move |admitted, senders| {
-            let mut phone = Phone::new(sh, id, senders);
+            let view_only = admitted.mode == airhand_proto::handshake::SessionMode::ViewOnly;
+            let mut phone = Phone::new(sh, id, senders, view_only);
             phone.publish = Some((ip, admitted.clone()));
             phone
         },
@@ -34,9 +43,31 @@ pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
     .await
 }
 
+/// 只提交 Android 无障碍服务已经声明可用的操作。手机不能直接重启、关机。
+fn device_action(shared: &Shared, action: DeviceAction) -> DeviceActionStatus {
+    use airhand_proto::session::Platform;
+    let action = match action {
+        DeviceAction::LockScreen => SystemAction::LockScreen,
+        DeviceAction::PowerMenu => SystemAction::PowerMenu,
+        DeviceAction::Restart | DeviceAction::Shutdown => return DeviceActionStatus::Unavailable,
+    };
+    let info = shared.info.lock().unwrap_or_else(|e| e.into_inner());
+    if info.platform != Platform::Android || !info.input || !info.actions.contains(&action) {
+        return DeviceActionStatus::Unavailable;
+    }
+    drop(info);
+    let event = json!({ "type": "input", "events": [InputEvent::System { action }] });
+    if shared.events.push(event.to_string()) {
+        DeviceActionStatus::Accepted
+    } else {
+        DeviceActionStatus::Failed
+    }
+}
+
 pub(crate) struct Phone {
     shared: Arc<Shared>,
     id: u64,
+    view_only: bool,
     out: Outbox,
     video: mpsc::Sender<Bytes>,
     audio: mpsc::Sender<Bytes>,
@@ -46,7 +77,7 @@ pub(crate) struct Phone {
 }
 
 impl Phone {
-    pub(crate) fn new(shared: Arc<Shared>, id: u64, senders: Senders) -> Self {
+    pub(crate) fn new(shared: Arc<Shared>, id: u64, senders: Senders, view_only: bool) -> Self {
         if let Some(f) = &senders.files {
             shared
                 .files
@@ -57,6 +88,7 @@ impl Phone {
         Self {
             shared,
             id,
+            view_only,
             out: senders.out,
             video: senders
                 .video
@@ -80,8 +112,11 @@ impl Drop for Phone {
             .remove(&self.id);
         self.shared.video.remove(self.id);
         self.shared.audio.unsubscribe(self.id);
-        self.shared
-            .event(json!({ "type": "input", "events": [InputEvent::ReleaseAll] }));
+        // 观看者没有按下任何键，退出时也不能打断别的会话的手势。
+        if !self.view_only {
+            self.shared
+                .event(json!({ "type": "input", "events": [InputEvent::ReleaseAll] }));
+        }
     }
 }
 
@@ -180,12 +215,19 @@ impl Platform for Phone {
                 displays: info.displays.clone(),
                 codecs: info.codecs.clone(),
                 platform: info.platform,
-                touch: info.touch,
-                actions: info.actions.clone(),
+                touch: !self.view_only && info.touch,
+                actions: if self.view_only {
+                    vec![]
+                } else {
+                    info.actions.clone()
+                },
                 shown: vec![0],
                 streams: 1,
             }))?;
-            if !info.input && info.platform != airhand_proto::session::Platform::Ios {
+            if !self.view_only
+                && !info.input
+                && info.platform != airhand_proto::session::Platform::Ios
+            {
                 self.out
                     .send(&HostMsg::Notice(Some(Notice::MissingPermissions {
                         screen: false,
@@ -241,8 +283,8 @@ impl Platform for Phone {
                 sh.audio.unsubscribe(self.id);
             }
             Request::Mic(_) => {}
-            Request::Privacy(_) | Request::VirtualDisplay { .. } => {}
-            Request::Terminal(_) => {}
+            Request::Privacy(_) | Request::VirtualDisplay { .. } | Request::HostMute(_) => {}
+            Request::Terminal(_) | Request::Application(_) => {}
             Request::UnlockPin(_) => {
                 self.out.send(&HostMsg::Unlock {
                     state: airhand_proto::session::UnlockState::Unsupported,
@@ -260,10 +302,14 @@ impl Platform for Phone {
         }
     }
 
-    async fn event(&mut self, event: Self::Event) -> Result<()> {
+    async fn event(&mut self, event: Self::Event) -> Result<Option<ByeReason>> {
         match event {
             Ok(msg) => {
                 let lane = msg.lane();
+                // 手机的广播中只有剪贴板走大块通道。
+                if self.view_only && lane == SessionLane::Bulk {
+                    return Ok(None);
+                }
                 match self.out.send_encoded(msg) {
                     Ok(()) => {}
                     Err(SendError::Full) if lane == SessionLane::Bulk => {
@@ -277,7 +323,7 @@ impl Platform for Phone {
             }
             Err(broadcast::error::RecvError::Closed) => bail!("the broadcast channel closed"),
         }
-        Ok(())
+        Ok(None)
     }
 
     fn video_stalled(&self) -> bool {
@@ -301,6 +347,47 @@ mod tests {
     use crate::host::{Host, HostConfig};
     use airhand_link::host::queue;
     use std::time::Duration;
+
+    #[test]
+    fn phone_actions_require_input_permission_and_platform_support() {
+        let cfg: HostConfig = serde_json::from_value(json!({
+            "server": "127.0.0.1:1", "fingerprint": "", "name": "test", "os": "test",
+            "version": "test", "reclaim": null, "displays": [], "codecs": [],
+            "input": false, "actions": ["lockScreen"]
+        }))
+        .unwrap();
+        let host = Host::start(cfg).unwrap();
+        let sh = &host.shared;
+        assert_eq!(
+            device_action(sh, DeviceAction::LockScreen),
+            DeviceActionStatus::Unavailable
+        );
+        sh.info.lock().unwrap().input = true;
+        for action in [
+            DeviceAction::Restart,
+            DeviceAction::Shutdown,
+            DeviceAction::PowerMenu,
+        ] {
+            assert_eq!(device_action(sh, action), DeviceActionStatus::Unavailable);
+        }
+        assert_eq!(
+            device_action(sh, DeviceAction::LockScreen),
+            DeviceActionStatus::Accepted
+        );
+        sh.info.lock().unwrap().platform = airhand_proto::session::Platform::Ios;
+        assert_eq!(
+            device_action(sh, DeviceAction::LockScreen),
+            DeviceActionStatus::Unavailable
+        );
+        let input: Vec<_> = std::iter::from_fn(|| host.poll_event(Duration::ZERO))
+            .map(|s| serde_json::from_str::<serde_json::Value>(&s).unwrap())
+            .filter(|e| e["type"] == "input")
+            .collect();
+        assert_eq!(
+            input,
+            [json!({"type": "input", "events": [{"type":"system", "action":"lockScreen"}]})]
+        );
+    }
 
     #[tokio::test]
     async fn cancellation_releases_subscriptions() {
@@ -326,6 +413,7 @@ mod tests {
                     audio: audio_tx,
                     files: None,
                 },
+                false,
             );
             phone
                 .start(Start {
@@ -371,8 +459,9 @@ mod tests {
         assert!(video_off && audio_off && released);
     }
 
+    /// 仅观看也要正常通知本机用户，但不转发剪贴板，退出时也不释放其他控制端的输入。
     #[tokio::test]
-    async fn confirmed_controllers_are_listed() {
+    async fn confirmed_viewers_are_listed_without_clipboard_or_input() {
         let cfg: HostConfig = serde_json::from_value(json!({
             "server": "127.0.0.1:1", "fingerprint": "", "name": "test", "os": "test",
             "version": "test", "reclaim": null, "displays": [], "codecs": ["h264"],
@@ -382,7 +471,7 @@ mod tests {
         let host = Host::start(cfg).unwrap();
         let (video_tx, _video_rx) = mpsc::channel(video::QUEUE);
         let (audio_tx, _audio_rx) = mpsc::channel(audio::QUEUE);
-        let (out, _control, _bulk) = queue::channel();
+        let (out, _control, mut bulk) = queue::channel();
         let mut phone = Phone::new(
             host.shared.clone(),
             9,
@@ -392,6 +481,7 @@ mod tests {
                 audio: audio_tx,
                 files: None,
             },
+            true,
         );
         phone.publish = Some((
             "10.0.0.2".parse().unwrap(),
@@ -405,7 +495,7 @@ mod tests {
                 audio: false,
                 view: Vec::new(),
                 privacy: false,
-                terminal: false,
+                mode: airhand_proto::handshake::SessionMode::ViewOnly,
                 virtual_display: None,
             },
         ));
@@ -420,9 +510,21 @@ mod tests {
         let got = lists(&host);
         assert_eq!(
             got[0]["list"],
-            json!([{ "id": "9", "key": "00".repeat(32), "name": "PC", "ip": "10.0.0.2", "safety": "482-913", "justPaired": true }])
+            json!([{ "id": "9", "key": "00".repeat(32), "name": "PC", "ip": "10.0.0.2", "safety": "482-913", "justPaired": true, "viewOnly": true }])
         );
         phone.confirmed();
         assert!(lists(&host).is_empty());
+        phone
+            .event(Ok(Outbox::encode(&HostMsg::Clipboard {
+                text: "hi".into(),
+            })))
+            .await
+            .unwrap();
+        assert!(bulk.try_recv().is_none());
+        drop(phone);
+        while let Some(event) = host.poll_event(Duration::ZERO) {
+            let v: serde_json::Value = serde_json::from_str(&event).unwrap();
+            assert_ne!(v["type"], "input");
+        }
     }
 }

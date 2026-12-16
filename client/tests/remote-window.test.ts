@@ -45,6 +45,7 @@ function mkSettingsSnap(overSecurity: Record<string, unknown> = {}) {
       lockOnEnd: false,
       remoteTerminal: true,
       privacyMode: false,
+      privacyOnStart: false,
       pairingUpdatedAt: 0,
       ...overSecurity,
     },
@@ -110,6 +111,7 @@ function remoteWindowHarness(opts: { isRemoteWindow: boolean }) {
     mouseMode = "auto";
     swapCtrlCommand = false;
     unlockPin: string | null = null;
+    viewOnly: boolean;
     disposed = false;
     openCalls = 0;
     reconnectCalls = 0;
@@ -117,11 +119,12 @@ function remoteWindowHarness(opts: { isRemoteWindow: boolean }) {
     onConnected: ((s: any) => void) | null = null;
     onPrefsChange: ((s: any) => void) | null = null;
 
-    constructor(code: string, settings: unknown, saved?: unknown, pairing?: string | null) {
+    constructor(code: string, settings: unknown, saved?: unknown, pairing?: string | null, extra?: { viewOnly?: boolean }) {
       this.code = code;
       this.settings = settings;
       this.saved = saved;
       this.pairing = pairing ?? null;
+      this.viewOnly = Boolean(extra?.viewOnly);
       createdDesktops.push(this);
     }
 
@@ -271,6 +274,9 @@ function remoteWindowHarness(opts: { isRemoteWindow: boolean }) {
     supportedDecoders: async () => ["h264"],
     defaultKeyboardSettings: () => ({}),
     keyboardLockCodes: () => [],
+    setKeyboardLockCodes: () => {},
+    pageFullscreen: () => ({ setImmersive: async () => {}, relock: () => {} }),
+    relockPopouts: () => {},
     sessionHotkeys: {},
     RemoteSession: FakeRemoteSession,
     FakeTerminalSession,
@@ -430,6 +436,11 @@ test("独立远控窗口 openRemoteRequest 先挂起等待服务器连上再发�
   assert.equal(h.createdDesktops.length, 1);
   assert.deepEqual([...h.createdDesktops[0].pairCalls], ["998877"]);
   assert.equal(h.sandbox.store.get().view, h.createdDesktops[0].id);
+
+  await h.sandbox.openRemoteRequest({ kind: "desktop", code: "123456", opts: { viewOnly: true } });
+  assert.equal(h.createdDesktops.length, 2);
+  assert.equal(h.createdDesktops[1].viewOnly, true);
+  assert.equal(h.sandbox.store.get().view, h.createdDesktops[1].id);
 });
 
 test("独立远控窗口 openRemoteRequest 打开终端在连接失败时正确调用 failOpen 并保留在错误态", async () => {

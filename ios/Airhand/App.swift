@@ -27,7 +27,7 @@ struct AirhandApp: App {
                     }
                 }
             }
-            if p == .background, app.session != nil || app.terminal != nil {
+            if p == .background, app.session != nil || !app.terminals.isEmpty {
                 BackgroundTask.begin()
             } else if p == .active {
                 BackgroundTask.end()

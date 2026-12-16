@@ -170,6 +170,9 @@ test("对方 Mac 缺少权限：按缺少的是哪一项说明", () => {
       assert.ok(both.includes(rec) && both.includes(acc) && both.includes(reopen), both);
       assert.ok(screen.includes(rec) && !screen.includes(acc) && screen.includes(reopen), screen);
       assert.ok(input.includes(acc) && !input.includes(rec) && !input.includes(reopen), input);
+      assert.notEqual(t("notice.waylandWaiting"), "notice.waylandWaiting");
+      assert.notEqual(t("notice.waylandInput"), "notice.waylandInput");
+      assert.notEqual(t("notice.waylandWaiting"), t("notice.waylandInput"));
     }
   } finally {
     setLang(before);

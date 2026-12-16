@@ -43,6 +43,7 @@ function mkSnapshot(
       lockOnEnd: false,
       remoteTerminal: true,
       privacyMode: false,
+      privacyOnStart: false,
       pairingUpdatedAt: 0,
       ...securityOver,
     },
@@ -138,6 +139,9 @@ function settingsHarness() {
     OS: "windows",
     matchedDecoderProfiles: () => ({}),
     supportedDecoders: async () => ["h264"],
+    setKeyboardLockCodes: () => {},
+    pageFullscreen: () => ({ setImmersive: async () => {}, relock: () => {} }),
+    relockPopouts: () => {},
     sessionHotkeys: {},
     devices: {},
     gamepads: {
@@ -559,6 +563,9 @@ function connectCancelHarness() {
     OS: "linux",
     matchedDecoderProfiles: () => ({}),
     supportedDecoders: async () => ["h264"],
+    setKeyboardLockCodes: () => {},
+    pageFullscreen: () => ({ setImmersive: async () => {}, relock: () => {} }),
+    relockPopouts: () => {},
     sessionHotkeys: {},
     gamepads: { setSettings: () => {} },
     RemoteSession: FakeRemoteSession,
@@ -727,6 +734,7 @@ test("软件锁屏：lockApp 与禁用/清除密码时 appLocked 状态一致性
     lockOnEnd: false,
     remoteTerminal: true,
     privacyMode: false,
+    privacyOnStart: false,
   });
   h.sandbox.lockApp();
   assert.equal(h.sandbox.store.get().appLocked, true);
@@ -745,6 +753,7 @@ test("软件锁屏：lockApp 与禁用/清除密码时 appLocked 状态一致性
     lockOnEnd: false,
     remoteTerminal: true,
     privacyMode: false,
+    privacyOnStart: false,
   });
   assert.equal(h.sandbox.store.get().appLocked, false);
 

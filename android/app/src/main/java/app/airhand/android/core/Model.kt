@@ -41,6 +41,8 @@ data class Quality(
             val codec = (o.opt("codec") as? String)?.let(Codec::fromWire) ?: Codec.H264
             return Quality(fps, kbps, maxShort, adaptive, codec)
         }
+
+        fun mbps(kbps: Int): String = if (kbps % 1000 == 0) "${kbps / 1000}" else "%.1f".format(java.util.Locale.US, kbps / 1000f)
     }
 }
 
@@ -158,6 +160,9 @@ data class Notice(
     val active: Boolean = false,
 )
 
+/**
+ * `direct`：被控端当前是否选用直连传输画面和声音，静止画面也会更新。
+ */
 data class Stats(
     val fps: Float,
     val kbps: Float,
@@ -310,9 +315,11 @@ enum class PrivacyState(val wire: String) {
     STARTING("starting"),
     ON("on"),
 
-    FAILED("failed");
+    FAILED("failed"),
 
-    val active get() = this == ON || this == STARTING
+    SCREEN_ONLY("screenOnly");
+
+    val active get() = this == ON || this == SCREEN_ONLY || this == STARTING
 
     val usable get() = this != UNAVAILABLE && this != NOT_ALLOWED
 

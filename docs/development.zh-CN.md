@@ -17,7 +17,7 @@ cargo +nightly fuzz run signal                     # crates/airhand-proto/fuzz/�
 ```
 
 硬件/端到端测试（`client/src-tauri/`，`--ignored --nocapture`）：
-- `ltr_probe`、`loopback_captures_tone`、`mic_reaches_airhand_microphone`（`AIRHAND_TEST_MIC_SERIAL=...`）、`plugs_a_virtual_gamepad`、`native_mic_cleanup`、`list_displays`、`blanks_and_restores`、`gamma_is_not_captured`、`clipfiles --test-threads=1`。
+- `ltr_probe`、`loopback_captures_tone`、`plugs_one_keyboard_and_mouse_until_the_last_session_ends`、`mic_reaches_airhand_microphone`（`AIRHAND_TEST_MIC_SERIAL=...`）、`plugs_a_virtual_gamepad`、`native_mic_cleanup`、`list_displays`、`privacy_screen_is_not_captured`、`blanks_and_restores`、`gamma_is_not_captured`、`clipfiles --test-threads=1`。
 - 配合本地 `airhand-server`（`AIRHAND_CERT=target/e2e/cert.pem AIRHAND_KEY=target/e2e/key.pem ./target/debug/airhand-server &`）：`e2e_roundtrip`、`e2e_reconnect`、`e2e_multi_display`、`e2e_mic`、`e2e_terminal`。
 - `android/native/`：`cargo run --example probe -- <控制码> 8 --tap 0.5,0.5 --text hello --audio --pairing <配对码>`（亦可用 `--pinch --action QuickSettings`）。
 - macOS 无“屏幕与系统录音”或“辅助功能”权限时相关用例自动跳过。
@@ -57,7 +57,7 @@ target\release\airhand-plus.exe --uninstall   # 卸载服务与启动项
 
 ## Linux / WSL
 
-`bash client/scripts/linux-test.sh` 在 Xvfb 上跑完所有 Linux 测试（需 `xvfb` 与 `x11-apps`）。WSL2 请将仓库同步到 Linux 原生磁盘，可用 `AIRHAND_DEV_CONTROLLER=1` 在 WSLg 开控制台或 `Xvfb :99` 跑被控端，Windows 经 WSL `eth0` IP 连接。
+`bash client/scripts/linux-test.sh` 在 Xvfb（`XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY=`）上跑完所有 Linux X11 测试（需 `xvfb` 与 `x11-apps`）。在真实 Wayland 桌面下可单独跑 `#[ignore]` 门户测试（`wayland_capture` 或 `e2e_roundtrip -- --ignored`）并手动确认系统弹窗。WSL2 请将仓库同步到 Linux 原生磁盘，可用 `AIRHAND_DEV_CONTROLLER=1` 在 WSLg 开控制台或 `Xvfb :99` 跑被控端，Windows 经 WSL `eth0` IP 连接。
 
 ## 约定
 

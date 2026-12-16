@@ -10,7 +10,7 @@
 
 | 系统 | 需要 |
 |---|---|
-| 所有系统 | stable Rust（edition 2024）、Node.js 20+、CMake（编译 libopus） |
+| 所有系统 | stable Rust（edition 2024）、Node.js 22.18+、CMake（编译 libopus） |
 | Windows | Windows 10/11（缺失 WebView2 时安装程序自动下载） |
 | macOS | macOS 13+、含 macOS 14.2+ SDK 的 Xcode 命令行工具（`xcode-select --install`）、CMake（`brew install cmake`） |
 | Linux | Tauri/GTK、PulseAudio、PipeWire 与 GStreamer 开发库及插件： |
@@ -21,6 +21,8 @@ sudo apt install build-essential cmake pkg-config libssl-dev libwebkit2gtk-4.1-d
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 ```
+
+若需在 Wayland 会话作为被控端运行，还需在运行环境中安装 `pipewire`、`gstreamer1.0-pipewire`、`xdg-desktop-portal` 及对应桌面门户后端（如 `xdg-desktop-portal-gnome`、`xdg-desktop-portal-kde`）。
 
 ### 服务器地址和证书指纹
 
@@ -68,13 +70,12 @@ npm run tauri build
 
 ## Android（APK）
 
-需 JDK 17+、Android SDK 35、NDK 27、Rust Android 目标、`cargo-ndk` 及 `client/node_modules`（供终端页面使用 xterm.js）：
+需 JDK 17+、Android SDK 35、NDK 27、Rust Android 目标与 `cargo-ndk`：
 
 ```bash
 sdkmanager "platforms;android-35" "build-tools;36.0.0" "ndk;27.2.12479018"
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 cargo install cargo-ndk
-(cd client && npm ci --omit=dev --ignore-scripts)
 cd android
 export AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹>
 ./gradlew assembleRelease   # 或 assembleDebug（.debug 后缀）；-Pairhand.abis=arm64-v8a 编单架构

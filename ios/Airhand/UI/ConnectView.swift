@@ -6,8 +6,7 @@ struct ConnectView: View {
     @State private var renaming: SavedDevice?
     @State private var newName = ""
     @State private var deleting: SavedDevice?
-    @State private var replacing: (code: String, hostKey: String?, resume: String?)?
-    @State private var closingTerminal = false
+    @State private var closingTerminal: TerminalSession?
     @State private var selectedGroup: String? = nil
     @State private var newGroupSheet = false
     @State private var groupInput = ""
@@ -39,9 +38,11 @@ struct ConnectView: View {
                     if let s = app.session, s.phase == .live, !app.showingSession {
                         LiveSessionCard(app: app, session: s)
                     }
-                    if let t = app.terminal, Self.showsCard(t.phase), !app.showingTerminal {
-                        ActiveTerminalCard(app: app, terminal: t) {
-                            closingTerminal = true
+                    ForEach(app.terminals, id: \.code) { t in
+                        if Self.showsCard(t), !app.showingTerminal {
+                            ActiveTerminalCard(app: app, terminal: t) {
+                                closingTerminal = t
+                            }
                         }
                     }
                     devices
@@ -144,18 +145,12 @@ struct ConnectView: View {
         } message: { d in
             Text(L.t("device_delete_text", d.title))
         }
-        .confirmationDialog(L.t("terminal_replace_title"), isPresented: Binding(get: { replacing != nil }, set: { if !$0 { replacing = nil } }),
-                            titleVisibility: .visible, presenting: replacing) { item in
-            Button(L.t("terminal_close"), role: .destructive) {
-                app.openTerminal(code: item.code, hostKey: item.hostKey, resume: item.resume)
-            }
-        } message: { _ in
-            Text(L.t("terminal_replace_text", app.terminal?.hostName ?? ""))
-        }
-        .confirmationDialog(L.t("terminal_close_title"), isPresented: $closingTerminal, titleVisibility: .visible) {
-            Button(L.t("terminal_close"), role: .destructive) { app.closeTerminal() }
-        } message: {
-            Text(L.t("terminal_close_text", app.terminal?.hostName ?? ""))
+        .confirmationDialog(L.t(closingTerminal?.tabs.count == 1 ? "terminal_close_title" : "terminal_close_all"),
+                            isPresented: Binding(get: { closingTerminal != nil }, set: { if !$0 { closingTerminal = nil } }),
+                            titleVisibility: .visible, presenting: closingTerminal) { t in
+            Button(L.t(t.tabs.count == 1 ? "terminal_close" : "terminal_close_all"), role: .destructive) { app.closeTerminal(t) }
+        } message: { t in
+            Text(t.tabs.count == 1 ? L.t("terminal_close_text", t.hostName) : L.t("terminal_close_all_text", t.hostName, t.tabs.count))
         }
         .alert(L.t("settings_server"), isPresented: $showServerInfo) {
         } message: {
@@ -163,9 +158,10 @@ struct ConnectView: View {
         }
     }
 
-    static func showsCard(_ p: RemoteSession.Phase) -> Bool {
-        switch p {
-        case .live, .reconnecting: return true
+    static func showsCard(_ t: TerminalSession) -> Bool {
+        switch t.phase {
+        case .live, .reconnecting, .ended: return true
+        case .waitingHost: return t.presented
         default: return false
         }
     }
@@ -243,10 +239,6 @@ struct ConnectView: View {
     }
 
     private func openTerminal(_ code: String, hostKey: String? = nil, resume: String? = nil) {
-        if let t = app.terminal, t.code != code, Self.showsCard(t.phase) {
-            replacing = (code, hostKey, resume)
-            return
-        }
         app.openTerminal(code: code, hostKey: hostKey, resume: resume)
     }
 
@@ -263,6 +255,7 @@ struct ConnectView: View {
 
     @ViewBuilder
     private func ownedMenu(_ d: OwnedDevice) -> some View {
+        Button { app.connect(code: d.code, hostKey: d.hostKey, viewOnly: true) } label: { Label(L.t("view_only"), systemImage: "eye") }
         Button { openTerminal(d.code, hostKey: d.hostKey) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
         Button { cloudNameInput = d.alias ?? ""; renamingOwned = d } label: { Label(L.t("rename"), systemImage: "pencil") }
         Button { movingTarget = (true, d.id) } label: { Label(L.t("account_move_group"), systemImage: "folder") }
@@ -275,6 +268,7 @@ struct ConnectView: View {
 
     @ViewBuilder
     private func savedMenu(_ d: CloudSavedDevice) -> some View {
+        Button { app.connect(code: d.code, hostKey: d.hostKey, resume: d.resume, viewOnly: true) } label: { Label(L.t("view_only"), systemImage: "eye") }
         Button { openTerminal(d.code, hostKey: d.hostKey, resume: d.resume) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
         Button { cloudNameInput = d.alias; renamingCloudSaved = d } label: { Label(L.t("rename"), systemImage: "pencil") }
         Button { movingTarget = (false, d.id) } label: { Label(L.t("account_move_group"), systemImage: "folder") }
@@ -531,6 +525,7 @@ struct ConnectView: View {
                 onDelete: { deleting = d }
             )
             .contextMenu {
+                Button { app.connect(code: d.code, viewOnly: true) } label: { Label(L.t("view_only"), systemImage: "eye") }
                 Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
                 Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
                 Button {
@@ -544,7 +539,7 @@ struct ConnectView: View {
 
     private func delete(_ d: SavedDevice) {
         if app.session?.code == d.code { app.closeSession() }
-        if app.terminal?.code == d.code { app.closeTerminal() }
+        if let t = app.terminals.first(where: { $0.code == d.code }) { app.closeTerminal(t) }
         app.devices.remove(d.code)
         app.show(L.t("device_deleted", d.title), action: L.t("undo")) { app.devices.restore(d) }
     }
@@ -700,7 +695,8 @@ struct LiveSessionCard: View {
                 DeviceIcon(osString: session.hostOs, hostname: session.hostName, fallbackPlatform: session.os, size: 40, onAccent: true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(session.hostName).font(.headline.weight(.medium)).foregroundStyle(.white)
-                    Text(L.t("session_live_card")).font(.caption).foregroundStyle(.white.opacity(0.85))
+                    Text(session.viewOnly ? "\(L.t("view_only")) · \(L.t("session_live_card"))" : L.t("session_live_card"))
+                        .font(.caption).foregroundStyle(.white.opacity(0.85))
                 }
                 Spacer()
                 Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundStyle(.white)
@@ -717,13 +713,21 @@ struct ActiveTerminalCard: View {
     let terminal: TerminalSession
     let onClose: () -> Void
 
+    private var status: String {
+        switch terminal.phase {
+        case .ended: return L.t("session_ended")
+        case .waitingHost, .reconnecting: return L.t("session_reconnecting")
+        default: return L.t("terminal_live_card", terminal.tabs.count)
+        }
+    }
+
     var body: some View {
-        Button { app.showingTerminal = true } label: {
+        Button { app.showTerminal(terminal) } label: {
             HStack(spacing: 12) {
                 Image(systemName: "terminal").font(.title2).foregroundStyle(.white).frame(width: 40, height: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(terminal.hostName).font(.headline).foregroundStyle(.white)
-                    Text(L.t("terminal_live_card")).font(.caption).foregroundStyle(.white.opacity(0.8))
+                    Text(status).font(.caption).foregroundStyle(.white.opacity(0.8))
                 }
                 Spacer()
                 Button(action: onClose) {
@@ -731,7 +735,7 @@ struct ActiveTerminalCard: View {
                         .frame(width: 40, height: 40).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(L.t("terminal_close"))
+                .accessibilityLabel(L.t(terminal.tabs.count == 1 ? "terminal_close" : "terminal_close_all"))
             }
             .padding(14)
             .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -749,10 +753,10 @@ struct DeviceRow: View {
     var onDelete: (() -> Void)? = nil
 
     private var session: RemoteSession? { app.session?.code == device.code ? app.session : nil }
-    private var terminal: TerminalSession? { app.terminal?.code == device.code ? app.terminal : nil }
+    private var terminal: TerminalSession? { app.terminals.first(where: { $0.code == device.code }) }
 
     private var terminalWaiting: Bool {
-        if case .waitingHost = terminal?.phase { return true }
+        if let terminal, !terminal.presented, case .waitingHost = terminal.phase { return true }
         return false
     }
 
@@ -790,7 +794,7 @@ struct DeviceRow: View {
                 ProgressView().tint(Theme.accent).frame(width: 34, height: 34)
             } else if waiting {
                 Button(L.t("cancel")) {
-                    if terminalWaiting { app.closeTerminal() } else { app.closeSession() }
+                    if terminalWaiting, let terminal { app.closeTerminal(terminal) } else { app.closeSession() }
                 }
                 .buttonStyle(SecondaryButtonStyle(tint: Theme.sub))
             } else {
@@ -805,6 +809,7 @@ struct DeviceRow: View {
                 .accessibilityLabel(L.t("terminal_open"))
                 if onRename != nil || onCopyCode != nil || onDelete != nil {
                     Menu {
+                        Button { app.connect(code: device.code, viewOnly: true) } label: { Label(L.t("view_only"), systemImage: "eye") }
                         Button { openTerminal(device.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
                         if let onRename {
                             Button { onRename() } label: { Label(L.t("rename"), systemImage: "pencil") }
@@ -878,7 +883,7 @@ struct PairingSheet: View {
         if request.terminal {
             app.openTerminal(code: request.code, pairing: code)
         } else {
-            app.connect(code: request.code, pairing: code)
+            app.connect(code: request.code, pairing: code, viewOnly: request.viewOnly)
         }
     }
 }

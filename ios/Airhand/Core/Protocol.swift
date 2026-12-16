@@ -78,10 +78,12 @@ enum Commands {
     private static func cmd(_ name: String, _ sid: UInt32) -> JSON { ["cmd": name, "sid": sid] }
 
     static func connect(code: String, resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Bool,
-                        privacy: Bool = false, terminal: Bool = false, virtualDisplay: VirtualDisplayConfig? = nil) -> JSON {
+                        privacy: Bool = false, terminal: Bool = false, virtualDisplay: VirtualDisplayConfig? = nil,
+                        viewOnly: Bool = false) -> JSON {
         var c: JSON = ["cmd": "connect", "code": code, "resume": Resume.toJson(resume), "hostKey": hostKey ?? NSNull(),
                        "pairing": pairing ?? NSNull(), "settings": settings.json, "audio": audio, "privacy": privacy]
         if terminal { c["terminal"] = true }
+        if viewOnly { c["viewOnly"] = true }
         if let virtualDisplay { c["virtualDisplay"] = virtualDisplay.json }
         return c
     }
@@ -91,6 +93,7 @@ enum Commands {
     static func keyframe(_ sid: UInt32) -> JSON { cmd("keyframe", sid) }
     static func display(_ sid: UInt32, _ index: Int) -> JSON { var c = cmd("display", sid); c["index"] = index; return c }
     static func audio(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("audio", sid); c["enabled"] = on; return c }
+    static func hostMute(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("hostMute", sid); c["on"] = on; return c }
     static func mic(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("mic", sid); c["enabled"] = on; return c }
     static func privacy(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("privacy", sid); c["on"] = on; return c }
     static func virtualDisplay(_ sid: UInt32, on: Bool, width: Int = 0, height: Int = 0) -> JSON {
@@ -108,8 +111,9 @@ enum Commands {
     }
     static func disconnect(_ sid: UInt32) -> JSON { cmd("disconnect", sid) }
 
-    static func terminalOpen(_ sid: UInt32, _ term: Int, cols: Int, rows: Int, resume: (token: String, offset: Int64)?) -> JSON {
-        var c = cmd("terminalOpen", sid)
+    static func terminalOpen(_ sid: UInt32, _ term: Int, cols: Int, rows: Int, resume: (token: String, offset: Int64)?, screen: Int64? = nil) -> JSON {
+        var c = cmd(screen == nil ? "terminalOpen" : "openScreen", sid)
+        if let screen { c["screen"] = screen }
         c["term"] = term
         c["size"] = ["cols": cols, "rows": rows]
         c["resume"] = resume.map { ["token": $0.token, "offset": $0.offset] as JSON } ?? NSNull()

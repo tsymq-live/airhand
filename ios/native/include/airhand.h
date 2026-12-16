@@ -27,6 +27,11 @@ void ah_ctl_mic(int64_t h, uint32_t sid, const uint8_t *data, size_t len);
 char *ah_ctl_offer_files(int64_t h, uint32_t sid, const char *meta_json, const int32_t *fds,
                          size_t fd_count);
 
+int64_t ah_screen_create(int32_t cols, int32_t rows);
+void ah_screen_release(int64_t id);
+char *ah_screen_action(int64_t id, const char *json);
+uint8_t *ah_screen_frame(int64_t id, bool full, size_t *len);
+
 char *ah_files_list(int64_t key, const char *path, bool recursive);
 int64_t ah_files_open(int64_t key, const char *path, int64_t size, int64_t mtime);
 int64_t ah_files_read(int64_t file, int64_t offset, uint8_t *buf, size_t len);

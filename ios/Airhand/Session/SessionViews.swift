@@ -62,9 +62,12 @@ struct SessionBanner: View {
 
     private var lines: [(String, String, Color)] {
         var out: [(String, String, Color)] = []
-        if session.viewOnly, session.phase == .live { out.append(("viewOnly", L.t("view_only_host"), Theme.sub)) }
+        if session.viewOnly, session.phase == .live {
+            out.append(("viewOnly", L.t(session.requestedViewOnly ? "view_only" : "view_only_host"), Theme.sub))
+        }
         if session.guestThrottled, session.phase == .live { out.append(("guestThrottled", L.t("guest_throttled_banner"), Theme.warn)) }
         for (k, n) in session.notices.sorted(by: { $0.key < $1.key }) {
+            if session.viewOnly && n.kind == "missingPermissions" && !n.screen { continue }
             if let text = Messages.notice(n, host: session.os) { out.append((k, text, Theme.warn)) }
         }
         if let e = session.audioError { out.append(("audio", L.t("audio_playback_failed", e), Theme.warn)) }
@@ -328,7 +331,7 @@ struct GestureTips: View {
         switch mode {
         case .trackpad:
             return [("hand.point.up.left", "g_slide", "g_move_pointer"), ("hand.tap", "g_tap", "g_left_click"),
-                    ("hand.point.up.braille", "g_long_press", "g_right_click"), ("hand.draw", "g_tap_then_drag", "g_drag"),
+                    ("hand.point.up.braille", "g_hold_release", "g_right_click"), ("hand.draw", "g_hold_slide", "g_drag"),
                     ("hand.tap.fill", "g_two_tap", "g_right_click"), ("arrow.up.and.down", "g_two_slide", "g_scroll"),
                     ("arrow.up.left.and.arrow.down.right", "g_pinch", "g_zoom"), ("keyboard", "g_three_tap", "g_keyboard"),
                     ("computermouse", "g_mouse", "g_mouse_desc")]

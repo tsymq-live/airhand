@@ -33,7 +33,7 @@ export interface ViewDebugStats {
 }
 
 export interface ViewOutput {
-  size(stream: number, w: number, h: number): void;
+  size(stream: number, w: number, h: number, firstSeq?: number): void;
   cursor(pkt: Uint8Array): void;
   undecodable(codec: Codec): void;
   recovered(codec: Codec): void;
@@ -47,7 +47,7 @@ export interface MediaView {
   setMic(port: MessagePort | null): void;
   audioClock(hostUs: number, localMs: number, appliedMs: number): void;
   requestKeyframe(): void;
-  addCanvas(stream: number, canvas: HTMLCanvasElement): void;
+  addCanvas(stream: number, canvas: HTMLCanvasElement, firstSeq?: number): void;
   removeCanvas?(stream: number): void;
   setLayout(stream: number, area: Area | null, enhance: EnhanceLevel): void;
   dispose(): void;
@@ -304,7 +304,7 @@ export class ConsoleLink {
         this.views.get(m.id)?.cursor(m.pkt);
         return;
       case "size":
-        this.views.get(m.id)?.size(m.stream, m.w, m.h);
+        this.views.get(m.id)?.size(m.stream, m.w, m.h, m.firstSeq);
         return;
       case "undecodable":
         this.views.get(m.id)?.undecodable(m.codec);
@@ -517,9 +517,9 @@ export class ConsoleLink {
       audioClock: (hostUs, localMs, appliedMs) =>
         this.post({ t: "clock", id, hostUs, at: performance.timeOrigin + localMs, appliedMs }),
       requestKeyframe: () => this.post({ t: "keyframe", id }),
-      addCanvas: (stream, canvas) => {
+      addCanvas: (stream, canvas, firstSeq) => {
         const offscreen = canvas.transferControlToOffscreen();
-        this.post({ t: "canvas", id, stream, canvas: offscreen }, [offscreen]);
+        this.post({ t: "canvas", id, stream, canvas: offscreen, firstSeq }, [offscreen]);
       },
       removeCanvas: (stream) => this.post({ t: "dropCanvas", id, stream }),
       setLayout: (stream, area, enhance) => this.post({ t: "layout", id, stream, area, enhance }),

@@ -58,6 +58,8 @@ final class VideoDecoder {
     private var activeCodec: Codec?
     private var shownForCodec = 0
     private var unshownFailures = 0
+    private var displaySerial: UInt64 = 0
+    private var lastDisplayed: UInt64 = 0
     private(set) var framesShown = 0
     var onFirstFrame: (() -> Void)?
     var onCodecFailed: ((Codec) -> Void)?
@@ -164,11 +166,11 @@ final class VideoDecoder {
             needKey = false
         }
         let arrival = Clock.nowNs
-        _ = sync.onVideo(hostUs: p.ptsUs, arrivalNs: arrival, decodeNs: decodeAvgNs)
+        let synced = sync.onVideo(hostUs: p.ptsUs, arrivalNs: arrival, decodeNs: decodeAvgNs)
         p.deadlineNs = arrival + 500_000_000
         pending.append(p)
         pendingBytes += p.length
-        if pending.count > (sync.enabled ? 120 : 12) || pendingBytes > 32 << 20 {
+        if pending.count > (synced ? 120 : 12) || pendingBytes > 32 << 20 {
             Log.warn("decoder is not keeping up (\(pending.count) frames queued), waiting for a keyframe")
             dropPending()
             releaseSession()
@@ -176,7 +178,7 @@ final class VideoDecoder {
             askKeyframe(force: true)
             return
         }
-        if sync.enabled { p.ack() }
+        if synced { p.ack() }
         feed()
     }
 
@@ -278,6 +280,7 @@ final class VideoDecoder {
     }
 
     private func releaseSession() {
+        lastDisplayed = displaySerial
         if let s = session {
             VTDecompressionSessionInvalidate(s)
         }
@@ -346,20 +349,22 @@ final class VideoDecoder {
         if let arr = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true) as? [NSMutableDictionary], let a = arr.first {
             a[kCMSampleAttachmentKey_DisplayImmediately] = true
         }
+        displaySerial += 1
+        let serial = displaySerial
         let enqueue = {
+            guard serial > self.lastDisplayed, self.layer === layer else { return }
+            self.lastDisplayed = serial
             let r = layer.sampleBufferRenderer
             if r.status == .failed { r.flush() }
             r.enqueue(sb)
             self.framesShown += 1
             if self.framesShown == 1 { self.onFirstFrame?() }
         }
-        if sync.enabled {
-            let now = Clock.nowNs
-            let due = sync.renderTimeNs(hostUs: pts, nowNs: now)
-            if due - now > 2_000_000 {
-                queue.asyncAfter(deadline: .now() + .nanoseconds(Int(due - now))) { if self.layer === layer { enqueue() } }
-                return
-            }
+        let now = Clock.nowNs
+        let due = sync.renderTimeNs(hostUs: pts, nowNs: now)
+        if due - now > 2_000_000 {
+            queue.asyncAfter(deadline: .now() + .nanoseconds(Int(due - now))) { enqueue() }
+            return
         }
         enqueue()
     }

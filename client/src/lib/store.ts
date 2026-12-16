@@ -20,6 +20,7 @@ import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import type { RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
+import { TOOLBAR_EDGES, type ToolbarEdge } from "./toolbar";
 
 export type Session = RemoteSession | TerminalSession;
 
@@ -30,10 +31,12 @@ export type View = "new" | "grid" | string;
 export type HomeTab = "devices" | "assist" | "settings";
 export type SettingsTab = "general" | "keyboard" | "gamepad" | "security" | "proxy" | "about";
 
+export type DraftMode = "desktop" | "application" | "viewOnly" | "terminal";
+
 export interface Draft {
   digits: string[];
   pairing: string;
-  terminal: boolean;
+  mode: DraftMode;
   busy: boolean;
   error: Problem | null;
   fullHome?: boolean;
@@ -43,7 +46,11 @@ export interface Recent {
   code: string;
   name: string;
   settings: QualitySettings | null;
+  mode: DraftMode;
 }
+
+const sessionMode = (s: Session): DraftMode =>
+  s.kind === "terminal" ? "terminal" : s.application ? "application" : s.viewOnly ? "viewOnly" : "desktop";
 
 export type Confirm =
   | null
@@ -73,6 +80,7 @@ interface State {
   gpu: GpuStatus | null;
   decoders: Codec[];
   immersive: boolean;
+  toolbarEdge: ToolbarEdge;
   enhance: EnhanceLevel;
   localCursor: boolean;
   systemCursor: boolean;
@@ -92,6 +100,16 @@ const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SYSTEM_CURSOR_KEY = "airhand.systemCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const LOCK_ON_OPEN_KEY = "airhand.lockOnOpen";
+const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
+
+function loadToolbarEdge(): ToolbarEdge {
+  try {
+    const v = globalThis.localStorage?.getItem(TOOLBAR_EDGE_KEY);
+    return TOOLBAR_EDGES.find((edge) => edge === v) ?? "top";
+  } catch {
+    return "top";
+  }
+}
 
 export function loadEnhance(): EnhanceLevel {
   try {
@@ -152,7 +170,7 @@ function isInitialRemoteWindow(): boolean {
 export const emptyDraft = (): Draft => ({
   digits: Array(6).fill(""),
   pairing: "",
-  terminal: false,
+  mode: "desktop",
   busy: false,
   error: null,
 });
@@ -176,6 +194,7 @@ let state: State = {
   gpu: null,
   decoders: ["h264"],
   immersive: false,
+  toolbarEdge: loadToolbarEdge(),
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   systemCursor: loadSystemCursor(),
@@ -283,6 +302,11 @@ export const store = {
     set({ view, immersive: view === "new" || view === "grid" ? false : state.immersive });
   },
   setImmersive: (immersive: boolean) => set({ immersive }),
+  setToolbarEdge: (toolbarEdge: ToolbarEdge) => {
+    if (toolbarEdge === state.toolbarEdge) return;
+    saveLocal(TOOLBAR_EDGE_KEY, toolbarEdge);
+    set({ toolbarEdge });
+  },
   setEnhance: (enhance: EnhanceLevel) => {
     if (enhance !== state.enhance) updateDisplay({ enhance }, ENHANCE_KEY, enhance, "refreshLayout");
   },
@@ -362,11 +386,12 @@ export const store = {
     if (typeof (s as { setAppLocked?: unknown }).setAppLocked === "function") {
       (s as { setAppLocked: (locked: boolean) => void }).setAppLocked(state.appLocked);
     }
+    const mode = sessionMode(s);
     set({
       sessions: [...state.sessions, s],
       view: s.id,
       draft: null,
-      recent: state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (s.kind === "terminal")),
+      recent: state.recent.filter((r) => r.code !== s.code || r.mode !== mode),
     });
   },
   addAfter: (afterId: string, s: Session) => {
@@ -377,10 +402,11 @@ export const store = {
     const sessions = [...state.sessions];
     if (idx >= 0) sessions.splice(idx + 1, 0, s);
     else sessions.push(s);
+    const mode = sessionMode(s);
     set({
       sessions,
       view: s.id,
-      recent: state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (s.kind === "terminal")),
+      recent: state.recent.filter((r) => r.code !== s.code || r.mode !== mode),
     });
   },
   remove: (id: string, createDraftIfEmpty = true) => {
@@ -390,9 +416,10 @@ export const store = {
     s.dispose();
     const sessions = state.sessions.filter((x) => x.id !== id);
     const settings = isDesktop(s) ? s.settings : null;
+    const mode = sessionMode(s);
     const recent = [
-      { code: s.code, name: s.hostName, settings },
-      ...state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (settings === null)),
+      { code: s.code, name: s.hostName, settings, mode },
+      ...state.recent.filter((r) => r.code !== s.code || r.mode !== mode),
     ].slice(0, MAX_RECENT);
     let { view, draft } = state;
     if (sessions.length === 0) {
@@ -469,8 +496,8 @@ export function useSessionTitle(s: Session): string {
 
 export function useSessionBadge(s: Session): { index: number; total: number; virtual: boolean } | null {
   const sessions = useStore((st) => st.sessions);
-  if (!isDesktop(s)) return null;
-  const siblings = sessions.filter((x) => isDesktop(x) && x.code === s.code);
+  if (!isDesktop(s) || s.application) return null;
+  const siblings = sessions.filter((x) => isDesktop(x) && !x.application && x.code === s.code);
   const virtual =
     s.virtualDisplayState === "on" ||
     s.virtualDisplayState === "starting" ||

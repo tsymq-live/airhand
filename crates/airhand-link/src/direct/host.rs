@@ -1559,6 +1559,9 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
     let mut sel = Selector::default();
     sel.set_path_kind(Via::Direct, primary_kind);
     sel.set_present(Via::Direct, true);
+    // 直连已接上，但还没有量过往返时延，媒体仍走中转。
+    select_media(s, Via::Relay);
+    let mut reported_direct = false;
 
     let mut dual_method = est.method;
     let mut dual_method_ctx = est.method_ctx.take();
@@ -2168,6 +2171,7 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                 "video and audio switch paths"
             );
             apply(s, sw);
+            reported_direct = s.paths.media_is_direct();
             let active_method = match sw.to {
                 Via::Direct => primary_slot.as_ref().map(|p| p.method),
                 Via::DirectAlt => alt_slot.as_ref().map(|a| a.method),
@@ -2186,6 +2190,12 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                     alt_slot.as_ref(),
                 );
             }
+        } else {
+            let now_direct = s.paths.media_is_direct();
+            if reported_direct != now_direct {
+                let _ = s.out.send(&HostMsg::MediaPath { direct: now_direct });
+                reported_direct = now_direct;
+            }
         }
     }
 
@@ -2203,7 +2213,7 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
         &mut pending_conns,
         None,
     );
-    if sel.media().is_direct() {
+    if sel.media().is_direct() || reported_direct {
         apply(
             s,
             Switch {
@@ -2323,8 +2333,13 @@ fn update_host_debug(
     }
 }
 
+fn select_media(s: &Session, via: Via) {
+    let direct = s.paths.set_media(via);
+    let _ = s.out.send(&HostMsg::MediaPath { direct });
+}
+
 fn apply(s: &Session, sw: Switch) {
-    s.paths.set_media(sw.to);
+    select_media(s, sw.to);
     if let Some(acks) = s.acks.get() {
         acks.path_changed(sw.lost);
     }

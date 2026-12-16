@@ -12,11 +12,18 @@ const MAX_QUEUED: usize = 4 << 20;
 const TEXT_PIECE: usize = 512;
 
 pub(super) trait Inject {
+    #[cfg(windows)]
+    fn prepare(&mut self) {}
     fn handle(&mut self, events: &[InputEvent], display: &DisplayInfo);
     fn release_all(&mut self);
 }
 
 impl Inject for Injector {
+    #[cfg(windows)]
+    fn prepare(&mut self) {
+        self.inner.prepare();
+    }
+
     fn handle(&mut self, events: &[InputEvent], display: &DisplayInfo) {
         Injector::handle(self, events, display);
     }
@@ -27,6 +34,8 @@ impl Inject for Injector {
 }
 
 enum Job {
+    #[cfg(windows)]
+    Prepare,
     Input {
         events: Vec<InputEvent>,
         displays: Vec<DisplayInfo>,
@@ -49,6 +58,16 @@ pub struct InjectorThread {
 impl InjectorThread {
     pub fn new() -> Self {
         Self::spawn(Injector::new)
+    }
+
+    #[cfg(windows)]
+    pub fn window(target: Arc<crate::host::capture::window::Target>) -> Self {
+        Self::spawn(move || super::windows::WindowInput::new(target))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn wayland(session: Arc<crate::host::wayland::Session>) -> Self {
+        Self::spawn(move || super::wayland::WaylandInjector::new(session))
     }
 
     fn spawn<I: Inject>(make: impl FnOnce() -> I + Send + 'static) -> Self {
@@ -98,6 +117,12 @@ impl InjectorThread {
         });
     }
 
+    /// 确认了握手：可以插 USB 键鼠了。
+    #[cfg(windows)]
+    pub fn prepare(&mut self) {
+        self.send(Job::Prepare);
+    }
+
     pub fn release_all(&mut self) {
         self.send(Job::ReleaseAll);
     }
@@ -143,6 +168,8 @@ fn run<I: Inject>(mut injector: I, jobs: mpsc::Receiver<Job>, shared: &Shared) {
             break;
         }
         match job {
+            #[cfg(windows)]
+            Job::Prepare => injector.prepare(),
             Job::Input {
                 events,
                 displays,

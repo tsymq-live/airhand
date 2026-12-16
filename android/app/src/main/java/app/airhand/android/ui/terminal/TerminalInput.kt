@@ -14,14 +14,35 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import app.airhand.android.controller.TerminalCommands
 import app.airhand.android.controller.TerminalSession
 import app.airhand.android.ui.session.KeyboardController.Sticky
 
-class TerminalKeys(private val session: TerminalSession) {
+/**
+ * 远程终端的键盘：一次输入连接只指向创建它时的标签，切换后不能把组字提交到另一个 shell。
+ */
+class TerminalKeys(private val session: TerminalSession.Tab) {
     var ctrl by mutableStateOf(Sticky.OFF)
     var alt by mutableStateOf(Sticky.OFF)
+    var editing by mutableStateOf(session.editing)
+        private set
+    var onPaste: ((String?) -> Unit)? = null
+    var onCopy: (() -> Unit)? = null
+
+    fun edit(on: Boolean) {
+        session.editing = on
+        editing = on
+        resetInput()
+    }
+
+    fun resetInput() {
+        composing = ""
+        ctrl = Sticky.OFF
+        alt = Sticky.OFF
+    }
 
     var composing by mutableStateOf("")
+        internal set
 
     fun toggleCtrl() {
         ctrl = next(ctrl)
@@ -43,21 +64,37 @@ class TerminalKeys(private val session: TerminalSession) {
     }
 
     fun key(name: String, shift: Boolean = false, ctrl: Boolean = false, alt: Boolean = false) {
+        if (editing) return
         session.key(name, ctrl || this.ctrl != Sticky.OFF, alt || this.alt != Sticky.OFF, shift)
         consumeOnce()
     }
 
     fun text(s: String, ctrl: Boolean = false, alt: Boolean = false) {
-        if (s.isEmpty()) return
+        if (editing || s.isEmpty()) return
         session.text(s, ctrl || this.ctrl != Sticky.OFF, alt || this.alt != Sticky.OFF)
         consumeOnce()
     }
 
+    /** 有的输入法通过 commitText 直接粘贴整段文字，不能绕开多行预览。 */
+    fun commit(s: String) {
+        if (editing || !session.acceptsInput) return
+        if (s == "\n" || s == "\r") key("Enter")
+        else if (TerminalCommands.needsReview(s) || s.length > TerminalSession.MAX_PASTE) onPaste?.invoke(s)
+        else text(s)
+    }
+
     fun hardKey(e: KeyEvent): Boolean {
+        if (editing || !session.acceptsInput) return false
+        if (e.isCtrlPressed && e.isShiftPressed && e.keyCode in listOf(KeyEvent.KEYCODE_C, KeyEvent.KEYCODE_V)) {
+            if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) {
+                if (e.keyCode == KeyEvent.KEYCODE_C) onCopy?.invoke() else onPaste?.invoke(null)
+            }
+            return true
+        }
         @Suppress("DEPRECATION")
         if (e.action == KeyEvent.ACTION_MULTIPLE && e.keyCode == KeyEvent.KEYCODE_UNKNOWN) {
             val s = e.characters ?: return false
-            text(s)
+            commit(s)
             return true
         }
         val name = NAMES[e.keyCode]
@@ -116,6 +153,9 @@ class TerminalInputView(context: Context, private val keys: TerminalKeys) : View
         if (!wanted) return null
         outAttrs.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            outAttrs.imeOptions = outAttrs.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
         outAttrs.initialSelStart = 0
         outAttrs.initialSelEnd = 0
         return TerminalInputConnection(this, keys)
@@ -138,17 +178,24 @@ class TerminalInputView(context: Context, private val keys: TerminalKeys) : View
 
     fun hideKeyboard() {
         showPending = false
+        wanted = false
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(windowToken, 0)
-        wanted = false
         keys.composing = ""
+    }
+
+    /** 焦点交给 Compose 的本地编辑框，不关闭整个窗口的输入法。 */
+    fun yieldKeyboard() {
+        showPending = false
+        wanted = false
+        clearFocus()
     }
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
         if (hasWindowFocus && showPending && wanted) {
             showPending = false
-            post { doShow() }
+            post { if (wanted) doShow() }
         }
     }
 
@@ -178,7 +225,7 @@ private class TerminalInputConnection(view: View, private val keys: TerminalKeys
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
         val s = text?.toString() ?: ""
         clear()
-        keys.text(s)
+        keys.commit(s)
         return true
     }
 
@@ -192,7 +239,7 @@ private class TerminalInputConnection(view: View, private val keys: TerminalKeys
         val pending = editable?.toString() ?: ""
         clear()
         super.finishComposingText()
-        if (pending.isNotEmpty()) keys.text(pending)
+        if (pending.isNotEmpty()) keys.commit(pending)
         return true
     }
 

@@ -12,10 +12,10 @@ Universal app (`ios/`) for iPhone & iPad (iOS/iPadOS 17+), dark theme, EN/ZH sys
 
 ## Remote
 
-- Enter 6-digit **control code** (or **Paste** without iOS paste prompt) or open `airhandplus://connect/123456?pairing=654321`; **Terminal** opens a shell-only tab ([Remote terminal](usage.md#remote-terminal)). First-time peers ask for the 6-digit pairing code unless bound to the same account with pairing-free access enabled.
+- Enter 6-digit **control code** (or **Paste** without iOS paste prompt) or open `airhandplus://connect/123456?pairing=654321`, then choose **Control**, **View only**, or **Terminal** (device menus also offer **View only**; **Terminal** opens a shell-only tab, see [Remote terminal](usage.md#remote-terminal)). View-only sessions label both host and controller and disable keyboard, pointer/touch input, nav bar, game controls, clipboard, mic, file transfer, privacy mode, and host speaker muting while keeping quality, displays, audio, and A/V sync. First-time peers ask for the 6-digit pairing code unless bound to the same account with pairing-free access enabled.
 - Saved & cloud devices (bound hosts, groups, live online status) connect in one tap (offline devices wait and auto-open). Guest relay throttling displays a banner with quick sign-in.
-- **Session menu** (draggable edge button): status header (codec, fps, RTT, bitrate, path, safety code), quick controls (keyboard, audio, mic, input mode, lock mouse, fit, rotate on iPhone, send files, gestures, home, disconnect), plus **Shortcuts**, **Quality**, **Clipboard**, **Displays**, **Privacy mode**, and **Game controls**.
-- **Gestures**: `Automatic` uses trackpad for computers, multi-touch pass-through for phones. Trackpad: 1-finger move, tap/double-tap, tap-hold drag, long-press/2-finger tap right-click, 2-finger inertia scroll, pinch zoom (requests 720p–4K up to native after stop), 3-finger tap toggles keyboard.
+- **Session menu** (right-edge quick bar or draggable floating button that snaps left/right and shrinks to a thin edge line after a brief pause — hover to expand, or tap/drag either to open/move): status header (codec, fps, RTT, bitrate, path, safety code), quick controls (keyboard, audio, mic, input mode, lock mouse, fit, rotate on iPhone, send files, gestures, home, disconnect), plus **Shortcuts**, **Quality**, **Clipboard**, **Displays**, **Privacy mode**, and **Game controls**.
+- **Gestures**: `Automatic` uses trackpad for computers, multi-touch pass-through for phones. Trackpad: 1-finger move, tap/double-tap, hold (~0.35 s, haptic) then slide drags with left button without clicking first, hold then release / 2-finger tap right-click, 2-finger inertia scroll, pinch zoom (requests 720p–4K up to native after stop), 3-finger tap toggles keyboard.
 - **Keyboard, mouse & tools**: Extra key row with sticky modifiers & IME bar; hardware keys pass down/up (`⌘Tab`/`⌘Space`/Globe kept by OS); per-OS editable shortcuts; iPad `GCMouse` with pointer lock in fullscreen (hold `Esc` to release); clipboard text sync/type; file receive (`Files › On My iPhone › Airhand Plus`) and **Send files**; Opus audio + A/V sync + mic forwarding with echo cancellation; Privacy mode; background reconnect via resume token.
 
 ### Game controls
@@ -29,7 +29,7 @@ Physical controllers (Xbox, PlayStation, Switch Pro, MFi) plus the on-screen gam
 ## Share
 
 Tap **Start sharing the screen** → **Start Broadcast**:
-- Displays fixed **control code**, **pairing code**, and **Viewing this device** list + **Disconnect all**; signing in automatically binds this device (stored in App Group for the broadcast extension, unbound automatically on sign-out) for same-account pairing-free access.
+- Displays fixed **control code**, **pairing code**, and **Viewing this device** list (marking view-only sessions) + **Disconnect all**; signing in automatically binds this device (stored in App Group for the broadcast extension, unbound automatically on sign-out) for same-account pairing-free access.
 - View-only + playback audio (no mic); auto-rotates landscape upright; skips idle encoding with refinement frames; runs in background via system broadcast extension.
 
 ## Updates
@@ -42,10 +42,9 @@ Settings, keys, `account-session.json`, `host-binding.json`, and game layouts li
 
 ## Building
 
-Requires Mac with Xcode 27+ (iOS 17+ target), Rust (`aarch64-apple-ios`, `aarch64-apple-ios-sim`), XcodeGen, and `client/node_modules` for xterm.js:
+Requires Mac with Xcode 27+ (iOS 17+ target), Rust (`aarch64-apple-ios`, `aarch64-apple-ios-sim`), and XcodeGen:
 
 ```bash
-(cd client && npm ci --omit=dev --ignore-scripts)
 cd ios
 AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<fp> scripts/build-ipa.sh   # ad-hoc build/Airhand.ipa
 TEAM_ID=<id> EXPORT_METHOD=development AIRHAND_SERVER=... AIRHAND_SERVER_FP=... scripts/build-ipa.sh

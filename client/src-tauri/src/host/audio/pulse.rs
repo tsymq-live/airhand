@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -6,6 +6,7 @@ use airhand_proto::media::AUDIO_SAMPLE_RATE;
 use anyhow::{Context as _, Result, anyhow, bail};
 use libpulse_binding as pa;
 use pa::callbacks::ListResult;
+use pa::context::subscribe::InterestMaskSet;
 use pa::context::{Context, FlagSet as ContextFlags, State as ContextState};
 use pa::def::BufferAttr;
 use pa::mainloop::standard::{IterateResult, Mainloop};
@@ -43,6 +44,13 @@ impl std::error::Error for PulseError {}
 struct Client {
     context: Context,
     mainloop: Mainloop,
+}
+
+struct Sink {
+    index: u32,
+    muted: bool,
+    pipewire: bool,
+    monitor: Option<String>,
 }
 
 impl Client {
@@ -112,7 +120,7 @@ impl Client {
             .ok_or_else(|| anyhow!("no default audio output device"))
     }
 
-    fn monitor_of(&mut self, sink: &str) -> Result<String> {
+    fn sink_info(&mut self, sink: &str) -> Result<Sink> {
         let out = Rc::new(RefCell::new(None));
         let o = out.clone();
         let mut op = self
@@ -120,7 +128,12 @@ impl Client {
             .introspect()
             .get_sink_info_by_name(sink, move |r| {
                 if let ListResult::Item(i) = r {
-                    *o.borrow_mut() = i.monitor_source_name.as_ref().map(|s| s.to_string());
+                    *o.borrow_mut() = Some(Sink {
+                        index: i.index,
+                        muted: i.mute,
+                        pipewire: i.driver.as_deref() == Some("PipeWire"),
+                        monitor: i.monitor_source_name.as_ref().map(|s| s.to_string()),
+                    });
                 }
             });
         if let Err(e) = self.wait(|_| (op.get_state() != OpState::Running).then_some(Ok(()))) {
@@ -128,7 +141,7 @@ impl Client {
             return Err(e);
         }
         out.take()
-            .ok_or_else(|| anyhow!("audio output device {sink} has no monitor source"))
+            .ok_or_else(|| anyhow!("audio output device {sink} not found"))
     }
 }
 
@@ -138,20 +151,69 @@ impl Drop for Client {
     }
 }
 
-pub struct Loopback {
-    stream: Stream,
+/// 操作输出（sink），不静音采集用的 monitor source。用设备索引恢复，避免误改同名的新设备。
+pub(super) struct Speaker {
     client: Client,
     sink: String,
+    index: u32,
 }
 
-impl Loopback {
-    pub fn open() -> Result<Self> {
-        let mut client = Client::connect("Airhand Plus audio capture")?;
+impl super::mute::Output for Speaker {
+    fn open() -> Result<Self> {
+        let mut client = Client::connect("Airhand Plus audio output")?;
         let sink = client.default_sink()?;
-        let monitor = client.monitor_of(&sink)?;
+        let index = client.sink_info(&sink)?.index;
+        Ok(Self {
+            client,
+            sink,
+            index,
+        })
+    }
+
+    fn is_default(&mut self) -> Result<bool> {
+        self.client.pump()?;
+        Ok(self.client.context.get_state() == ContextState::Ready
+            && self.client.default_sink()? == self.sink)
+    }
+
+    fn muted(&mut self) -> Result<bool> {
+        let info = self.client.sink_info(&self.sink)?;
+        anyhow::ensure!(info.index == self.index, "audio output device replaced");
+        Ok(info.muted)
+    }
+
+    fn set_muted(&mut self, mute: bool) -> Result<()> {
+        anyhow::ensure!(
+            self.client.context.get_state() == ContextState::Ready,
+            "lost connection to the sound server"
+        );
+        let ok = Rc::new(RefCell::new(false));
+        let result = ok.clone();
+        let mut op = self.client.context.introspect().set_sink_mute_by_index(
+            self.index,
+            mute,
+            Some(Box::new(move |success| *result.borrow_mut() = success)),
+        );
+        if let Err(e) = self
+            .client
+            .wait(|_| (op.get_state() != OpState::Running).then_some(Ok(())))
+        {
+            op.cancel();
+            return Err(e);
+        }
+        anyhow::ensure!(ok.take(), "can't change audio output mute");
+        Ok(())
+    }
+}
+
+impl Client {
+    fn record(&mut self, monitor: &str, input: Option<u32>) -> Result<Stream> {
         let mut stream =
-            Stream::new(&mut client.context, "Airhand Plus audio capture", &SPEC, None)
-            .ok_or_else(|| anyhow!("can't create the capture stream"))?;
+            Stream::new(&mut self.context, "Airhand Plus audio capture", &SPEC, None)
+                .ok_or_else(|| anyhow!("can't create the capture stream"))?;
+        if let Some(index) = input {
+            stream.set_monitor_stream(index).map_err(PulseError)?;
+        }
         let attr = BufferAttr {
             maxlength: u32::MAX,
             tlength: u32::MAX,
@@ -164,13 +226,120 @@ impl Loopback {
             | StreamFlags::INTERPOLATE_TIMING
             | StreamFlags::DONT_MOVE;
         stream
-            .connect_record(Some(&monitor), Some(&attr), flags)
+            .connect_record(Some(monitor), Some(&attr), flags)
             .map_err(PulseError)
             .context("can't open audio capture")?;
+        Ok(stream)
+    }
+}
+
+// PulseAudio 的软件静音也会把整个 sink 的 monitor 清零。此时按播放流监听（在应用音量
+// 之后、输出静音之前），只混这一个 sink 上的流，不移动应用、不改默认设备。PipeWire
+// 的 monitor 默认取自输出静音之前，沿用原来的采集即可。
+#[derive(Default)]
+struct Inputs {
+    changed: Rc<Cell<bool>>,
+    streams: Vec<(u32, Stream, Vec<f32>)>,
+}
+
+impl Inputs {
+    fn watch(client: &mut Client) -> Self {
+        let inputs = Self::default();
+        let changed = inputs.changed.clone();
+        changed.set(true);
+        client
+            .context
+            .set_subscribe_callback(Some(Box::new(move |_, _, _| changed.set(true))));
+        client
+            .context
+            .subscribe(InterestMaskSet::SINK_INPUT, |_| {});
+        inputs
+    }
+
+    fn refresh(&mut self, client: &mut Client, sink: u32, monitor: &str) -> Result<()> {
+        if !self.changed.replace(false) {
+            return Ok(());
+        }
+        let ids = Rc::new(RefCell::new(Vec::new()));
+        let out = ids.clone();
+        let mut op = client
+            .context
+            .introspect()
+            .get_sink_input_info_list(move |item| {
+                if let ListResult::Item(i) = item
+                    && i.sink == sink
+                {
+                    out.borrow_mut().push(i.index);
+                }
+            });
+        if let Err(e) = client.wait(|_| (op.get_state() != OpState::Running).then_some(Ok(()))) {
+            op.cancel();
+            return Err(e);
+        }
+        let ids = ids.take();
+        self.streams.retain(|(id, s, _)| {
+            ids.contains(id)
+                && !matches!(s.get_state(), StreamState::Failed | StreamState::Terminated)
+        });
+        for id in ids {
+            if !self.streams.iter().any(|(i, ..)| *i == id) {
+                self.streams
+                    .push((id, client.record(monitor, Some(id))?, Vec::new()));
+            }
+        }
+        Ok(())
+    }
+
+    /// 以原 monitor 的时间戳和帧数为准。各个流来自同一个设备周期，但可能分两次 pump 才到。
+    fn mix(&mut self, out: &mut [f32]) -> Result<()> {
+        out.fill(0.0);
+        for (_, stream, samples) in &mut self.streams {
+            if stream.get_state() != StreamState::Ready {
+                continue;
+            }
+            read_pcm(stream, samples)?;
+            let extra = samples
+                .len()
+                .saturating_sub(out.len() + super::FRAME_SAMPLES * 2);
+            samples.drain(..extra);
+            let n = samples.len().min(out.len());
+            for (dst, src) in out.iter_mut().zip(samples.drain(..n)) {
+                *dst += src;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct Loopback {
+    // 按声明顺序释放：stream 和 inputs 必须先于 client
+    stream: Stream,
+    inputs: Option<Inputs>,
+    client: Client,
+    sink: String,
+    index: u32,
+    monitor: String,
+    pipewire: bool,
+}
+
+impl Loopback {
+    pub fn open() -> Result<Self> {
+        let mut client = Client::connect("Airhand Plus audio capture")?;
+        let sink = client.default_sink()?;
+        let info = client.sink_info(&sink)?;
+        let monitor = info
+            .monitor
+            .ok_or_else(|| anyhow!("audio output device {sink} has no monitor source"))?;
+        let stream = client.record(&monitor, None)?;
+        tracing::info!(%sink, %monitor, "audio capture opened");
         let mut me = Self {
             stream,
+            inputs: None,
             client,
             sink,
+            index: info.index,
+            monitor,
+            pipewire: info.pipewire,
         };
         me.client.wait(|_| match me.stream.get_state() {
             StreamState::Ready => Some(Ok(())),
@@ -179,7 +348,6 @@ impl Loopback {
             }
             _ => None,
         })?;
-        tracing::info!(sink = %me.sink, %monitor, "audio capture opened");
         Ok(me)
     }
 
@@ -191,6 +359,15 @@ impl Loopback {
         if self.stream.get_state() != StreamState::Ready {
             bail!("the capture stream ended (output device removed?)");
         }
+        if !self.pipewire && super::mute::active() {
+            let inputs = self
+                .inputs
+                .get_or_insert_with(|| Inputs::watch(&mut self.client));
+            inputs.refresh(&mut self.client, self.index, &self.monitor)?;
+        } else if self.inputs.take().is_some() {
+            self.client.context.set_subscribe_callback(None);
+            self.client.context.subscribe(InterestMaskSet::NULL, |_| {});
+        }
         let first = match self.stream.readable_size() {
             Some(n) if n > 0 => match self.stream.get_latency() {
                 Ok(Latency::Positive(us)) => {
@@ -201,30 +378,10 @@ impl Loopback {
             },
             _ => None,
         };
-        loop {
-            match self
-                .stream
-                .peek()
-                .map_err(PulseError)
-                .context("reading audio failed")?
-            {
-                PeekResult::Empty => break,
-                PeekResult::Hole(n) => {
-                    let capped = n.min(AUDIO_SAMPLE_RATE as usize * FRAME_BYTES);
-                    out.resize(out.len() + (capped / FRAME_BYTES) * 2, 0.0);
-                }
-                PeekResult::Data(d) => {
-                    for frame in d.as_chunks::<8>().0 {
-                        let l = f32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
-                        let r = f32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]);
-                        out.extend_from_slice(&[l, r]);
-                    }
-                }
-            }
-            self.stream
-                .discard()
-                .map_err(PulseError)
-                .context("reading audio failed")?;
+        let start = out.len();
+        read_pcm(&mut self.stream, out)?;
+        if let Some(inputs) = &mut self.inputs {
+            inputs.mix(&mut out[start..])?;
         }
         Ok(first)
     }
@@ -234,8 +391,40 @@ impl Loopback {
     }
 }
 
+fn read_pcm(stream: &mut Stream, out: &mut Vec<f32>) -> Result<()> {
+    loop {
+        match stream
+            .peek()
+            .map_err(PulseError)
+            .context("reading audio failed")?
+        {
+            PeekResult::Empty => return Ok(()),
+            PeekResult::Hole(n) => {
+                let capped = n.min(AUDIO_SAMPLE_RATE as usize * FRAME_BYTES);
+                out.resize(out.len() + (capped / FRAME_BYTES) * 2, 0.0);
+            }
+            PeekResult::Data(d) => {
+                for frame in d.as_chunks::<8>().0 {
+                    let l = f32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
+                    let r = f32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]);
+                    out.extend_from_slice(&[l, r]);
+                }
+            }
+        }
+        stream
+            .discard()
+            .map_err(PulseError)
+            .context("reading audio failed")?;
+    }
+}
+
 impl Drop for Loopback {
     fn drop(&mut self) {
+        if let Some(mut inputs) = self.inputs.take() {
+            for (_, mut s, _) in inputs.streams.drain(..) {
+                let _ = s.disconnect();
+            }
+        }
         let _ = self.stream.disconnect();
     }
 }
@@ -351,7 +540,23 @@ mod tests {
             .with_env_filter("debug")
             .try_init();
         let _tone = TonePlayer::start(440.0, 0.001).expect("播放测试音");
-        let mut cap = Loopback::open().expect("打开环回采集");
+        capture_tone(Loopback::open().expect("打开环回采集"));
+    }
+
+    /// 单独运行：会短暂静音默认输出，打开后才开始播放的声音也要能采集到。
+    #[tokio::test]
+    #[ignore]
+    async fn muted_output_still_captures_tone() {
+        let mut cap = Loopback::open().unwrap();
+        super::super::mute::with_muted_output(|| {
+            cap.read(&mut Vec::new()).unwrap();
+            let _tone = TonePlayer::start(440.0, 0.001).unwrap();
+            capture_tone(cap);
+        })
+        .await;
+    }
+
+    fn capture_tone(mut cap: Loopback) {
         assert!(!cap.default_changed());
         let mut pcm = Vec::new();
         let started = Instant::now();

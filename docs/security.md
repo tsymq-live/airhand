@@ -31,9 +31,16 @@ Sessions layer E2EE over relay TLS (`crates/airhand-proto/src/handshake.rs`):
 
 ## Privacy mode
 
-- Guards remote work by blanking local monitors and blocking local input (only after handshake confirmation). Opt out per host via `privacy_mode = false` in `config.toml`.
-- Automatically ends when sessions close (or 30 s after drops; immediately on local input during drop grace), **locking the screen first** (`lock_on_end`, enabled by default) before restoring monitors.
-- Windows uses transient CCD configs (never `SDC_SAVE_TO_DATABASE`) with crash recovery; macOS uses per-process gamma tables, excluding black windows, and a `CGEventTap` (removed on exit/crash; cannot block secure-input password fields or synthetic events — see [Limitations](limitations.md#macos)).
+- Guards remote work by hiding the local desktop and by default blocking local input (only after handshake confirmation). Configure per host in Settings → Security (`privacy_mode`, `privacy_on_start`, and Windows `privacy_saver` / `privacy_saver_usb` in `config.toml`, including Disallow or automatic on start).
+- The Windows privacy screen (`privacy_saver = true`, default on Windows 10 2004+) covers only the ordinary desktop (lock screen and UAC prompts may remain visible; choose physical display isolation for stronger protection). Optional custom images are re-encoded in the tray WebView and stored at a fixed `airhand-privacy.png` path next to `config.toml` (readable/replaceable by local users on all-user installs — avoid sensitive images).
+- “Prefer USB HID keyboard and mouse” (`privacy_saver_usb = false` by default) applies only to the privacy screen: if enabled on the host, local input works whenever USB HID is ready and controllers are warned (`screenOnly`). Leave it off when local input must remain blocked.
+- Automatically ends when sessions close (or 30 s after drops; immediately on local input during drop grace), restoring monitors/covers; if `lock_on_end` is enabled (off by default) the screen is **locked first**.
+- Windows isolation uses transient CCD configs (never `SDC_SAVE_TO_DATABASE`) with crash recovery; macOS uses per-process gamma tables, excluding black windows, and a `CGEventTap` (removed on exit/crash; cannot block secure-input password fields or synthetic events — see [Limitations](limitations.md#macos)).
+
+## Device actions
+
+- From [My devices](android.md#phone-remote) on Android, controllers with a pinned host key can issue one-shot screen lock, restart, shutdown, or Android power-menu requests without opening a terminal. Disabling "Allow remote terminal" does not revoke this permission; use "Forget paired controllers" or unbind/turn off same-account access on the host to revoke it.
+- Each request requires explicit UI confirmation, strictly uses Noise IK (`Pattern::Known` with pinned `host_key` — never anonymous or pairing fallback), verifies handshake confirmation, and rechecks active authorization and incoming policy before running once. No screen capture, input, clipboard, file channel, or arbitrary shell command is started, and view-only sessions cannot upgrade to control.
 
 ## Remote terminal
 

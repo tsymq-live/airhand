@@ -1,5 +1,6 @@
 import type { InputEvent, MouseButton, MouseMode, NativeKeyEvent } from "./api";
 import { isPasteKey } from "./files.ts";
+import { pageFullscreen } from "./keyboard-lock.ts";
 import type { HotkeyAction } from "./keyboard-settings.ts";
 
 type Point = Pick<MouseEvent, "clientX" | "clientY">;
@@ -115,6 +116,7 @@ export class RemoteInput {
 
   onModeChange: (() => void) | null = null;
   onMouseMode: ((mode: MouseMode) => void) | null = null;
+  allowGame = true;
   onPaste: ((e: ClipboardEvent) => void) | null = null;
   onReleaseAll: (() => void) | null = null;
 
@@ -210,6 +212,7 @@ export class RemoteInput {
   }
   dispose() { this.reset(); this.abort.abort(); }
   releaseAll() {
+    this.cancelEscHold();
     this.cancelPaste();
     this.pressed.clear();
     this.swallowed.clear();
@@ -304,6 +307,12 @@ export class RemoteInput {
     this.escTimer = setTimeout(() => {
       this.escTimer = undefined;
       if (this.relative) this.release();
+      // Windows 窗口模式接管了系统快捷键：长按 Esc 放开，下次点画面才重新接管
+      const page = this.doc && pageFullscreen(this.doc);
+      if (page?.windowedLocked) {
+        this.canvas.blur(); // 触发 releaseAll
+        page.releaseWindowed();
+      }
     }, ESC_HOLD_MS);
   }
   private cancelEscHold() {
@@ -428,6 +437,13 @@ export class RemoteInput {
       c.addEventListener(name, fn as EventListener, { ...opts, signal });
     const doc = this.doc;
     if (doc) {
+      // 切到别的程序或系统收回键盘锁时，画面元素不一定收到 blur / keyup
+      const releaseHeld = () => {
+        if (!this.pressed.size && !this.buttons && !this.swallowed.size) return;
+        this.releaseAll();
+      };
+      doc.addEventListener("visibilitychange", () => { if (doc.hidden) releaseHeld(); }, { signal });
+      doc.addEventListener("fullscreenchange", () => { if (!doc.fullscreenElement) releaseHeld(); }, { signal });
       doc.addEventListener("pointerlockchange", () => this.onLockChange(), { signal });
       doc.addEventListener("pointerlockerror", () => {
         this.lockPending = false;
@@ -443,7 +459,10 @@ export class RemoteInput {
           this.swallowing = false;
         }, { signal });
         win.addEventListener("blur", () => {
-          if (!this._interactive && !this._focused) return;
+          if (!this._interactive && !this._focused) {
+            releaseHeld();
+            return;
+          }
           if (this._focused) {
             this._focused = false;
             this.syncCapture();
@@ -522,7 +541,7 @@ export class RemoteInput {
       }
       const code = physicalCode(e);
       if (!code) return;
-      if (isLockShortcut(e)) {
+      if (this.allowGame && isLockShortcut(e)) {
         e.preventDefault();
         e.stopPropagation();
         if (!e.repeat) this.toggleGame();
@@ -558,7 +577,7 @@ export class RemoteInput {
       e.preventDefault();
       e.stopPropagation();
       this.snapshotChordMap();
-      if (code === "Escape" && (this.escHeld || this.locked)) {
+      if (code === "Escape" && (this.escHeld || this.locked || (doc && pageFullscreen(doc).windowedLocked))) {
         if (e.repeat) return;
         this.holdEsc();
       }
@@ -615,7 +634,7 @@ export class RemoteInput {
   handleNativeKey(ev: NativeKeyEvent) {
     if (!this._interactive || !ev.code) return;
     if (ev.down) {
-      if (isLockShortcut(ev)) {
+      if (this.allowGame && isLockShortcut(ev)) {
         if (!ev.repeat) this.toggleGame();
         this.swallowed.add(ev.code);
         return;
@@ -650,7 +669,7 @@ export class RemoteInput {
         !ev.altKey &&
         !ev.shiftKey &&
         !ev.metaKey &&
-        (this.escHeld || this.locked)
+        (this.escHeld || this.locked || (this.doc && pageFullscreen(this.doc).windowedLocked))
       ) {
         if (ev.repeat) return;
         this.holdEsc();

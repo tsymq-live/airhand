@@ -66,6 +66,7 @@ struct SessionMenu: View {
 
     private var statsLine: String {
         var parts: [String] = []
+        if session.viewOnly { parts.append(L.t("view_only")) }
         if let e = session.encoder { parts.append(e.codec.short) }
         if let s = session.stats {
             parts.append("\(Int(s.fps.rounded())) fps")
@@ -90,7 +91,7 @@ struct SessionMenu: View {
                     session.setMic(!session.micOn)
                 }
             }
-            if computer {
+            if computer && !session.viewOnly {
                 tile(ui.effectiveMode == "touch" ? "hand.point.up.left" : "rectangle.and.hand.point.up.left",
                      ui.effectiveMode == "touch" ? L.t("mode_touch") : L.t("mode_trackpad")) {
                     actions.mode(ui.effectiveMode == "touch" ? "trackpad" : "touch")
@@ -103,8 +104,8 @@ struct SessionMenu: View {
             if let r = actions.rotate { tile("rotate.right", L.t("menu_rotate"), action: r) }
             if !session.viewOnly {
                 tile("doc.badge.arrow.up", L.t("menu_files")) { actions.files() }
+                tile("hand.raised", L.t("menu_help")) { actions.tips() }
             }
-            tile("hand.raised", L.t("menu_help")) { actions.tips() }
             tile("rectangle.portrait.and.arrow.forward", L.t("menu_minimize")) { actions.minimize() }
             tile("xmark.circle.fill", L.t("disconnect"), tint: Theme.bad) { actions.disconnect() }
         }
@@ -157,6 +158,17 @@ struct SessionMenu: View {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { DisplaysPage(session: session) } label: { row("display.2", L.t("menu_displays")) }
             }
+            if session.hostMute != nil, !session.viewOnly {
+                Divider().overlay(Theme.stroke).padding(.leading, 50)
+                Toggle(isOn: Binding(get: { session.hostMute == true }, set: { session.setHostMute($0) })) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(L.t("host_mute")).foregroundStyle(Theme.text)
+                        Text(L.t(session.hostMuteFailed ? "host_mute_failed" : "host_mute_desc"))
+                            .font(.footnote).foregroundStyle(Theme.sub)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+            }
             if let vd = session.virtualDisplayState, !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { VirtualDisplayPage(session: session) } label: {
@@ -172,7 +184,7 @@ struct SessionMenu: View {
                     row(p.active ? "lock.shield.fill" : "lock.shield", L.t("privacy_toggle"), value: L.t(p.active ? "on" : "off"))
                 }
             }
-            if let g = session.gamepadState {
+            if let g = session.gamepadState, !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { GamepadPage(session: session) } label: {
                     row("gamecontroller.fill", L.t("gamepads"), value: L.t(session.gamepadEnabled && g == .ready ? "on" : "off"))
@@ -591,15 +603,12 @@ struct PrivacyPage: View {
     var body: some View {
         List {
             if let s = session.privacyState {
-                let usable = s.usable && session.virtualDisplayState != .unavailable
+                let usable = s.usable
                 Section {
                     Toggle(isOn: Binding(get: { session.privacyState?.active ?? false }, set: { session.setPrivacy($0) })) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L.t("privacy_toggle"))
                             Text(hint(s)).font(.caption).foregroundStyle(s == .failed ? Theme.bad : Theme.sub)
-                            if usable && !s.active {
-                                Text(L.t("privacy_need_virtual")).font(.caption2).foregroundStyle(Theme.faint)
-                            }
                         }
                     }
                     .disabled(!usable)
@@ -615,14 +624,12 @@ struct PrivacyPage: View {
 
     private func hint(_ s: PrivacyState) -> String {
         let mac = session.os == .mac
-        if session.virtualDisplayState == .unavailable {
-            return L.t(mac ? "privacy_unavailable_mac" : "privacy_unavailable")
-        }
         switch s {
         case .unavailable: return L.t(mac ? "privacy_unavailable_mac" : "privacy_unavailable")
         case .notAllowed: return L.t("privacy_not_allowed")
         case .starting: return L.t(mac ? "privacy_starting_mac" : "privacy_starting")
         case .on: return L.t("privacy_on")
+        case .screenOnly: return L.t("privacy_screen_only")
         case .failed: return L.t("privacy_failed", session.privacyDetail ?? "—")
         case .off: return L.t(mac ? "privacy_off_mac" : "privacy_off")
         }

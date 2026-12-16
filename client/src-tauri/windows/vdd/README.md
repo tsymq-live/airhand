@@ -1,6 +1,6 @@
 # 虚拟显示器驱动（MttVDD）
 
-随 Windows 全用户安装包置于 `vdd\`（`windows/hooks.nsh` 调用 `--install-vdd`），供熄屏被控与防窥模式使用（`src/host/virtual_display/`）。来自 [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) `25.7.23`（`VirtualDisplayDriver-x86.Driver.Only.zip`，SHA-256 `e2421069...44e418b3a`，MIT，SignPath 证书有效期至 2027-09-08，不支持 ARM64）。**切勿修改驱动文件**以保持 `mttvdd.cat` 签名有效（`.gitattributes` 锁定换行）：
+随 Windows 全用户安装包置于 `vdd\`（`windows/hooks.nsh` 调用 `--install-vdd`），供熄屏被控、按需自定义虚拟屏与物理屏幕隔离使用（`src/host/virtual_display/`；隐私屏保不需要此驱动）。来自 [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) `25.7.23`（`VirtualDisplayDriver-x86.Driver.Only.zip`，SHA-256 `e2421069...44e418b3a`，MIT，SignPath 证书有效期至 2027-09-08，不支持 ARM64）。**切勿修改驱动文件**以保持 `mttvdd.cat` 签名有效（`.gitattributes` 锁定换行）：
 
 | 文件 | SHA-256 |
 |---|---|

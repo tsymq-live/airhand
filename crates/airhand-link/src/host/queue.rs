@@ -28,7 +28,8 @@ const LIMITS: [Limit; 2] = [
 const DISPLAYS: usize = 0;
 const CURSOR: usize = 1;
 const RUMBLE: usize = 2;
-const SLOTS: usize = RUMBLE + MAX_GAMEPADS as usize;
+const MEDIA_PATH: usize = RUMBLE + MAX_GAMEPADS as usize;
+const SLOTS: usize = MEDIA_PATH + 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -50,16 +51,19 @@ impl Place {
             HostMsg::Cursor { .. } => Place::Latest(CURSOR),
             HostMsg::Rumble { pad, .. } if *pad < MAX_GAMEPADS => Place::Latest(RUMBLE + *pad as usize),
             HostMsg::Rumble { .. } => queued(None),
-            HostMsg::Bye(_) => Place::Tail,
+            HostMsg::MediaPath { .. } => Place::Latest(MEDIA_PATH),
+            HostMsg::Bye(_) | HostMsg::DeviceAction(_) => Place::Tail,
             HostMsg::Notice(_)
             | HostMsg::Encoder(_)
             | HostMsg::CursorImage { .. }
             | HostMsg::Clipboard { .. }
             | HostMsg::Direct(_)
             | HostMsg::Mic { .. }
+            | HostMsg::HostMute { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Files(_)
+            | HostMsg::Applications { .. }
             | HostMsg::Terminal(_)
             | HostMsg::VirtualDisplay { .. }
             | HostMsg::Unlock { .. } => queued(None),
@@ -372,9 +376,22 @@ mod tests {
         for t in 0..1000 {
             tx.send(&cursor(t % 2 == 0, 1)).unwrap();
             tx.send(&displays("x")).unwrap();
+            tx.send(&HostMsg::MediaPath { direct: t % 2 == 0 }).unwrap();
         }
         let drained = drain(&mut control);
-        assert_eq!(drained.len(), CONTROL_MESSAGES + 3);
+        assert_eq!(
+            drained
+                .iter()
+                .filter(|m| matches!(m, HostMsg::MediaPath { .. }))
+                .count(),
+            1
+        );
+        assert!(
+            drained
+                .iter()
+                .any(|m| matches!(m, HostMsg::MediaPath { direct: false }))
+        );
+        assert_eq!(drained.len(), CONTROL_MESSAGES + 4);
         assert!(matches!(drained.last(), Some(HostMsg::Bye(ByeReason::Kicked))));
     }
 

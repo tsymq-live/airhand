@@ -1,4 +1,4 @@
-import { MIC_FRAME, MIC_RATE } from "./mic-encoder";
+import { AUDIO_FRAME, AUDIO_RATE } from "./media";
 
 declare const sampleRate: number;
 declare function registerProcessor(name: string, ctor: unknown): void;
@@ -11,10 +11,10 @@ export type MicControl = { port: MessagePort | null };
 class AirhandMic extends AudioWorkletProcessor {
   private out: MessagePort | null = null;
   private alive = true;
-  private readonly step = sampleRate / MIC_RATE;
+  private readonly step = sampleRate / AUDIO_RATE;
   private pos = 1;
   private prev = 0;
-  private frame = new Float32Array(MIC_FRAME);
+  private frame = new Float32Array(AUDIO_FRAME);
   private n = 0;
 
   constructor() {
@@ -22,6 +22,12 @@ class AirhandMic extends AudioWorkletProcessor {
     this.port.onmessage = (e: MessageEvent<MicControl>) => {
       this.out?.close();
       this.out = e.data.port;
+      // Worker 只在两种编码器都不可用时回信；沿原来的端口通知主线程关掉这个麦克风。
+      if (this.out) {
+        this.out.onmessage = (ev) => {
+          if (ev.data.type === "unsupported") this.port.postMessage(ev.data);
+        };
+      }
       this.n = 0;
       if (e.data.port === null) this.alive = false;
     };
@@ -47,9 +53,9 @@ class AirhandMic extends AudioWorkletProcessor {
 
   private emit(v: number) {
     this.frame[this.n++] = v;
-    if (this.n < MIC_FRAME) return;
+    if (this.n < AUDIO_FRAME) return;
     const full = this.frame;
-    this.frame = new Float32Array(MIC_FRAME);
+    this.frame = new Float32Array(AUDIO_FRAME);
     this.n = 0;
     this.out?.postMessage(full, [full.buffer]);
   }

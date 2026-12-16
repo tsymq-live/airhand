@@ -1,5 +1,6 @@
 use airhand_proto::handshake::{
-    ControllerIntro, HandshakeInit, HandshakeReply, HostVerdict, Pattern, Refusal,
+    ControllerIntro, DeviceAction, HandshakeInit, HandshakeReply, HostVerdict, Pattern, Refusal,
+    SessionMode,
 };
 use airhand_proto::media::{VIDEO_HEADER_LEN, VideoHeader};
 use airhand_proto::minicbor::{Decode, Encode};
@@ -297,7 +298,7 @@ fn signal_and_handshake_layout() {
             audio: true,
             view: vec![],
             privacy: false,
-            terminal: false,
+            mode: SessionMode::Desktop,
             virtual_display: None,
         },
         "8803625043615786181e190fa0190438f500f4f580f4f4",
@@ -311,7 +312,7 @@ fn signal_and_handshake_layout() {
             audio: false,
             view: vec![],
             privacy: false,
-            terminal: true,
+            mode: SessionMode::Terminal,
             virtual_display: None,
         },
         "8803625043615786181e190fa0190438f500f4f480f4f5",
@@ -322,10 +323,52 @@ fn signal_and_handshake_layout() {
             name: "PC".into(),
             os: "W".into(),
             settings: QualitySettings::default(),
+            audio: false,
+            view: vec![],
+            privacy: false,
+            mode: SessionMode::Application,
+            virtual_display: None,
+        },
+        "8803625043615786181e190fa0190438f500f4f480f402",
+    );
+    golden(
+        ControllerIntro {
+            version: SESSION_VERSION,
+            name: "PC".into(),
+            os: "W".into(),
+            settings: QualitySettings::default(),
+            audio: true,
+            view: vec![],
+            privacy: false,
+            mode: SessionMode::ViewOnly,
+            virtual_display: None,
+        },
+        "8803625043615786181e190fa0190438f500f4f580f403",
+    );
+    golden(
+        SessionMode::DeviceAction(DeviceAction::LockScreen),
+        "820500",
+    );
+    golden(SessionMode::DeviceAction(DeviceAction::Restart), "820501");
+    golden(SessionMode::DeviceAction(DeviceAction::Shutdown), "820502");
+    golden(SessionMode::DeviceAction(DeviceAction::PowerMenu), "820503");
+    assert!(framing::decode_known::<SessionMode>(&[0x82, 5, 4]).is_err());
+    assert!(framing::decode_known::<SessionMode>(&[0x83, 5, 0, 1]).is_err());
+    let unknown_mode = [
+        0x88, 0x03, 0x62, 0x50, 0x43, 0x61, 0x57, 0x86, 0x18, 0x1e, 0x19, 0x0f, 0xa0, 0x19, 0x04,
+        0x38, 0xf5, 0x00, 0xf4, 0xf5, 0x80, 0xf4, 0x18, 0x63,
+    ];
+    assert!(framing::decode_known::<ControllerIntro>(&unknown_mode).is_err());
+    golden(
+        ControllerIntro {
+            version: SESSION_VERSION,
+            name: "PC".into(),
+            os: "W".into(),
+            settings: QualitySettings::default(),
             audio: true,
             view: vec![],
             privacy: true,
-            terminal: false,
+            mode: SessionMode::Desktop,
             virtual_display: None,
         },
         "8803625043615786181e190fa0190438f500f4f580f5f4",
@@ -351,6 +394,13 @@ fn signal_and_handshake_layout() {
         },
         "820302",
     );
+    golden(
+        HostVerdict {
+            version: SESSION_VERSION,
+            refused: Some(Refusal::ApplicationUnavailable),
+        },
+        "820305",
+    );
 }
 
 #[test]
@@ -368,6 +418,10 @@ fn session_messages_layout() {
         "82018318631903e800",
     );
     golden(HostMsg::Bye(ByeReason::Kicked), "82068100");
+    golden(
+        HostMsg::DeviceAction(DeviceActionStatus::Accepted),
+        "82158100",
+    );
     golden(
         HostMsg::Terminal(Some(TermEvent::Output {
             id: 1,
@@ -462,6 +516,13 @@ fn session_messages_layout() {
             detail: None,
         },
         "820b8104",
+    );
+    golden(
+        HostMsg::Privacy {
+            state: PrivacyState::ScreenOnly,
+            detail: None,
+        },
+        "820b8106",
     );
     golden(
         HostMsg::Privacy {
@@ -623,6 +684,25 @@ fn multi_display_formats_keep_their_wire_encoding() {
 }
 
 #[test]
+fn application_session_messages() {
+    golden(ControllerMsg::Application { id: None }, "821080");
+    golden(ControllerMsg::Application { id: Some(7) }, "82108107");
+    golden(
+        HostMsg::Applications {
+            state: ApplicationState::Active,
+            windows: vec![AppWindow {
+                id: 7,
+                title: "Test".into(),
+                width: 800,
+                height: 600,
+            }],
+            first_seq: 12,
+        },
+        "8213830381840764546573741903201902580c",
+    );
+}
+
+#[test]
 fn file_formats_keep_their_wire_encoding() {
     use airhand_proto::files::{FileEntry, FileError, FileKind, FileMsg, reset};
     let h = SessionHeader::new(0x0102_0304_0506_0708, SessionLane::File);
@@ -762,7 +842,7 @@ fn virtual_display_layout() {
         audio: false,
         view: vec![],
         privacy: false,
-        terminal: false,
+        mode: SessionMode::Desktop,
         virtual_display: None,
     };
     let wire_none = framing::to_vec(&intro_none);
@@ -801,6 +881,26 @@ fn unlock_layout() {
             pin: "1234".into(),
         },
         "820c816431323334",
+    );
+}
+
+#[test]
+fn media_path_layout() {
+    golden(HostMsg::MediaPath { direct: true }, "821481f5");
+    let wire = framing::to_vec(&HostMsg::MediaPath { direct: false });
+    let decoded: HostMsg = framing::decode_known(&wire).unwrap();
+    assert!(matches!(decoded, HostMsg::MediaPath { direct: false }));
+}
+
+#[test]
+fn host_mute_layout() {
+    golden(ControllerMsg::HostMute { on: true }, "821181f5");
+    golden(
+        HostMsg::HostMute {
+            on: true,
+            failed: false,
+        },
+        "821682f5f4",
     );
 }
 

@@ -1,8 +1,9 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use anyhow::{Context, Result};
 use tracing::{info, warn};
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -19,43 +20,52 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::host::input::INJECTED;
 
 static PRESSED: AtomicBool = AtomicBool::new(false);
+// USB HID 的事件和本机硬件一样，不带 INJECTED。装钩子之前切回有记号的输入，卸完才切回来。
+static BLOCKING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn blocking_input() -> bool {
+    BLOCKING.load(Ordering::Acquire)
+}
 
 pub(super) struct Blocker {
     stop: Arc<AtomicBool>,
-    ready: Arc<AtomicBool>,
     thread_id: Arc<AtomicU32>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Blocker {
-    pub fn start() -> Self {
+    pub fn start() -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
-        let ready = Arc::new(AtomicBool::new(false));
         let thread_id = Arc::new(AtomicU32::new(0));
-        let (s, r, t) = (stop.clone(), ready.clone(), thread_id.clone());
-        let thread = std::thread::Builder::new()
-            .name("airhand-privacy-input".into())
-            .spawn(move || run(&s, &t, &r))
-            .map_err(|e| warn!("can't block the local input: {e}"))
-            .ok();
-        info!("blocking the local keyboard and mouse");
-        Self {
+        let (s, t) = (stop.clone(), thread_id.clone());
+        let mut blocker = Self {
             stop,
-            ready,
             thread_id,
-            thread,
-        }
+            thread: None,
+        };
+        BLOCKING.store(true, Ordering::Release);
+        // 两个钩子都装好才报告成功，失败由 Drop 恢复。
+        let (tx, rx) = mpsc::channel();
+        blocker.thread = Some(
+            std::thread::Builder::new()
+                .name("airhand-privacy-input".into())
+                .spawn(move || run(&s, &t, tx))
+                .context("starting the local input hooks")?,
+        );
+        rx.recv_timeout(Duration::from_secs(3))
+            .context("installing the local input hooks")?;
+        info!("blocking the local keyboard and mouse");
+        Ok(blocker)
     }
 
-    pub fn ready(&self) -> bool {
-        self.ready.load(Ordering::Acquire)
+    pub fn running(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
 }
 
 impl Drop for Blocker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        self.ready.store(false, Ordering::Release);
         let id = self.thread_id.load(Ordering::Acquire);
         if id != 0 {
             let _ = unsafe { PostThreadMessageW(id, WM_NULL, WPARAM(0), LPARAM(0)) };
@@ -63,6 +73,7 @@ impl Drop for Blocker {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        BLOCKING.store(false, Ordering::Release);
         info!("the local keyboard and mouse work again");
     }
 }
@@ -70,35 +81,27 @@ impl Drop for Blocker {
 struct Hooks(Vec<HHOOK>);
 
 impl Hooks {
-    fn install() -> Option<Self> {
+    fn install() -> Result<Self> {
         let module = unsafe { GetModuleHandleW(None) }
             .ok()
             .map(|m| HINSTANCE(m.0));
-        let kbd = unsafe {
-            SetWindowsHookExW(
+        let mut hooks = Self(Vec::new());
+        for (kind, proc) in [
+            (
                 WH_KEYBOARD_LL,
-                Some(keyboard as unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT),
-                module,
-                0,
-            )
-        };
-        let kbd = match kbd {
-            Ok(h) => h,
-            Err(e) => {
-                warn!("can't block the local keyboard: {e}");
-                return None;
-            }
-        };
-        let ptr = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), module, 0) };
-        let ptr = match ptr {
-            Ok(h) => h,
-            Err(e) => {
-                warn!("can't block the local mouse: {e}");
-                let _ = unsafe { UnhookWindowsHookEx(kbd) };
-                return None;
-            }
-        };
-        Some(Self(vec![kbd, ptr]))
+                keyboard as unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT,
+            ),
+            (
+                WH_MOUSE_LL,
+                mouse as unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT,
+            ),
+        ] {
+            hooks.0.push(
+                unsafe { SetWindowsHookExW(kind, Some(proc), module, 0) }
+                    .with_context(|| format!("can't block the local input ({kind:?})"))?,
+            );
+        }
+        Ok(hooks)
     }
 }
 
@@ -110,19 +113,27 @@ impl Drop for Hooks {
     }
 }
 
-fn run(stop: &AtomicBool, thread_id: &AtomicU32, ready: &AtomicBool) {
+fn run(stop: &AtomicBool, thread_id: &AtomicU32, ready: mpsc::Sender<()>) {
     thread_id.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
     PRESSED.store(false, Ordering::Relaxed);
     let mut hooks: Option<Hooks> = None;
+    let mut ready = Some(ready);
     while !stop.load(Ordering::Acquire) {
         if !crate::host::desktop::on_input_desktop() {
             hooks = None;
-            ready.store(false, Ordering::Release);
             crate::host::desktop::follow();
         }
         if hooks.is_none() {
-            hooks = Hooks::install();
-            ready.store(hooks.is_some(), Ordering::Release);
+            match Hooks::install() {
+                Ok(h) => hooks = Some(h),
+                Err(e) => {
+                    warn!("{e:#}");
+                    return;
+                }
+            }
+            if let Some(tx) = ready.take() {
+                let _ = tx.send(());
+            }
         }
         let r = unsafe {
             MsgWaitForMultipleObjects(
@@ -134,7 +145,9 @@ fn run(stop: &AtomicBool, thread_id: &AtomicU32, ready: &AtomicBool) {
         };
         if r != WAIT_TIMEOUT {
             let mut msg = MSG::default();
-            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+            while !stop.load(Ordering::Acquire)
+                && unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool()
+            {
                 unsafe { DispatchMessageW(&msg) };
             }
         }
@@ -142,7 +155,6 @@ fn run(stop: &AtomicBool, thread_id: &AtomicU32, ready: &AtomicBool) {
             crate::host::ending::local_input();
         }
     }
-    ready.store(false, Ordering::Release);
     drop(hooks);
 }
 

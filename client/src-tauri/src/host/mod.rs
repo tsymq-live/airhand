@@ -1,9 +1,12 @@
+#[cfg(windows)]
+mod application;
 pub(crate) mod audio;
 pub mod capture;
 pub(crate) mod clock;
 mod cursor;
 #[cfg(windows)]
 pub(crate) mod desktop;
+mod device_action;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod dock;
 pub mod drivers;
@@ -27,6 +30,8 @@ pub(crate) mod unlock;
 #[cfg(any(windows, test))]
 pub mod usbip;
 pub mod virtual_display;
+#[cfg(target_os = "linux")]
+pub(crate) mod wayland;
 #[cfg(target_os = "linux")]
 pub(crate) mod x11;
 
@@ -235,13 +240,13 @@ pub(crate) fn apply_security_settings(
     sec: &crate::client_settings::StoredSecurityConfig,
     lock_on_end: bool,
     remote_terminal: bool,
-    privacy_mode: bool,
+    privacy_policy: crate::config::PrivacyPolicy,
 ) {
     let prev_allow = crate::client_settings::allow_remote_control();
     crate::client_settings::apply_runtime_security(sec);
     ending::set_lock_on_end(lock_on_end);
     terminal::set_allowed(remote_terminal);
-    virtual_display::set_allowed(privacy_mode);
+    virtual_display::set_policy(privacy_policy);
     if prev_allow && !sec.allow_remote_control {
         let _ = cmds.send(HostCmd::KickAll);
     }
@@ -251,7 +256,8 @@ pub(crate) fn apply_security_settings(
         s.host.allow_clipboard_sync = Some(sec.allow_clipboard_sync);
         s.host.lock_on_end = Some(lock_on_end);
         s.host.remote_terminal = Some(remote_terminal);
-        s.host.privacy_mode = Some(privacy_mode);
+        s.host.privacy_mode = Some(privacy_policy.is_allowed());
+        s.host.privacy_on_start = Some(privacy_policy.is_automatic());
         s.host.dnd_active = dnd_active;
     });
 }
@@ -290,10 +296,16 @@ impl HostService {
         let remote_terminal = Some(terminal::allowed());
         let allow_remote_control = Some(crate::client_settings::allow_remote_control());
         let allow_clipboard_sync = Some(crate::client_settings::allow_clipboard_sync());
-        let privacy_mode = Some(virtual_display::allowed());
+        let policy = virtual_display::policy();
+        let privacy_mode = Some(policy.is_allowed());
+        let privacy_on_start = Some(policy.is_automatic());
         let dnd_active = crate::client_settings::is_dnd_active_now();
         let initial_binding = config::host_binding(&config::link().server);
         let bound_account = initial_binding.as_ref().map(to_bound_account);
+        #[cfg(windows)]
+        let privacy_settings = virtual_display::saver::settings();
+        #[cfg(not(windows))]
+        let privacy_settings = None;
         hub.send_if_modified(|s| {
             let changed = s.host.lock_on_end != lock_on_end
                 || s.host.prevent_sleep != prevent_sleep
@@ -301,16 +313,20 @@ impl HostService {
                 || s.host.allow_remote_control != allow_remote_control
                 || s.host.allow_clipboard_sync != allow_clipboard_sync
                 || s.host.privacy_mode != privacy_mode
+                || s.host.privacy_on_start != privacy_on_start
                 || s.host.dnd_active != dnd_active
-                || s.host.bound_account != bound_account;
+                || s.host.bound_account != bound_account
+                || s.host.privacy_settings != privacy_settings;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
             s.host.remote_terminal = remote_terminal;
             s.host.allow_remote_control = allow_remote_control;
             s.host.allow_clipboard_sync = allow_clipboard_sync;
             s.host.privacy_mode = privacy_mode;
+            s.host.privacy_on_start = privacy_on_start;
             s.host.dnd_active = dnd_active;
             s.host.bound_account = bound_account;
+            s.host.privacy_settings = privacy_settings;
             changed
         });
         let gate = DesktopGate::load(hub.clone());

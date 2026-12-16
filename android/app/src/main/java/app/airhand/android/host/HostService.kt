@@ -5,6 +5,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.res.Configuration
+import android.content.res.Resources
+import android.os.LocaleList
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -195,6 +198,7 @@ class HostService : Service() {
                         it.optString("ip"),
                         it.optString("safety"),
                         it.optBoolean("justPaired"),
+                        it.optBoolean("viewOnly"),
                     )
                 }
                 val before = HostState.value.viewers.map { it.id }.toSet()
@@ -254,7 +258,7 @@ class HostService : Service() {
             PendingIntent.FLAG_IMMUTABLE,
         )
         val name = v.name.ifBlank { getString(R.string.unknown_device) }
-        val what = getString(if (InputService.isEnabled(this)) R.string.connected_can_control else R.string.connected_can_view)
+        val what = getString(if (!v.viewOnly && InputService.isEnabled(this)) R.string.connected_can_control else R.string.connected_can_view)
         val text = getString(R.string.connected_text, what, v.ip, v.safety)
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CONNECTION_CHANNEL)
@@ -311,6 +315,16 @@ class HostService : Service() {
         super.onDestroy()
     }
 
+    // 旧版 Android 上语言由 AirhandApp 覆盖。共享过程中切换语言只重发通知，不重启录屏。
+    override fun getResources(): Resources = application?.resources ?: super.getResources()
+
+    private var notificationLocales: LocaleList? = null
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (notificationLocales != resources.configuration.locales) updateNotification()
+    }
+
     private fun startForegroundCompat(n: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
@@ -327,6 +341,7 @@ class HostService : Service() {
     }
 
     private fun notification(code: String?, viewers: Int): Notification {
+        notificationLocales = resources.configuration.locales
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(
@@ -416,7 +431,11 @@ class HostService : Service() {
             instance?.restartNative()
         }
 
-        fun canOfferFiles() = (instance?.handle ?: 0L) != 0L && HostState.value.viewers.isNotEmpty()
+        fun refreshNotification() {
+            instance?.updateNotification()
+        }
+
+        fun canOfferFiles() = (instance?.handle ?: 0L) != 0L && HostState.value.viewers.any { !it.viewOnly }
 
         fun offerFiles(files: ClipFiles.OfferedFiles): Boolean {
             val h = instance?.handle ?: 0L
@@ -426,7 +445,7 @@ class HostService : Service() {
             }
             return runCatching {
                 Native.hostOfferFiles(h, files.metaJson, files.fds)
-                HostState.value.viewers.isNotEmpty()
+                canOfferFiles()
             }.getOrDefault(false)
         }
 

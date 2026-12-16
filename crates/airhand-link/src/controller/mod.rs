@@ -21,10 +21,13 @@ use airhand_proto::debug::{
 };
 use airhand_proto::files::FileMsg;
 use airhand_proto::framing;
-use airhand_proto::handshake::SEAL_OVERHEAD;
+use airhand_proto::handshake::{
+    ControllerIntro, DeviceAction, PublicKey, SEAL_OVERHEAD, SessionMode,
+};
 use airhand_proto::media;
 use airhand_proto::session::{
-    ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
+    ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings,
+    StreamView,
 };
 use airhand_proto::signal::{
     ClientMsg, NodeLatency, RelayNodeSummary, ResumeToken, ServerMsg, SessionGrant,
@@ -125,6 +128,11 @@ pub enum Command {
         #[serde(default)]
         stream: u8,
     },
+    /// 应用会话：选择一个窗口，或停止采集并刷新列表。
+    Application {
+        sid: u32,
+        window: Option<u32>,
+    },
     Display {
         sid: u32,
         index: u8,
@@ -136,6 +144,11 @@ pub enum Command {
     Audio {
         sid: u32,
         enabled: bool,
+    },
+    /// 只静音被控端的默认输出，和本机要不要播放声音无关
+    HostMute {
+        sid: u32,
+        on: bool,
     },
     Mic {
         sid: u32,
@@ -234,6 +247,11 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("index", index)
                 .finish(),
+            Self::Application { sid, window } => f
+                .debug_struct("Application")
+                .field("sid", sid)
+                .field("window", window)
+                .finish(),
             Self::View { sid, streams } => f
                 .debug_struct("View")
                 .field("sid", sid)
@@ -243,6 +261,11 @@ impl std::fmt::Debug for Command {
                 .debug_struct("Audio")
                 .field("sid", sid)
                 .field("enabled", enabled)
+                .finish(),
+            Self::HostMute { sid, on } => f
+                .debug_struct("HostMute")
+                .field("sid", sid)
+                .field("on", on)
                 .finish(),
             Self::Mic { sid, enabled } => f
                 .debug_struct("Mic")
@@ -351,8 +374,10 @@ impl Command {
             | Command::Settings { sid, .. }
             | Command::Keyframe { sid, .. }
             | Command::Display { sid, .. }
+            | Command::Application { sid, .. }
             | Command::View { sid, .. }
             | Command::Audio { sid, .. }
+            | Command::HostMute { sid, .. }
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
             | Command::VirtualDisplay { sid, .. }
@@ -393,6 +418,11 @@ pub struct ConnectOptions {
     pub privacy: bool,
     #[serde(default)]
     pub terminal: bool,
+    #[serde(default)]
+    pub application: bool,
+    /// 仅观看桌面：握手时确定，不能在会话中开启控制。
+    #[serde(default)]
+    pub view_only: bool,
     #[serde(default)]
     pub virtual_display: Option<airhand_proto::session::VirtualDisplayConfig>,
     #[serde(default)]
@@ -687,21 +717,87 @@ impl ControllerService {
             &self.inner.cfg.name,
             &self.inner.cfg.os,
             opts.settings,
-            opts.audio,
+            opts.audio && !opts.application,
             opts.view,
-            opts.privacy,
+            opts.privacy && !opts.view_only && !opts.application,
         );
-        intro.terminal = opts.terminal;
-        intro.virtual_display = opts.virtual_display.map(|v| v.sanitized());
+        use airhand_proto::handshake::SessionMode;
+        intro.mode = match (opts.terminal, opts.view_only, opts.application) {
+            (false, false, false) => SessionMode::Desktop,
+            (true, false, false) => SessionMode::Terminal,
+            (false, true, false) => SessionMode::ViewOnly,
+            (false, false, true) => SessionMode::Application,
+            _ => return Err(Problem::failed("conflicting session modes")),
+        };
+        intro.virtual_display = if opts.view_only || opts.application {
+            None
+        } else {
+            opts.virtual_display.map(|v| v.sanitized())
+        };
+        let (live, grant, link) = self
+            .open_link(
+                code,
+                host_key,
+                pairing.as_deref(),
+                opts.resume,
+                opts.preferred_node,
+                &intro,
+            )
+            .await?;
+        self.start_session(code, live, grant, link, ui, frontend)
+    }
+
+    /// 只连已配对或同账号绑定的设备一次。不建可重连的会话，不接入剪贴板；断线时不能推断成功，也不能重发。
+    pub async fn device_action(
+        &self,
+        code: &str,
+        host_key: &str,
+        resume: Option<ResumeToken>,
+        action: DeviceAction,
+    ) -> Result<DeviceActionStatus, Problem> {
+        let code = airhand_proto::parse_code(code).ok_or(Problem::InvalidCode)?;
+        let key = secure::unhex32(host_key).ok_or(Problem::PairingRequired)?;
+        let mut intro = secure::controller_intro(
+            &self.inner.cfg.name,
+            &self.inner.cfg.os,
+            QualitySettings::default(),
+            false,
+            Vec::new(),
+            false,
+        );
+        intro.mode = SessionMode::DeviceAction(action);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let (_, _, mut link) = self
+                .open_link(code, Some(key), None, resume, None, &intro)
+                .await?;
+            match link.receiver.recv().await {
+                Ok(FromHost::Control(HostMsg::DeviceAction(status))) => Ok(status),
+                Ok(FromHost::Control(HostMsg::Bye(reason))) => Err(reason.into()),
+                _ => Err(Problem::HostEnded),
+            }
+        })
+        .await
+        .unwrap_or(Err(Problem::HostUnresponsive))
+    }
+
+    /// 普通会话和一次性设备操作使用相同的中转授权、公钥校验和端到端握手。
+    async fn open_link(
+        &self,
+        code: u32,
+        host_key: Option<PublicKey>,
+        pairing: Option<&str>,
+        resume: Option<ResumeToken>,
+        preferred_node: Option<String>,
+        intro: &ControllerIntro,
+    ) -> Result<(Live, SessionGrant, Established), Problem> {
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
             me: &self.inner.identity,
             host_key,
-            pairing: pairing.as_deref(),
-            intro: &intro,
+            pairing,
+            intro,
         })
         .map_err(Problem::failed)?;
-        let resume = opts.resume;
         let live = self
             .inner
             .live
@@ -731,7 +827,7 @@ impl ControllerService {
                 code,
                 resume,
                 init,
-                preferred_node: opts.preferred_node,
+                preferred_node,
             })
             .map_err(|_| server_gone())?;
         let grant = match tokio::time::timeout(Duration::from_secs(10), orx).await {
@@ -758,6 +854,18 @@ impl ControllerService {
         )
         .await
         .map_err(|e| Problem::from_error(e, Problem::failed))?;
+        Ok((live, grant, link))
+    }
+
+    fn start_session(
+        &self,
+        code: u32,
+        live: Live,
+        grant: SessionGrant,
+        link: Established,
+        ui: Arc<dyn SessionUi>,
+        frontend: Frontend,
+    ) -> Result<SessionInfo, Problem> {
         let (peer, safety) = (link.peer, link.safety.clone());
         let arrivals = Arc::new(Mutex::new(session::arrivals()));
 
@@ -945,12 +1053,16 @@ impl ControllerService {
                     streams: vec![StreamView::display(index)],
                 },
             ),
+            Command::Application { sid, window } => {
+                (sid, ControllerMsg::Application { id: window })
+            }
             Command::View { sid, mut streams } => {
                 streams.truncate(airhand_proto::MAX_STREAMS as usize);
                 (sid, ControllerMsg::View { streams })
             }
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
+            Command::HostMute { sid, on } => (sid, ControllerMsg::HostMute { on }),
             Command::VirtualDisplay {
                 sid,
                 on,

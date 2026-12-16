@@ -96,6 +96,13 @@ fn commands() -> Vec<(Value, Command)> {
             Command::Display { sid: 3, index: 1 },
         ),
         (
+            json!({ "cmd": "application", "sid": 3, "window": 7 }),
+            Command::Application {
+                sid: 3,
+                window: Some(7),
+            },
+        ),
+        (
             json!({ "cmd": "view", "sid": 3, "streams": [{ "display": 1, "maxShort": 720 }, { "display": 0, "maxShort": 0 }] }),
             Command::View {
                 sid: 3,
@@ -114,6 +121,10 @@ fn commands() -> Vec<(Value, Command)> {
                 sid: 3,
                 enabled: true,
             },
+        ),
+        (
+            json!({ "cmd": "hostMute", "sid": 3, "on": true }),
+            Command::HostMute { sid: 3, on: true },
         ),
         (
             json!({ "cmd": "mic", "sid": 3, "enabled": true }),
@@ -238,6 +249,8 @@ fn connect_options() -> (Value, ConnectOptions) {
             view: Vec::new(),
             privacy: true,
             terminal: false,
+            application: false,
+            view_only: false,
             virtual_display: None,
             preferred_node: None,
             native_decode: Vec::new(),
@@ -441,6 +454,11 @@ fn json_shapes_roundtrip() {
     assert_eq!(
         serde_json::from_value::<ConnectOptions>(json).unwrap(),
         opts
+    );
+    assert!(
+        serde_json::from_value::<ConnectOptions>(json!({ "viewOnly": true }))
+            .unwrap()
+            .view_only
     );
     assert_eq!(
         serde_json::from_value::<ConnectOptions>(json!({})).unwrap(),

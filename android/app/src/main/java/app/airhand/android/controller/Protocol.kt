@@ -1,8 +1,11 @@
 package app.airhand.android.controller
 
 import app.airhand.android.core.Codec
+import app.airhand.android.core.OsKind
+import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
 import app.airhand.android.core.VirtualDisplayConfig
+import app.airhand.android.data.SavedDevice
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -35,26 +38,26 @@ object Media {
         val inFrame: Boolean = false,
     )
 
-    fun headerLen(b: ByteArray): Int {
-        val min = if (b.isNotEmpty() && (b[0].toInt() and 0xff) == VIDEO) VIDEO_HEADER else HEADER
-        if (b.size < min) return 0
+    fun headerLen(b: ByteArray, size: Int = b.size): Int {
+        val min = if (size > 0 && (b[0].toInt() and 0xff) == VIDEO) VIDEO_HEADER else HEADER
+        if (size < min) return 0
         val n = b[3].toInt() and 0xff
-        return if (n >= min && n <= b.size) n else 0
+        return if (n >= min && n <= size) n else 0
     }
 
-    fun kind(b: ByteArray): Int = if (headerLen(b) == 0) 0 else b[0].toInt() and 0xff
+    fun kind(b: ByteArray, size: Int = b.size): Int = if (headerLen(b, size) == 0) 0 else b[0].toInt() and 0xff
 
-    fun payload(b: ByteArray): Int = headerLen(b).takeIf { it > 0 } ?: b.size
+    fun payload(b: ByteArray, size: Int = b.size): Int = headerLen(b, size).takeIf { it > 0 } ?: size
 
     private fun le(b: ByteArray): ByteBuffer = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
     private fun ByteBuffer.u16(i: Int) = getShort(i).toInt() and 0xffff
 
-    fun seq(b: ByteArray): Int = if (b.size < HEADER) 0 else le(b).getInt(4)
+    fun seq(b: ByteArray, size: Int = b.size): Int = if (size < HEADER) 0 else le(b).getInt(4)
 
-    fun stream(b: ByteArray): Int = if (b.size < HEADER) 0 else b[12].toInt() and 0xff
+    fun stream(b: ByteArray, size: Int = b.size): Int = if (size < HEADER) 0 else b[12].toInt() and 0xff
 
-    fun video(b: ByteArray): Video? {
-        if (headerLen(b) == 0) return null
+    fun video(b: ByteArray, size: Int = b.size): Video? {
+        if (headerLen(b, size) == 0) return null
         val bb = le(b)
         return Video(
             seq = bb.getInt(4),
@@ -86,8 +89,50 @@ object Media {
     }
 }
 
+enum class DeviceAction(val wire: String) {
+    LOCK_SCREEN("lockScreen"), RESTART("restart"), SHUTDOWN("shutdown"), POWER_MENU("powerMenu");
+
+    companion object {
+        fun forHost(os: OsKind): List<DeviceAction> = when (os) {
+            OsKind.WINDOWS, OsKind.MAC, OsKind.LINUX -> listOf(LOCK_SCREEN, RESTART, SHUTDOWN)
+            OsKind.ANDROID -> listOf(LOCK_SCREEN, POWER_MENU)
+            OsKind.IOS, OsKind.UNKNOWN -> emptyList()
+        }
+
+        /** 只有收到明确回执才算提交。断线、旧版被控端不认识请求等情况不能当作成功。 */
+        fun problem(reply: JSONObject?): Problem? {
+            if (reply?.has("err") == true) {
+                val error = Problem.parse(reply.optJSONObject("err"))
+                return when (error.kind) {
+                    "failed", "hostEnded", "hostUnresponsive" -> Problem("deviceActionUnknown")
+                    else -> error
+                }
+            }
+            return when (reply?.optString("ok")) {
+                "accepted" -> null
+                "unavailable" -> Problem("deviceActionUnavailable")
+                "failed" -> Problem("deviceActionFailed")
+                else -> Problem("deviceActionUnknown")
+            }
+        }
+    }
+}
+
 object Commands {
     private fun cmd(name: String, sid: Int): JSONObject = JSONObject().put("cmd", name).put("sid", sid)
+
+    fun deviceAction(code: String, hostKey: String?, resume: String?, action: DeviceAction): JSONObject {
+        require(!hostKey.isNullOrBlank())
+        return JSONObject()
+            .put("cmd", "deviceAction")
+            .put("code", code)
+            .put("hostKey", hostKey)
+            .put("resume", Resume.toJson(resume))
+            .put("action", action.wire)
+    }
+
+    fun deviceAction(device: SavedDevice, action: DeviceAction): JSONObject =
+        deviceAction(device.code, device.hostKey, device.resume, action)
 
     fun connect(
         code: String,
@@ -99,8 +144,12 @@ object Commands {
         privacy: Boolean = false,
         terminal: Boolean = false,
         virtualDisplay: VirtualDisplayConfig? = null,
+        viewOnly: Boolean = false,
     ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy, virtualDisplay).put("cmd", "connect").put("code", code)
-        .apply { if (terminal) put("terminal", true) }
+        .apply {
+            if (terminal) put("terminal", true)
+            if (viewOnly) put("viewOnly", true)
+        }
 
     fun options(
         resume: String?,
@@ -125,6 +174,7 @@ object Commands {
     fun keyframe(sid: Int): JSONObject = cmd("keyframe", sid)
     fun display(sid: Int, index: Int): JSONObject = cmd("display", sid).put("index", index)
     fun audio(sid: Int, enabled: Boolean): JSONObject = cmd("audio", sid).put("enabled", enabled)
+    fun hostMute(sid: Int, on: Boolean): JSONObject = cmd("hostMute", sid).put("on", on)
 
     fun privacy(sid: Int, on: Boolean): JSONObject = cmd("privacy", sid).put("on", on)
     fun virtualDisplay(sid: Int, on: Boolean, width: Int = 0, height: Int = 0): JSONObject =
@@ -135,8 +185,8 @@ object Commands {
 
     private fun size(cols: Int, rows: Int): JSONObject = JSONObject().put("cols", cols).put("rows", rows)
 
-    fun terminalOpen(sid: Int, term: Int, cols: Int, rows: Int, resume: Pair<String, Long>?): JSONObject =
-        cmd("terminalOpen", sid).put("term", term).put("size", size(cols, rows))
+    fun terminalOpen(sid: Int, term: Int, cols: Int, rows: Int, resume: Pair<String, Long>?, screen: Long? = null): JSONObject =
+        cmd(if (screen == null) "terminalOpen" else "openScreen", sid).put("screen", screen).put("term", term).put("size", size(cols, rows))
             .put("resume", resume?.let { JSONObject().put("token", it.first).put("offset", it.second) } ?: JSONObject.NULL)
 
     fun terminalInput(sid: Int, term: Int, data: String): JSONObject = cmd("terminalInput", sid).put("term", term).put("data", data)

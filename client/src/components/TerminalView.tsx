@@ -2,19 +2,23 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import "@xterm/xterm/css/xterm.css";
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
 import { t, useT } from "../lib/i18n";
+import { pageFullscreen } from "../lib/keyboard-lock";
 import { sessionStateText } from "../lib/messages";
 import { OS } from "../lib/platform";
 import { useSession, useSessionTitle, useStore } from "../lib/store";
 import { FONT_SIZES, termErrorText, type TerminalSession } from "../lib/terminal";
-import { IconExpand, IconInfo, IconRefresh, IconShrink, IconTerminal, IconWarn } from "./Icons";
-import { SessionStatusOverlay, useToolbarReveal } from "./SessionShared";
+import { IconInfo, IconRefresh, IconTerminal, IconWarn } from "./Icons";
+import { SessionStatusOverlay } from "./SessionShared";
+import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 
 function TermHost({ s }: { s: TerminalSession }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    s.attach(ref.current!);
+    const host = ref.current!;
+    s.attach(host);
     s.focus();
-    return () => s.detach();
+    const unbind = pageFullscreen(host.ownerDocument).bind(host, "fullscreen");
+    return () => { unbind(); s.detach(); };
   }, [s]);
   return <div ref={ref} className="term-stage-host" />;
 }
@@ -24,8 +28,6 @@ export function TerminalView({ s }: { s: TerminalSession }) {
   useSession(s);
   const immersive = useStore((st) => st.immersive);
   const title = useSessionTitle(s);
-  const toolbarRef = useRef<HTMLElement>(null);
-  const revealed = useToolbarReveal(immersive, toolbarRef);
 
   const termDone = s.state === "live" && (s.termState === "exited" || s.termState === "failed");
   useEffect(() => {
@@ -39,10 +41,9 @@ export function TerminalView({ s }: { s: TerminalSession }) {
 
   return (
     <div className={`session-view terminal-view ${immersive ? "immersive" : ""}`}>
-      {immersive && <div className="hot-edge" />}
-      <header ref={toolbarRef} className={`toolbar ${revealed ? "revealed" : ""}`}>
+      <SessionToolbar fullscreen={immersive}>
         <div className="addr">
-          <div className="addr-title"><span className={`dot ${s.state}`} /><IconTerminal size={15} className="addr-kind" /><span className="host">{title}</span></div>
+          <div className="addr-title"><span className={`dot ${s.state}`} /><IconTerminal size={15} className="addr-kind" /><span className="host" title={title}>{title}</span></div>
           <span className="addr-code" title={s.safety ? `${t("session.safety", { code: s.safety })} · ${t("session.safetyHint")}` : undefined}>{fmtCode(s.code)}</span>
           <div className="addr-stats">
             {live ? <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt} ms` : "— ms"}</span> : <span className="muted">{sessionStateText(s)}</span>}
@@ -56,11 +57,9 @@ export function TerminalView({ s }: { s: TerminalSession }) {
           <button className="tb-btn icon font-btn" title={t("terminal.fontLarger")} disabled={fontIndex >= FONT_SIZES.length - 1} onClick={() => { s.setFontSize(FONT_SIZES[Math.min(FONT_SIZES.length - 1, fontIndex + 1)]); s.focus(); }}>
             A<sup>+</sup>
           </button>
-          <button className={`tb-btn ${immersive ? "on" : ""}`} title={t(immersive ? "session.exitFullscreen" : "session.fullscreen")} onClick={() => void toggleFullscreen().then(() => s.focus())}>
-            {immersive ? <IconShrink size={16} /> : <IconExpand size={16} />}<span>{t("session.fullscreen")}</span>
-          </button>
+          <FullscreenControls fullscreen={immersive} target={s} onToggle={() => void toggleFullscreen().then(() => s.focus())} />
         </div>
-      </header>
+      </SessionToolbar>
 
       <div className="stage term-stage">
         <TermHost s={s} />

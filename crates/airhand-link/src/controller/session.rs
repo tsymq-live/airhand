@@ -11,9 +11,9 @@ use crate::secure::Sealer;
 use crate::transport::write_lane;
 use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
-    ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer, DisplayInfo, GamepadSupport,
-    HostMsg, MAX_GAMEPADS, MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction,
-    VideoReport,
+    AppWindow, ApplicationState, ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer,
+    DisplayInfo, GamepadSupport, HostMsg, MAX_GAMEPADS, MicState, Notice, Platform, PrivacyState,
+    REPORT_EVERY, SystemAction, VideoReport,
 };
 use airhand_proto::terminal::{MAX_INPUT, TermError, TermEvent, TermRequest};
 use airhand_proto::{MAX_STREAMS, datagram};
@@ -224,6 +224,11 @@ pub enum SessionEvent {
         current: u8,
         shown: Vec<u8>,
     },
+    Applications {
+        state: ApplicationState,
+        windows: Vec<AppWindow>,
+        first_seq: u32,
+    },
     Stats {
         fps: f32,
         kbps: f32,
@@ -243,6 +248,8 @@ pub enum SessionEvent {
         state: MicState,
         detail: Option<String>,
     },
+    /// 本会话请求静音被控端的状态；不支持时不发
+    HostMute { on: bool, failed: bool },
     Privacy {
         state: PrivacyState,
         detail: Option<String>,
@@ -400,6 +407,33 @@ pub(super) struct StatsSnapshot {
 }
 
 impl Stats {
+    fn finish_interval(&mut self, elapsed: Duration) {
+        let dt = elapsed.as_secs_f32().max(0.001);
+        self.stall_pct = stall_share(self.stall_pct, self.reported, self.stalled + self.skipped);
+        self.last_fps = self.frames.iter().copied().max().unwrap_or(0) as f32 / dt;
+        self.last_kbps = self.bytes as f32 * 8.0 / 1000.0 / dt;
+        self.frames = [0; MAX_STREAMS as usize];
+        self.bytes = 0;
+        self.reported = 0;
+        self.stalled = 0;
+        self.skipped = 0;
+    }
+
+    fn event(&mut self, direct: bool) -> SessionEvent {
+        self.direct = direct;
+        SessionEvent::Stats {
+            fps: self.last_fps,
+            kbps: self.last_kbps,
+            rtt_ms: self.rtt,
+            jitter_ms: self.jitter,
+            stall_pct: self.stall_pct,
+            width: self.w,
+            height: self.h,
+            frames: self.total,
+            direct,
+        }
+    }
+
     pub(super) fn snapshot(&self) -> StatsSnapshot {
         StatsSnapshot {
             uptime_secs: self.started_at.elapsed().as_secs(),
@@ -548,7 +582,8 @@ pub(super) async fn run(
     let files_in = files.clone();
     let files_out = files.clone();
     let mic_paths = paths.clone();
-    let video_direct = Arc::new(AtomicBool::new(false));
+    let (media_tx, mut media_rx) = watch::channel(false);
+    let mic_media_rx = media_tx.subscribe();
     info!(sid, "session started");
     let local_clip = match mode {
         Mode::Desktop { clip, enabled } => Some((clip, enabled)),
@@ -622,10 +657,10 @@ pub(super) async fn run(
         }
     };
     let acker = feedback.clone();
-    let on_direct = video_direct.clone();
     let video_stats = recv.video_stats();
     let reporter_feedback = feedback.clone();
     let reader = async move {
+        let mut path_announced = false;
         let mut cursor = super::cursor::CursorReceiver::default();
         let mut partial: std::collections::HashMap<u32, Vec<u8>> = Default::default();
         loop {
@@ -653,9 +688,16 @@ pub(super) async fn run(
                             s.w = h.width;
                             s.h = h.height;
                         }
-                        s.direct = direct;
                     }
-                    on_direct.store(direct, Ordering::Relaxed);
+                    if !path_announced {
+                        media_tx.send_if_modified(|cur| {
+                            if *cur == direct {
+                                return false;
+                            }
+                            *cur = direct;
+                            true
+                        });
+                    }
                     arrivals.lock().unwrap()[stream as usize].record(h.seq, arrived);
                     out.packet(p).map_err(|_| ui_closed())?;
                     continue;
@@ -745,6 +787,22 @@ pub(super) async fn run(
                     })
                     .map_err(|_| ui_closed())?;
                 }
+                HostMsg::Applications {
+                    state,
+                    windows,
+                    first_seq,
+                } => {
+                    out.event(SessionEvent::Applications {
+                        state: if state.is_known() {
+                            state
+                        } else {
+                            ApplicationState::Failed
+                        },
+                        windows,
+                        first_seq,
+                    })
+                    .map_err(|_| ui_closed())?;
+                }
                 HostMsg::Notice(Some(n)) => {
                     out.event(SessionEvent::Notice { notice: n.into() })
                         .map_err(|_| ui_closed())?;
@@ -796,6 +854,8 @@ pub(super) async fn run(
                     }
                 }
                 HostMsg::Files(None) => {}
+                // 只有独立的设备操作会话才接收结果，普通会话不处理。
+                HostMsg::DeviceAction(_) => {}
                 HostMsg::Bye(reason) => {
                     if let ByeReason::Unknown(n) = reason {
                         info!(
@@ -831,6 +891,17 @@ pub(super) async fn run(
                 HostMsg::Direct(offer) => {
                     let _ = offers.try_send(offer);
                 }
+                HostMsg::MediaPath { direct } => {
+                    debug!(sid, direct, "host selected the media path");
+                    path_announced = true;
+                    media_tx.send_if_modified(|cur| {
+                        if *cur == direct {
+                            return false;
+                        }
+                        *cur = direct;
+                        true
+                    });
+                }
                 HostMsg::Mic { state, detail } => {
                     let state = if state.is_known() {
                         state
@@ -838,6 +909,10 @@ pub(super) async fn run(
                         MicState::Unsupported
                     };
                     out.event(SessionEvent::Mic { state, detail })
+                        .map_err(|_| ui_closed())?;
+                }
+                HostMsg::HostMute { on, failed } => {
+                    out.event(SessionEvent::HostMute { on, failed })
                         .map_err(|_| ui_closed())?;
                 }
                 HostMsg::Privacy { state, detail } => {
@@ -973,41 +1048,30 @@ pub(super) async fn run(
     let ticker = async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut last = Instant::now();
+        let mut last = None;
         loop {
-            tick.tick().await;
-            let dt = last.elapsed().as_secs_f32().max(0.001);
-            last = Instant::now();
+            let periodic = tokio::select! {
+                _ = tick.tick() => true,
+                Ok(()) = media_rx.changed() => false,
+            };
+            let direct = *media_rx.borrow_and_update();
             let event = {
                 let mut s = stats.lock().unwrap();
                 if s.last_msg.elapsed() > HOST_TIMEOUT {
                     return Err(Problem::HostUnresponsive.into());
                 }
-                s.stall_pct = stall_share(s.stall_pct, s.reported, s.stalled + s.skipped);
-                let fps = s.frames.iter().copied().max().unwrap_or(0) as f32 / dt;
-                let kbps = s.bytes as f32 * 8.0 / 1000.0 / dt;
-                s.last_fps = fps;
-                s.last_kbps = kbps;
-                let e = SessionEvent::Stats {
-                    fps,
-                    kbps,
-                    rtt_ms: s.rtt,
-                    jitter_ms: s.jitter,
-                    stall_pct: s.stall_pct,
-                    width: s.w,
-                    height: s.h,
-                    frames: s.total,
-                    direct: s.direct,
-                };
-                s.frames = [0; MAX_STREAMS as usize];
-                s.bytes = 0;
-                s.reported = 0;
-                s.stalled = 0;
-                s.skipped = 0;
-                e
+                if periodic {
+                    let now = Instant::now();
+                    if let Some(prev) = last.replace(now) {
+                        s.finish_interval(now.duration_since(prev));
+                    }
+                }
+                s.event(direct)
             };
             out.event(event).map_err(|_| ui_closed())?;
-            pinger.ping();
+            if periodic {
+                pinger.ping();
+            }
         }
         #[allow(unreachable_code)]
         anyhow::Ok(())
@@ -1130,8 +1194,7 @@ pub(super) async fn run(
                     continue;
                 }
             };
-            let direct = video_direct
-                .load(Ordering::Relaxed)
+            let direct = (*mic_media_rx.borrow())
                 .then(|| mic_paths.direct())
                 .flatten();
             if let Some(conn) = direct {
@@ -1230,6 +1293,30 @@ async fn clip_changed(rx: &mut Option<watch::Receiver<u64>>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_updates_do_not_consume_the_rate_interval() {
+        let mut stats = Stats::default();
+        stats.frames[0] = 30;
+        stats.bytes = 1000;
+        stats.finish_interval(Duration::from_secs(1));
+        stats.frames[1] = 60;
+        stats.bytes = 2000;
+        for direct in [true, false] {
+            let SessionEvent::Stats {
+                fps,
+                kbps,
+                direct: path,
+                ..
+            } = stats.event(direct)
+            else {
+                unreachable!()
+            };
+            assert_eq!((fps, kbps, path), (30.0, 8.0, direct));
+        }
+        stats.finish_interval(Duration::from_secs(1));
+        assert_eq!((stats.last_fps, stats.last_kbps), (60.0, 16.0));
+    }
 
     #[tokio::test]
     async fn clip_changed_wakes_on_update_and_handles_closed_sender() {
@@ -1532,6 +1619,14 @@ mod tests {
             })
             .unwrap(),
             json!({ "type": "unlock", "state": "blocked", "detail": "UAC prompt active" })
+        );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::HostMute {
+                on: true,
+                failed: false,
+            })
+            .unwrap(),
+            json!({ "type": "hostMute", "on": true, "failed": false })
         );
     }
 }

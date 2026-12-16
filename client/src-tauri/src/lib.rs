@@ -1800,10 +1800,16 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
         .host
         .remote_terminal
         .unwrap_or_else(host::terminal::allowed);
-    let privacy_mode = st
-        .host
-        .privacy_mode
-        .unwrap_or_else(host::virtual_display::allowed);
+    let policy = config::PrivacyPolicy::from_flags(
+        st.host
+            .privacy_mode
+            .unwrap_or_else(host::virtual_display::allowed),
+        st.host
+            .privacy_on_start
+            .unwrap_or_else(host::virtual_display::on_start),
+    );
+    let privacy_mode = policy.is_allowed();
+    let privacy_on_start = policy.is_automatic();
     let allow_remote_control = st
         .host
         .allow_remote_control
@@ -1859,6 +1865,8 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
             ip: c.peer.ip.to_string(),
             safety: c.safety.clone(),
             terminal: c.terminal,
+            application: c.application,
+            view_only: c.view_only,
         })
         .collect();
     let hosting = state.services.lock().unwrap().host.is_some();
@@ -1908,6 +1916,7 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
             lock_on_end,
             remote_terminal,
             privacy_mode,
+            privacy_on_start,
             pairing_updated_at,
         },
         proxy,
@@ -1929,6 +1938,7 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
                 prevent_sleep: st.host.prevent_sleep,
                 pause_awdl,
                 supports_privacy_mode: host::virtual_display::supports_privacy(),
+                privacy_settings: st.host.privacy_settings,
                 permissions,
                 windows_to_go,
                 can_uninstall,
@@ -2077,7 +2087,10 @@ async fn settings_set_security(
 
     let lock_on_end = patch.lock_on_end;
     let remote_terminal = patch.remote_terminal;
-    let privacy_mode = patch.privacy_mode;
+    let privacy_policy =
+        config::PrivacyPolicy::from_flags(patch.privacy_mode, patch.privacy_on_start);
+    let privacy_mode = privacy_policy.is_allowed();
+    let privacy_on_start = privacy_policy.is_automatic();
 
     #[cfg(windows)]
     if state.service_mode {
@@ -2088,6 +2101,7 @@ async fn settings_set_security(
                 lock_on_end,
                 remote_terminal,
                 privacy_mode,
+                privacy_on_start,
             },
         )?;
         config::apply_security(&clean);
@@ -2099,6 +2113,7 @@ async fn settings_set_security(
             s.host.lock_on_end = Some(lock_on_end);
             s.host.remote_terminal = Some(remote_terminal);
             s.host.privacy_mode = Some(privacy_mode);
+            s.host.privacy_on_start = Some(privacy_on_start);
             s.host.dnd_active = dnd_active;
         });
         emit_settings_changed(&app, &state);
@@ -2110,7 +2125,7 @@ async fn settings_set_security(
         config::save_security(&sec_save)?;
         config::save_lock_on_end(lock_on_end)?;
         config::save_remote_terminal(remote_terminal)?;
-        config::save_privacy_mode(privacy_mode)
+        config::save_privacy_policy(privacy_policy)
     })
     .await?;
 
@@ -2130,13 +2145,13 @@ async fn settings_set_security(
             &clean,
             lock_on_end,
             remote_terminal,
-            privacy_mode,
+            privacy_policy,
         );
     } else {
         client_settings::apply_runtime_security(&clean);
         host::ending::set_lock_on_end(lock_on_end);
         host::terminal::set_allowed(remote_terminal);
-        host::virtual_display::set_allowed(privacy_mode);
+        host::virtual_display::set_policy(privacy_policy);
         let dnd_active = clean.dnd_enabled && client_settings::is_dnd_active_now();
         state.hub.send_modify(|s| {
             s.host.allow_remote_control = Some(clean.allow_remote_control);
@@ -2144,12 +2159,44 @@ async fn settings_set_security(
             s.host.lock_on_end = Some(lock_on_end);
             s.host.remote_terminal = Some(remote_terminal);
             s.host.privacy_mode = Some(privacy_mode);
+            s.host.privacy_on_start = Some(privacy_on_start);
             s.host.dnd_active = dnd_active;
         });
     }
 
     emit_settings_changed(&app, &state);
     Ok(snapshot_settings(&state).security)
+}
+
+#[tauri::command]
+async fn settings_set_privacy_method(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    change: status::PrivacySettingsChange,
+) -> Result<(), Problem> {
+    state.ensure_unlocked()?;
+    #[cfg(windows)]
+    {
+        if state.service_mode {
+            send_to_service(&state, winsvc::ipc::ToAgent::SetPrivacySettings { change })?;
+            return Ok(());
+        }
+        let hub = state.hub.clone();
+        run_blocking_problem(move || {
+            host::virtual_display::saver::set(&hub, change);
+            Ok(())
+        })
+        .await?;
+        emit_settings_changed(&app, &state);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, change);
+        Err(Problem::failed(
+            "privacy screen settings are only available on Windows",
+        ))
+    }
 }
 
 #[tauri::command]
@@ -2649,6 +2696,7 @@ pub fn run() {
             settings_set_keyboard,
             settings_set_gamepad,
             settings_set_security,
+            settings_set_privacy_method,
             settings_set_lock_password,
             settings_verify_lock_password,
             settings_set_proxy,
@@ -3234,6 +3282,8 @@ mod tests {
                 ip: "192.168.1.50".into(),
                 safety: Some("abc".into()),
                 terminal: false,
+                application: false,
+                view_only: false,
             }],
             service_mode: false,
             service_connected: None,
@@ -3244,6 +3294,7 @@ mod tests {
             prevent_sleep: Some(false),
             pause_awdl: None,
             supports_privacy_mode: false,
+            privacy_settings: None,
             permissions: None,
             windows_to_go: false,
             can_uninstall: false,

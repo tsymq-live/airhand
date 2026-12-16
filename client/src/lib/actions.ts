@@ -44,8 +44,10 @@ import {
 } from "./device-prefs";
 import * as devices from "./devices";
 import { gamepads, type GamepadSettings } from "./gamepad";
+import { pageFullscreen, setKeyboardLockCodes } from "./keyboard-lock";
 import { defaultKeyboardSettings, keyboardLockCodes, type KeyboardSettings } from "./keyboard-settings";
-import { IS_REMOTE_WINDOW, OS } from "./platform";
+import { OS, IS_REMOTE_WINDOW } from "./platform";
+import { relockPopouts } from "./popout";
 import { DEFAULT_PRESET, presetSettings } from "./presets";
 import { RemoteSession, sessionHotkeys } from "./session";
 import { emptyDraft, isDesktop, store, type Session } from "./store";
@@ -66,6 +68,8 @@ export interface OpenOptions {
   name?: string;
   os?: string;
   overrideQuality?: boolean;
+  viewOnly?: boolean;
+  application?: boolean;
 }
 
 const padNumCode = (n: number) => (n > 0 ? String(n).padStart(6, "0") : "");
@@ -225,9 +229,12 @@ export function ensureDecodersReady(): Promise<Codec[]> {
 }
 
 export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions = {}): Promise<void> {
+  const application = Boolean(opts.application);
+  const viewOnly = !application && Boolean(opts.viewOnly);
+  const mode = application ? "application" : viewOnly ? "viewOnly" : "desktop";
   if (api.remoteWindow && !isRemoteWindow()) {
     if (store.get().draft?.busy) return;
-    store.patchDraft({ busy: true, error: null, terminal: false });
+    store.patchDraft({ busy: true, error: null, mode });
     try {
       await api.remoteWindow.open({ kind: "desktop", code, settings, opts });
       store.patchDraft({ busy: false, error: null });
@@ -237,7 +244,8 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     return;
   }
   const st = store.get();
-  const dup = st.sessions.filter(isDesktop).find((s) => s.code === code);
+  // 可以同时打开同一台电脑的不同应用；仅观看绝不能复用能操作的标签。
+  const dup = !application && st.sessions.filter(isDesktop).find((s) => !s.application && s.code === code && s.viewOnly === viewOnly);
   if (dup) {
     if (st.view === "new") store.closeDraft();
     store.setView(dup.id);
@@ -250,7 +258,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   if (!st.draft) store.newTab();
   if (store.get().draft?.busy) return;
   const seq = ++connectSeq;
-  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: false });
+  store.patchDraft({ digits: code.split(""), busy: true, error: null, mode });
   if (st.account?.signedIn) {
     await refreshCloudDevicesIfStale(5000);
     if (seq !== connectSeq) return;
@@ -258,7 +266,13 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   await ensureDecodersReady();
   if (seq !== connectSeq) return;
   const { effectiveSettings, sessionSaved } = prepareDesktopSession(code, settings, opts);
-  const s = new RemoteSession(code, effectiveSettings, sessionSaved, opts.pairing);
+  const s = new RemoteSession(
+    code,
+    effectiveSettings,
+    sessionSaved,
+    opts.pairing,
+    application ? { application: true } : viewOnly ? { viewOnly: true } : undefined,
+  );
   pending = s;
   try {
     await s.open();
@@ -284,8 +298,9 @@ export async function openVirtualScreen(
   source: RemoteSession,
   resolution?: { width: number; height: number },
 ): Promise<void> {
+  if (source.viewOnly || source.application) return;
   const st = store.get();
-  if (st.sessions.filter((x) => isDesktop(x) && x.code === source.code).length >= MAX_VIRTUAL_SESSIONS_PER_HOST) {
+  if (st.sessions.filter((x) => isDesktop(x) && !x.application && x.code === source.code).length >= MAX_VIRTUAL_SESSIONS_PER_HOST) {
     return;
   }
   const signedIn = Boolean(st.account?.signedIn);
@@ -336,7 +351,7 @@ export async function openVirtualScreen(
 export async function openTerminal(code: string, opts: OpenOptions = {}): Promise<void> {
   if (api.remoteWindow && !isRemoteWindow()) {
     if (store.get().draft?.busy) return;
-    store.patchDraft({ busy: true, error: null, terminal: true });
+    store.patchDraft({ busy: true, error: null, mode: "terminal" });
     try {
       await api.remoteWindow.open({ kind: "terminal", code, opts });
       store.patchDraft({ busy: false, error: null });
@@ -349,7 +364,7 @@ export async function openTerminal(code: string, opts: OpenOptions = {}): Promis
   if (!st.draft) store.newTab();
   if (store.get().draft?.busy) return;
   const seq = ++connectSeq;
-  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: true });
+  store.patchDraft({ digits: code.split(""), busy: true, error: null, mode: "terminal" });
   const saved = resolveSavedTarget(st.devices, st.cloud, Boolean(st.account?.signedIn), code, opts);
   let s: TerminalSession;
   try {
@@ -384,8 +399,10 @@ export async function openRemoteRequest(req: RemoteOpenRequest): Promise<void> {
   }
   const opts: OpenOptions = req.opts ?? {};
   if (req.kind === "desktop") {
+    const application = Boolean(opts.application);
+    const viewOnly = !application && Boolean(opts.viewOnly);
     const st = store.get();
-    const dup = st.sessions.filter(isDesktop).find((s) => s.code === req.code);
+    const dup = !application && st.sessions.filter(isDesktop).find((s) => !s.application && s.code === req.code && s.viewOnly === viewOnly);
     if (dup) {
       store.setView(dup.id);
       if (dup.state === "closed") {
@@ -400,7 +417,13 @@ export async function openRemoteRequest(req: RemoteOpenRequest): Promise<void> {
     const latest = store.get();
     const fallbackSettings = req.settings ?? presetSettings(DEFAULT_PRESET, bestCodec(latest.decoders));
     const { effectiveSettings, sessionSaved } = prepareDesktopSession(req.code, fallbackSettings, opts);
-    const s = new RemoteSession(req.code, effectiveSettings, sessionSaved, opts.pairing);
+    const s = new RemoteSession(
+      req.code,
+      effectiveSettings,
+      sessionSaved,
+      opts.pairing,
+      application ? { application: true } : viewOnly ? { viewOnly: true } : undefined,
+    );
     s.onConnected = rememberSession;
     s.onPrefsChange = rememberPrefs;
     store.add(s);
@@ -489,13 +512,27 @@ export function closeTab(view: string) {
 export function reopenLast() {
   const r = store.get().recent[0];
   if (!r) return;
+  const reopenOpts: OpenOptions =
+    r.mode === "application" ? { application: true } : r.mode === "viewOnly" ? { viewOnly: true } : {};
   if (isRemoteWindow()) {
-    void openRemoteRequest(r.settings ? { kind: "desktop", code: r.code, settings: r.settings } : { kind: "terminal", code: r.code });
+    void openRemoteRequest(
+      r.settings && r.mode !== "terminal"
+        ? {
+            kind: "desktop",
+            code: r.code,
+            settings: r.settings,
+            ...(Object.keys(reopenOpts).length ? { opts: reopenOpts } : {}),
+          }
+        : { kind: "terminal", code: r.code },
+    );
     return;
   }
   store.newTab();
-  if (r.settings) void openSession(r.code, r.settings);
-  else void openTerminal(r.code);
+  if (r.settings && r.mode !== "terminal") {
+    void openSession(r.code, r.settings, reopenOpts);
+  } else {
+    void openTerminal(r.code);
+  }
 }
 
 export async function loadDevices() {
@@ -518,7 +555,7 @@ export function applySyncedDevices(list: SavedDevice[]) {
   store.setDevices(sorted, true);
   const pinByCode = new Map(sorted.map((d) => [d.code, d.unlockPin && devices.isValidUnlockPin(d.unlockPin) ? d.unlockPin : null]));
   for (const s of store.get().sessions) {
-    if (isDesktop(s) && pinByCode.has(s.code)) {
+    if (isDesktop(s) && !s.viewOnly && !s.application && pinByCode.has(s.code)) {
       s.setUnlockPin(pinByCode.get(s.code) ?? null);
     }
   }
@@ -751,7 +788,7 @@ export function rememberSession(s: RemoteSession) {
     resume: s.resumeToken,
     quality: s.settings,
     hostKey: s.hostKey,
-    mouse: s.mouseMode,
+    mouse: s.viewOnly || s.application ? undefined : s.mouseMode,
     swapCtrlCommand: s.swapCtrlCommand,
     ...(desktopPrefs !== undefined ? { prefs: desktopPrefs } : {}),
   };
@@ -863,7 +900,7 @@ export function rememberPrefs(s: RemoteSession) {
   setDevices(
     devices.patchDevice(store.get().devices, s.code, {
       quality: s.settings,
-      mouse: s.mouseMode,
+      ...(s.viewOnly || s.application ? {} : { mouse: s.mouseMode }),
       swapCtrlCommand: s.swapCtrlCommand,
       ...(desktopPrefs !== undefined ? { prefs: desktopPrefs } : {}),
     }),
@@ -948,29 +985,22 @@ export async function quit() {
   await api.frame?.destroy();
 }
 
-type KeyboardLock = { lock?: (codes?: string[]) => Promise<void>; unlock?: () => void };
-const keyboardApi = () => (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard;
-
 // macOS 桌面版只用窗口全屏：WKWebView 不支持键盘锁定，网页全屏没有用处，
 const WEB_FULLSCREEN = !(api.frame && OS === "mac");
 
-export async function syncKeyboardLock(fullscreen: boolean) {
-  if (!WEB_FULLSCREEN) return;
-  const kb = keyboardApi();
-  if (!kb) return;
-  if (!fullscreen) {
-    kb.unlock?.();
-    return;
+// 锁哪些键由设置 → 键盘里的透传规则决定（全屏、窗口接管、弹出窗口都一样），见 keyboard-lock.ts
+setKeyboardLockCodes(() =>
+  keyboardLockCodes(store.get().settings?.keyboard ?? defaultKeyboardSettings(), {
+    nativeHook: Boolean(api.keyboardCapture),
+  }),
+);
+
+/** 键盘设置变了：已经锁着键盘的窗口按新规则重新锁定 */
+export function refreshKeyboardLock() {
+  if (WEB_FULLSCREEN && typeof document !== "undefined") {
+    pageFullscreen(document).relock();
+    relockPopouts();
   }
-  const codes = keyboardLockCodes(
-    store.get().settings?.keyboard ?? defaultKeyboardSettings(),
-    { nativeHook: Boolean(api.keyboardCapture) },
-  );
-  if (codes.length === 0) {
-    kb.unlock?.();
-    return;
-  }
-  await kb.lock?.(codes).catch(() => {});
 }
 
 const FULLSCREEN_SETTLE_MS = 1000;
@@ -985,13 +1015,7 @@ export async function applyFullscreen(on: boolean) {
   fullscreenBusy = true;
   fullscreenSettledAt = performance.now();
   try {
-    if (WEB_FULLSCREEN && on) {
-      if (!document.fullscreenElement) await document.documentElement.requestFullscreen?.().catch(() => {});
-      await syncKeyboardLock(true);
-    } else if (WEB_FULLSCREEN) {
-      await syncKeyboardLock(false);
-      if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
-    }
+    if (WEB_FULLSCREEN) await pageFullscreen(document).setImmersive(on);
     await api.setWindowFullscreen(on).catch(() => {});
   } finally {
     fullscreenSettledAt = performance.now();
@@ -1009,7 +1033,8 @@ export function handleConsoleShortcut(e: KeyboardEvent, allowDuringLive = false)
   if (api.kind !== "desktop" || !e.ctrlKey || e.altKey || e.metaKey) return false;
   const st = store.get();
   if (st.confirm || st.appLocked) return false;
-  if (!allowDuringLive && st.sessions.find((s) => s.id === st.view)?.state === "live") return false;
+  const active = st.sessions.find((s) => s.id === st.view);
+  if (!allowDuringLive && active?.state === "live" && !(isDesktop(active) && (active.viewOnly || (active.application && !active.appInteractive)))) return false;
   const key = e.key.toLowerCase();
   if (e.key === "Tab" || e.key === "PageDown" || e.key === "PageUp") {
     store.cycle(e.shiftKey || e.key === "PageUp" ? -1 : 1);
@@ -1243,7 +1268,7 @@ function applySettingsSnapshot(snap: AllSettingsSnapshot) {
   if (snap.gamepad) gamepads.setSettings(snap.gamepad);
   disableClipboardSyncIfDisallowed(snap.security);
   if (!snap.security.hasLockPassword || !snap.security.appLockEnabled) store.setAppLocked(false);
-  if (store.get().immersive) void syncKeyboardLock(true);
+  refreshKeyboardLock();
 }
 
 export function initSettings(): () => void {
@@ -1290,7 +1315,7 @@ export async function refreshSettings(): Promise<AllSettingsSnapshot | null> {
 export async function saveKeyboardSettings(keyboard: KeyboardSettings): Promise<KeyboardSettings | null> {
   if (!api.settings) return null;
   const saved = patchSettingsSlice("keyboard", await api.settings.setKeyboard(keyboard));
-  if (store.get().immersive) await syncKeyboardLock(true);
+  refreshKeyboardLock();
   return saved;
 }
 

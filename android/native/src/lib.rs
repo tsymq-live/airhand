@@ -1,10 +1,11 @@
-pub use airhand_mobile::{account, ctl, files, hex, host, queue, rt, unhex};
+pub use airhand_mobile::{account, ctl, files, hex, host, queue, rt, terminal, unhex};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use airhand_proto::media::Kind;
 use airhand_proto::session::Codec;
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JByteBuffer, JClass, JIntArray, JString};
@@ -212,16 +213,40 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlPollSession(
     h: jlong,
     sid: jint,
     timeout_ms: jint,
+    video: JByteArray,
+    video_size: JIntArray,
 ) -> jbyteArray {
     guard(std::ptr::null_mut(), || {
         let Some(c) = ctl(h) else {
             return std::ptr::null_mut();
         };
         match c.poll_session(sid as u32, timeout(timeout_ms)) {
-            ctl::Pop::Item(b) => env
-                .byte_array_from_slice(&b)
-                .map(|a| a.into_raw())
-                .unwrap_or(std::ptr::null_mut()),
+            ctl::Pop::Item(b) => {
+                if Kind::of(&b) == Some(Kind::Video)
+                    && !video.is_null()
+                    && !video_size.is_null()
+                    && let (Ok(cap), Ok(size_len), Ok(len_i32)) = (
+                        env.get_array_length(&video),
+                        env.get_array_length(&video_size),
+                        jint::try_from(b.len()),
+                    )
+                    && cap >= 0
+                    && size_len > 0
+                    && b.len() <= cap as usize
+                {
+                    // SAFETY: u8 and i8 have identical size and alignment.
+                    let signed =
+                        unsafe { std::slice::from_raw_parts(b.as_ptr().cast::<i8>(), b.len()) };
+                    if env.set_byte_array_region(&video, 0, signed).is_ok()
+                        && env.set_int_array_region(&video_size, 0, &[len_i32]).is_ok()
+                    {
+                        return video.into_raw();
+                    }
+                }
+                env.byte_array_from_slice(&b)
+                    .map(|a| a.into_raw())
+                    .unwrap_or(std::ptr::null_mut())
+            }
             ctl::Pop::Timeout => env
                 .new_byte_array(0)
                 .map(|a| a.into_raw())
@@ -295,6 +320,51 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlOfferFiles(
         };
         new_string(&mut env, Some(resp))
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_screenCreate(
+    _: JNIEnv,
+    _: JClass,
+    cols: jint,
+    rows: jint,
+) -> jlong {
+    guard(0, || terminal::create(cols.max(0) as usize, rows.max(0) as usize))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_screenRelease(
+    _: JNIEnv,
+    _: JClass,
+    id: jlong,
+) {
+    guard((), || terminal::release(id));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_screenAction(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    json: JString,
+) -> jstring {
+    guard(std::ptr::null_mut(), || {
+        let json = get_string(&mut env, &json).unwrap_or_default();
+        new_string(&mut env, terminal::action(id, &json))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_screenFrame(
+    env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    full: jboolean,
+) -> jbyteArray {
+    guard(None, || terminal::frame(id, full == JNI_TRUE))
+        .and_then(|b| env.byte_array_from_slice(&b).ok())
+        .map(|a| a.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 #[unsafe(no_mangle)]

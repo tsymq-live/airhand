@@ -17,7 +17,7 @@ export type ToWorker =
   | { t: "send"; text: string }
   | { t: "binary"; data: ArrayBuffer }
   | { t: "view"; id: number; canvas: OffscreenCanvas }
-  | { t: "canvas"; id: number; stream: number; canvas: OffscreenCanvas }
+  | { t: "canvas"; id: number; stream: number; canvas: OffscreenCanvas; firstSeq?: number }
   | { t: "dropCanvas"; id: number; stream: number }
   | { t: "drop"; id: number }
   | { t: "layout"; id: number; stream: number; area: Area | null; enhance: EnhanceLevel }
@@ -36,7 +36,7 @@ export type FromWorker =
   | { t: "closed" }
   | { t: "text"; text: string }
   | { t: "cursor"; id: number; pkt: Uint8Array }
-  | { t: "size"; id: number; stream: number; w: number; h: number }
+  | { t: "size"; id: number; stream: number; w: number; h: number; firstSeq?: number }
   | { t: "undecodable"; id: number; codec: Codec }
   | { t: "recovered"; id: number; codec: Codec }
   | {
@@ -77,6 +77,7 @@ function acksOf(chan: Chan, stream: number): AckCoalescer {
 }
 
 interface Screen {
+  firstSeq?: number;
   video: VideoPlayer;
   keyAt: number;
   seen: boolean;
@@ -98,7 +99,7 @@ class View {
     this.addCanvas(0, canvas);
   }
 
-  addCanvas(stream: number, canvas: OffscreenCanvas) {
+  addCanvas(stream: number, canvas: OffscreenCanvas, firstSeq?: number) {
     this.screens.get(stream)?.video.dispose();
     const id = this.id;
     const video = new VideoPlayer({
@@ -108,9 +109,9 @@ class View {
       requestKeyframe: () => this.requestKeyframe(stream),
       unsupported: (codec) => post({ t: "undecodable", id, codec }),
       recovered: (codec) => post({ t: "recovered", id, codec }),
-      resized: (w, h) => post({ t: "size", id, stream, w, h }),
+      resized: (w, h) => post({ t: "size", id, stream, w, h, firstSeq }),
     });
-    this.screens.set(stream, { video, keyAt: -Infinity, seen: false });
+    this.screens.set(stream, { video, keyAt: -Infinity, seen: false, firstSeq });
   }
 
   reset() {
@@ -276,6 +277,8 @@ function onBinary(buf: ArrayBuffer) {
       const h = media.videoHeader(dv);
       const screen = view.screens.get(stream);
       if (h && screen) {
+        // 换应用时仍确认上一窗口的在途帧，但绝不交给新窗口的解码器。
+        if (screen.firstSeq !== undefined && ((h.seq - screen.firstSeq) | 0) < 0) break;
         screen.seen = true;
         screen.video.push(h, media.payload(pkt, dv));
       }
@@ -292,6 +295,7 @@ function onBinary(buf: ArrayBuffer) {
         acksOf(chan, h.stream).push(h.seq);
         const screen = view.screens.get(h.stream);
         if (screen) {
+          if (screen.firstSeq !== undefined && ((h.seq - screen.firstSeq) | 0) < 0) break;
           screen.seen = true;
           screen.video.pushRaw(h, media.payload(pkt, dv));
         }
@@ -377,7 +381,8 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   }
   switch (m.t) {
     case "canvas":
-      view.addCanvas(m.stream, m.canvas);
+      view.addCanvas(m.stream, m.canvas, m.firstSeq);
+      if (m.firstSeq !== undefined) view.requestKeyframe(m.stream);
       return;
     case "dropCanvas":
       view.screens.get(m.stream)?.video.dispose();

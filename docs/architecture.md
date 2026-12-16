@@ -26,7 +26,7 @@ flowchart LR
 
 1. **Candidates & NAT probing**: Peers probe server/relay reflectors (`ReflexPacket`) to classify NAT mapping behavior (`open`, `cone`, `symmetric_seq`, `symmetric_rand`) and optionally map external ports via PCP/NAT-PMP/UPnP IGD. After E2EE admission, host and controller exchange up to 16 prioritized candidates (`HostMsg::Direct` / `ControllerMsg::Direct`: port mapping, dual-stack IPv6/IPv4 reflexive addresses, routed local IPs, tiered physical/VPN/virtual adapters, and `DirectNatInfo`) plus ephemeral cert fingerprints (`DirectOffer::cert`).
 2. **Hole punching, escalation & auth**: Both peers reuse the relay UDP socket (preserving NAT mapping). Both run paced `PunchPacket` exchanges (`Ping`/`Pong`/`AuxPing`/`Ready`, HMAC-derived session token), discover peer-reflexive (`prflx`) addresses dynamically, predict ports for `symmetric_seq`, and escalate to coordinated multi-socket Birthday spray (`spray_ports` + `host_probe`/`controller_probe`) on Round 2+ when one peer is cone/open and the other symmetric. Controller dials same-LAN immediately and WAN candidates after 180 ms grace (or immediately on `Ping`/`Pong`/`Ready`), verifies mutual TLS pinning (`ALPN airhand-direct/2`), opens Control on the winner, and closes losing connections; failed sessions monitor NIC/NAT topology changes and retry every 120 s.
-3. **Routing**: Control frames/datagrams duplicate on both paths and deduplicate in `crates/airhand-link/src/merge.rs`. Bulk stays on relay. Host sends 250 ms probes (`HostDatagram::Probe` / `Echo`), picking direct if ≤ relay + 2 ms, switching back only if relay beats direct by ≥ 5 ms / 10% for 3 s, or instantly (with `host::Acks::path_changed` + keyframe) if direct stalls >1 s.
+3. **Routing**: Control frames/datagrams duplicate on both paths and deduplicate in `crates/airhand-link/src/merge.rs`. Bulk stays on relay. Host sends 250 ms probes (`HostDatagram::Probe` / `Echo`), picking direct if ≤ relay + 2 ms, switching back only if relay beats direct by ≥ 5 ms / 10% for 3 s, or instantly (with `host::Acks::path_changed` + keyframe) if direct stalls >1 s. Host also announces the selected media path over the encrypted Control lane (`HostMsg::MediaPath`) on direct attach and on every switch so the controller's path indicator and microphone route stay accurate even on a still screen.
 
 ### Frame streams and reference invalidation
 
@@ -37,9 +37,15 @@ flowchart LR
 
 Up to 4 displays stream independently on `SessionLane::Video(0..3)` with separate encoders, `host::Flows`, LTR state, and ACKs. `ControllerMsg::View` sets active displays & per-stream `StreamView::max_short`; `client/src/lib/screens.ts` tiles monitors on pixel boundaries; `client/src/lib/popout.ts` moves individual streams into `popout.rs` windows. Desktop hosts deduplicate cursor ownership across streams (`host/cursor.rs`).
 
+### Remote app
+
+`ControllerIntro::mode` selects desktop (omitted), terminal (`true`), application (`2`), view-only (`3`), or a one-shot device action (`[5, action]`), so older hosts expecting only a terminal boolean cannot mistake an application request for a desktop session. Hosts without `Gate::application` refuse at handshake (`Refusal::ApplicationUnavailable`). `host/application.rs` sends window titles and dimensions only after confirmation (`HostMsg::Applications`), and `ControllerMsg::Application` accepts only session-scoped temporary IDs, never native window handles.
+
+Windows Graphics Capture supplies the selected window texture to the D3D11 encoding pipeline. Switching windows stops the previous encoder and advances `Flow::next_seq` so the console discards stale in-flight frames from the previous window. Input uses live DWM bounds in physical pixels and validates the input desktop, window identity, focus, and hit target. It is not an isolated user session; see [Usage](usage.md#remote-app).
+
 ### Remote terminal
 
-Signaled via `ControllerIntro::terminal` (`Gate::terminal`), runs over Control (`ControllerMsg::Terminal` / `HostMsg::Terminal`) using `openpty` (macOS/Linux) or ConPTY in a signed-in user helper (`airhand-plus.exe --terminal` on Windows). Output is byte-windowed (128 KiB unacked cap), persists for 30 min (`GRACE`) with a 1 MiB ring buffer across network drops, and uses `client/mobile-terminal/` + xterm.js on phones (keyboard overlays without resizing ConPTY/CLIs).
+Signaled via `ControllerIntro::mode` (`SessionMode::Terminal`, `Gate::terminal`), runs over Control (`ControllerMsg::Terminal` / `HostMsg::Terminal`) using `openpty` (macOS/Linux) or ConPTY in a signed-in user helper (`airhand-plus.exe --terminal` on Windows). Output is byte-windowed (128 KiB unacked cap) and persists for 30 min (`GRACE`) with a 1 MiB ring buffer across network drops. Mobile clients support multiple concurrent hosts and up to 8 independent tabs per host using the native Rust `alacritty_terminal` emulator (`crates/airhand-mobile/src/terminal`) rendered directly on Android Canvas / iOS Core Text via JNI / C ABI (keyboard overlays without resizing ConPTY/CLIs).
 
 ### Protocol evolution
 
@@ -62,37 +68,39 @@ Exact matching on `SIGNAL_VERSION` & `SESSION_VERSION`; capabilities live in `Ho
 
 ### The host on each platform
 
-| Stage | Windows | macOS | Linux (X11) | Android |
+On Linux Wayland sessions, screen capture runs through `xdg-desktop-portal` (`ScreenCast` + PipeWire + `gstreamer1.0-pipewire`) and input injection uses the `RemoteDesktop` portal, while X11 continues to use MIT-SHM + XTEST.
+
+| Stage | Windows | macOS | Linux (X11 / Wayland) | Android |
 |---|---|---|---|---|
-| Capture | DXGI Desktop Duplication | ScreenCaptureKit | MIT-SHM + DAMAGE + RandR | MediaProjection |
-| Cursor / Game draw | DXGI / GPU patch | `NSCursor` / SCK `showsCursor` | XFIXES image + poll | — |
+| Capture | DXGI Desktop Duplication | ScreenCaptureKit | MIT-SHM + DAMAGE + RandR / Portal + PipeWire | MediaProjection |
+| Cursor / Game draw | DXGI / GPU patch | `NSCursor` / SCK `showsCursor` | XFIXES image + poll / Portal | — |
 | Video encode | MF HW + OpenH264 | VideoToolbox + OpenH264 | GStreamer VA-API/NVENC + OpenH264 | MediaCodec |
-| Input inject | `SendInput` (scan codes) | `CGEvent` | XTEST (evdev codes) | Accessibility service |
+| Input inject | USB/IP HID (`airhand-dock`), `SendInput` fallback | `CGEvent` | XTEST (evdev codes) / RemoteDesktop portal | Accessibility service |
 | Audio capture | WASAPI loopback | ScreenCaptureKit mix | PulseAudio/PipeWire monitor | AudioPlaybackCapture (10+) |
 | Mic forward | USB mic via usbip-win2 | Core Audio tap (14.2+) | PipeWire `Audio/Source` | — |
-| Clipboard / Files | Seq + OLE virtual files (tray) | Pasteboard + Menu receive | XFIXES + FUSE | Write-only + `ClipFilesProvider` / Share |
+| Clipboard / Files | Seq + OLE virtual files (tray) | Pasteboard + Menu receive | XFIXES (X11/XWayland) + FUSE | Write-only + `ClipFilesProvider` / Share |
 
 ## Windows service
 
-Single `airhand-plus.exe` switches roles by flag (`client/src-tauri/src/winsvc/`): default (tray/console), `--service` (`AirhandPlus` SYSTEM session 0 supervisor), `--agent` (SYSTEM host on console session switching to `Winlogon` desktop via `host/desktop.rs` and patching `win32u!NtGdiDdDDIGetCachedHybridQueryValue` in `dxgi/hybrid.rs` for hybrid GPUs), `--install`, `--stop` / `--uninstall`, and `--terminal` (user-session helper). Tray and SYSTEM host communicate over secured named pipes (`airhand-plus-host-<sid>`, `airhand-plus-clip-<sid>`).
+Single `airhand-plus.exe` switches roles by flag (`client/src-tauri/src/winsvc/`): default (tray/console), `--service` (`AirhandPlus` SYSTEM session 0 supervisor), `--agent` (SYSTEM host on console session switching to `Winlogon` desktop via `host/desktop.rs` and patching `win32u!NtGdiDdDDIGetCachedHybridQueryValue` in `dxgi/hybrid.rs` for hybrid GPUs), `--install`, `--stop` / `--uninstall`, and `--terminal` (user-session helper). Tray and SYSTEM host communicate over secured named pipes (`airhand-plus-host-<sid>`, `airhand-plus-clip-<sid>`). On the active physical console session, desktop input attaches a shared USB HID keyboard/mouse via `airhand-dock` (`usbip-win2`) on handshake confirmation and falls back to tagged `SendInput` during startup, missing drivers, local input blocking, Unicode text, or multi-monitor absolute moves (`host/input/windows.rs`).
 
 ### Virtual display, privacy mode, keeping the screen on
 
 - **Power & wake**: Windows holds `PowerRequestDisplayRequired` + `PowerRequestSystemRequired`; macOS holds IOKit assertions (`PreventUserIdleDisplaySleep`/`PreventUserIdleSystemSleep`/`PreventSystemSleep`), wakes displays via `IOPMAssertionDeclareUserActivity`, and reopens capture on `CGSSessionScreenIsLocked` changes.
 - **Virtual display**: Windows uses MttVDD (`ROOT\AIRHANDPLUSVIRTUALDISPLAY\0000`) driven by `plan.rs` (`QueryDisplayConfig` + `CM_Locate_DevNodeW` disconnect verification) for monitor-off fallback and custom displays. macOS creates `CGVirtualDisplay*` (`mac.rs`/`mac.m`) mirrored before lid close (with child-process `ModeWatch` enforcing HiDPI mode) and standalone on headless Macs.
-- **Privacy & screen lock on exit**: Windows sets a VDD-only `SetDisplayConfig` (never `SDC_SAVE_TO_DATABASE`; crash flag in `HKLM\SOFTWARE\AirhandPlus\VirtualDisplay`) + LL input hooks (`block.rs`); macOS uses 0-gamma tables + excluded black windows + `CGEventTap` (`curtain.rs`/`curtain.m`). On disconnect (or 30 s after drop, cancelled early by local input), `ending.rs` **locks the screen first** (`LockWorkStation` / `SACLockScreenImmediate` / `loginctl`) then restores displays.
+- **Privacy & screen lock on exit**: Windows 10 2004+ defaults to privacy screen (`privacy_saver = true`, `saver.rs`/`saver/cover.rs` topmost click-through per-monitor windows with `WDA_EXCLUDEFROMCAPTURE` verified before show, returning `on` only once hooks + all covers compose, falling back to `starting` on secure desktop, tray-decoded PNG written only to fixed `airhand-privacy.png`); physical display isolation (`privacy_saver = false`) keeps only VDD on the desktop (`SetDisplayConfig` without `SDC_SAVE_TO_DATABASE`; crash flag in `HKLM\SOFTWARE\AirhandPlus\VirtualDisplay`). Both methods block local input via shared LL hooks (`block.rs`) by default; only with privacy screen + opt-in `privacy_saver_usb = true`, `saver.rs` drops hooks on the ordinary user desktop while connected with ready USB HID (`input::usb_ready()`) and reports `PrivacyState::ScreenOnly`, restoring hooks on disconnect/reconnect/secure desktop (held controls still release on their original path). macOS uses 0-gamma tables + excluded black windows + `CGEventTap` (`curtain.rs`/`curtain.m`). On disconnect (or 30 s after drop, cancelled early by local input), `ending.rs` **locks the screen first** (`LockWorkStation` / `SACLockScreenImmediate` / `loginctl`) then restores displays/covers.
 
 ## Video
 
-Event-driven capture paced by capture timestamps (`pace.rs`) with up to 8 still-screen refinement frames (200 ms after idle). Windows uses zero-copy D3D11→NV12→MF; macOS passes SCK NV12 `CVPixelBuffer` directly; Linux/SW uses `fast_image_resize` + `yuvutils-rs`. Rate control (`airhand_link::flow`) caps in-flight bytes to `bitrate × (base_RTT + 50 ms)` (≤32 frames, 4 MiB), drops bitrate 15% on >30 ms queue or policing/loss (arrival time includes retransmission wait in `merge.rs`; pauses growth >2% loss, cuts >10% loss), and terminates frozen sessions after 20 s unacked. Controller Worker decodes in WebCodecs (`optimizeForLatency`) to a `desynchronized` canvas with optional WebGL2 Catmull-Rom + luma CAS (`enhance.ts`) and 10-byte binary ACKs (8 ms coalescing).
+Event-driven capture paced by capture timestamps (`pace.rs`) with up to 8 still-screen refinement frames (200 ms after idle). Windows uses zero-copy D3D11→NV12→MF; macOS passes SCK NV12 `CVPixelBuffer` directly; Linux/SW uses `fast_image_resize` + `yuvutils-rs`. Rate control (`airhand_link::flow`) caps in-flight bytes to `bitrate × (base_RTT + 50 ms)` (≤32 frames, 4 MiB), drops bitrate 15% on >30 ms queue or policing/loss (arrival time includes retransmission wait in `merge.rs`; pauses growth >2% loss, cuts >10% loss), and terminates frozen sessions after 20 s unacked. Controller Worker decodes in WebCodecs (`optimizeForLatency`) to a `desynchronized` canvas with optional WebGL2 Catmull-Rom + luma CAS (`enhance.ts`) and 10-byte binary ACKs (8 ms coalescing). Background sessions without popout windows cap at 5 fps with a proportionally scaled bitrate limit (100 kbps min) and restore saved quality when visible again.
 
 ## Audio
 
-48 kHz stereo Opus (96 kbps, 20 ms, silent suppression) over QUIC datagrams with 2× RED copies (16 KiB send buffer, 40 ms max wait) and adaptive jitter buffer (~40 ms baseline, ±1–2% clock-drift resampling). Only the active focused tab plays/captures audio.
+48 kHz stereo Opus (96 kbps, 20 ms, silent suppression) over QUIC datagrams with 2× RED copies (16 KiB send buffer, 40 ms max wait) and adaptive jitter buffer (~40 ms baseline, ±1–2% clock-drift resampling). The console Worker probes WebCodecs and falls back per-direction to bundled `libopus-wasm` when unavailable or failing at runtime (`opus.ts`, buffering up to 100 ms during warmup). Only the active focused tab plays/captures audio. **Mute host speakers** holds an independent host output mute lease (restored when the last lease drops): while muted, Windows switches capture to pre-master-volume WASAPI process loopback (excluding Airhand Plus's process tree), PulseAudio mixes per-sink-input monitor streams, and PipeWire/macOS keep using the sink monitor / ScreenCaptureKit.
 
 ### Microphone
 
-48 kHz mono Opus (32 kbps, AEC/NS/AGC) in the console Worker (`mic.ts`, `mic-worklet.ts`, `mic-encoder.ts`) → binary WS → RED datagrams → `MicSink` (60 ms buffer, 40 ms device queue). Host uses `Airhand Plus Microphone`: UAC 1.0 USB device (`airhand-dock` + `usbip-win2`) on Windows, `CATapMuted` Core Audio tap on macOS 14.2+, or PipeWire `Audio/Source` on Linux.
+48 kHz mono Opus (32 kbps, AEC/NS/AGC) in the console Worker (`mic.ts`, `mic-worklet.ts`, `mic-encoder.ts` via WebCodecs or `libopus-wasm`) → binary WS → RED datagrams → `MicSink` (60 ms buffer, 40 ms device queue). Host uses `Airhand Plus Microphone`: UAC 1.0 USB device (`airhand-dock` + `usbip-win2`) on Windows, `CATapMuted` Core Audio tap on macOS 14.2+, or PipeWire `Audio/Source` on Linux.
 
 ## Gamepads
 
@@ -108,4 +116,4 @@ Lazy copy-on-paste (`airhand_proto::files`, `airhand_link::files`): `Offer` (bul
 
 ## Files on disk
 
-Desktop stores persistent config/keys/devices solely in `config.toml`; runtime logs go to stderr / `OutputDebugString`. No WebView spawns until console opens (ephemeral private data dir cleaned on exit/startup). Single-instance locks use kernel objects (mutex / abstract Unix socket / Mach port). Linux runtime icons/GStreamer cache/FUSE live under `$XDG_RUNTIME_DIR`. Web console stores HTTPS cert in `web/data/` and browser tokens in RAM (`HttpOnly` cookie).
+Desktop stores persistent config/keys/devices solely in `config.toml` (with Windows optional custom privacy image saved alongside as `airhand-privacy.png`); runtime logs go to stderr / `OutputDebugString`. No WebView spawns until console opens (ephemeral private data dir cleaned on exit/startup). Single-instance locks use kernel objects (mutex / abstract Unix socket / Mach port). Linux runtime icons/GStreamer cache/FUSE live under `$XDG_RUNTIME_DIR`. Web console stores HTTPS cert in `web/data/` and browser tokens in RAM (`HttpOnly` cookie).

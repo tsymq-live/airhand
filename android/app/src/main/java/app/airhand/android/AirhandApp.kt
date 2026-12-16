@@ -1,6 +1,11 @@
 package app.airhand.android
 
 import android.app.Application
+import android.app.LocaleManager
+import android.content.res.Resources
+import android.os.Build
+import android.os.LocaleList
+import app.airhand.android.data.AppLanguage
 import android.app.UiModeManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -64,6 +69,10 @@ class AirhandApp : Application() {
 
     val terminal: StateFlow<TerminalSession?> = _terminal.asStateFlow()
 
+    private val _terminals = MutableStateFlow<List<TerminalSession>>(emptyList())
+
+    val terminals: StateFlow<List<TerminalSession>> = _terminals.asStateFlow()
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
@@ -72,6 +81,7 @@ class AirhandApp : Application() {
         instance = this
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
         settings = SettingsStore(this)
+        restoreLanguage()
         account = app.airhand.android.data.AccountManager(this, settings)
         devices = DeviceStore(this)
         hostCodes = HostCodeStore(this)
@@ -109,21 +119,63 @@ class AirhandApp : Application() {
         appScope.launch { account.restore() }
     }
 
+    /** Android 13 起只读写系统的应用语言，不能用当前显示的语言推断是否选了「跟随系统」。 */
+    var language: AppLanguage
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            AppLanguage.of(getSystemService(LocaleManager::class.java)!!.applicationLocales[0]?.language)
+        } else settings.value.language
+        set(value) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                getSystemService(LocaleManager::class.java)!!.applicationLocales = LocaleList.forLanguageTags(value.tag)
+            } else {
+                settings.update { it.copy(language = value) }
+                updateLanguageResources()
+                HostService.refreshNotification()
+            }
+        }
+
+    private fun restoreLanguage() {
+        val saved = settings.value.language
+        if (saved == AppLanguage.SYSTEM) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // 系统升级后只迁移一次，系统里已经选过的语言优先。
+            if (getSystemService(LocaleManager::class.java)!!.applicationLocales.isEmpty) language = saved
+            settings.update { it.copy(language = AppLanguage.SYSTEM) }
+        } else {
+            updateLanguageResources()
+        }
+    }
+
+    /** 旧版 Android 只覆盖语言，不固定屏幕方向、字号、深色模式等其它配置。 */
+    internal fun languageOverride(): Configuration? {
+        val language = settings.value.language
+        if (language == AppLanguage.SYSTEM) return null
+        return Configuration().apply { setLocales(LocaleList.forLanguageTags(language.tag)) }
+    }
+
+    // Activity 外的提示（如终端、文件通知）也使用选中的语言。
+    @Volatile private var languageResources: Resources? = null
+    override fun getResources(): Resources = languageResources ?: super.getResources()
+
+    private fun updateLanguageResources() {
+        languageResources = languageOverride()?.let { createConfigurationContext(it).resources }
+    }
+
     fun startSession(
         code: String,
-        viewOnly: Boolean,
+        mode: RemoteSession.Mode,
         pairing: String? = null,
         hostKey: String? = null,
         resume: String? = null,
     ): RemoteSession {
-        android.util.Log.i("airhand", "connecting to $code${if (viewOnly) " (view only)" else ""}")
+        android.util.Log.i("airhand", "connecting to $code ($mode)")
         _session.value?.close()
         val saved = devices.get(code)
         val s = RemoteSession(
             this,
             code,
             resume ?: saved?.resume,
-            viewOnly,
+            mode,
             hostKey ?: saved?.hostKey,
             pairing,
         )
@@ -144,16 +196,22 @@ class AirhandApp : Application() {
         resume: String? = null,
     ): TerminalSession {
         android.util.Log.i("airhand", "opening a terminal on $code")
-        _terminal.value?.close()
+        _terminals.value.find { it.code == code }?.let { endTerminal(it) }
         val s = TerminalSession(this, code, pairing, hostKey, resume)
+        _terminals.value += s
         _terminal.value = s
         s.start()
         return s
     }
 
-    fun endTerminal(s: TerminalSession? = _terminal.value) {
-        s?.close()
-        if (s != null && _terminal.value === s) _terminal.value = null
+    fun selectTerminal(s: TerminalSession) {
+        if (s in _terminals.value) _terminal.value = s
+    }
+
+    fun endTerminal(s: TerminalSession) {
+        s.close()
+        _terminals.value -= s
+        if (_terminal.value === s) _terminal.value = null
     }
 
     fun forgetPaired() {
@@ -172,7 +230,7 @@ class AirhandApp : Application() {
         }
         if (old.server != now.server || old.fingerprint != now.fingerprint || old.deviceName != now.deviceName || trustReset) {
             endSession()
-            endTerminal()
+            _terminals.value.forEach { endTerminal(it) }
             controller.restart()
             HostService.restartIfRunning(this)
         }

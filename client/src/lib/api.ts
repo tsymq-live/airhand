@@ -37,6 +37,15 @@ export interface DisplayInfo {
   primary: boolean;
 }
 
+export interface AppWindow {
+  id: number;
+  title: string;
+  width: number;
+  height: number;
+}
+
+export type ApplicationState = "choose" | "closed" | "locked" | "active" | "inactive" | "minimized" | "failed";
+
 export interface StreamView {
   display: number;
   maxShort: number;
@@ -69,6 +78,7 @@ export type Problem =
   | { kind: "pairingUnavailable" }
   | { kind: "peerIncompatible"; peer: number; ours: number }
   | { kind: "terminalUnavailable" }
+  | { kind: "applicationUnavailable" }
   | { kind: "hostEnded" }
   | { kind: "hostUnresponsive" }
   | { kind: "kicked" }
@@ -190,6 +200,9 @@ export interface ConnectOptions {
   view?: StreamView[];
   privacy?: boolean;
   terminal?: boolean;
+  application?: boolean;
+  /** 仅观看：从握手开始就不接受任何远程操作。 */
+  viewOnly?: boolean;
   virtualDisplay?: VirtualDisplayConfig;
   nativeDecode?: Codec[];
 }
@@ -237,7 +250,7 @@ export type MicState =
   | "preparing"
   | "noDriver";
 
-export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed";
+export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed" | "screenOnly";
 
 export type VirtualDisplayState = "unavailable" | "off" | "starting" | "on" | "failed";
 
@@ -273,6 +286,7 @@ export type SessionEvent =
       actions: SystemAction[];
     }
   | { type: "displays"; displays: DisplayInfo[]; current: number; shown: number[] }
+  | { type: "applications"; state: ApplicationState; windows: AppWindow[]; firstSeq: number }
   | {
       type: "stats";
       fps: number;
@@ -283,11 +297,13 @@ export type SessionEvent =
       width: number;
       height: number;
       frames: number;
+      /** 被控端当前是否选用直连传输画面和声音，静止画面也会更新 */
       direct: boolean;
     }
   | { type: "encoder"; stream: number; codec: Codec; name: string; hardware: boolean; width: number; height: number }
   | { type: "notice"; notice: RemoteNotice }
   | { type: "clipboard"; text: string }
+  | { type: "hostMute"; on: boolean; failed: boolean }
   | { type: "mic"; state: MicState; detail: string | null }
   | { type: "privacy"; state: PrivacyState; detail: string | null }
   | { type: "virtualDisplay"; state: VirtualDisplayState; display: number | null; width: number; height: number; detail: string | null }
@@ -356,8 +372,10 @@ export type Command =
   | { cmd: "settings"; sid: number; settings: QualitySettings }
   | { cmd: "keyframe"; sid: number; stream?: number }
   | { cmd: "display"; sid: number; index: number }
+  | { cmd: "application"; sid: number; window: number | null }
   | { cmd: "view"; sid: number; streams: StreamView[] }
   | { cmd: "audio"; sid: number; enabled: boolean }
+  | { cmd: "hostMute"; sid: number; on: boolean }
   | { cmd: "mic"; sid: number; enabled: boolean }
   | { cmd: "privacy"; sid: number; on: boolean }
   | { cmd: "virtualDisplay"; sid: number; on: boolean; width?: number; height?: number }
@@ -507,6 +525,7 @@ export interface SecuritySettingsView {
   lockOnEnd: boolean;
   remoteTerminal: boolean;
   privacyMode: boolean;
+  privacyOnStart: boolean;
   pairingUpdatedAt: number;
 }
 
@@ -523,6 +542,7 @@ export interface SecuritySettingsPatch {
   lockOnEnd: boolean;
   remoteTerminal: boolean;
   privacyMode: boolean;
+  privacyOnStart: boolean;
 }
 
 export interface LockVerifyResult {
@@ -597,12 +617,25 @@ export interface HostControllerView {
   ip: string;
   safety: string | null;
   terminal: boolean;
+  application?: boolean;
+  viewOnly: boolean;
 }
 
 export interface HostPermissionsView {
   screen: boolean;
   input: boolean;
 }
+
+export interface PrivacySettings {
+  saver: boolean;
+  saverUsb?: boolean | null;
+  image: boolean;
+  revision: number;
+  failed: boolean;
+  vddUsable?: boolean;
+}
+
+export type PrivacySettingsChange = { saver: boolean } | { saverUsb: boolean } | { image: string | null };
 
 export interface HostRuntimeView {
   code: number | null;
@@ -621,6 +654,7 @@ export interface HostRuntimeView {
   preventSleep: boolean | null;
   pauseAwdl: boolean | null;
   supportsPrivacyMode: boolean;
+  privacySettings?: PrivacySettings | null;
   permissions?: HostPermissionsView | null;
   windowsToGo?: boolean;
   canUninstall?: boolean;
@@ -659,6 +693,7 @@ export interface ClientSettingsBackend {
   setKeyboard(keyboard: KeyboardSettings): Promise<KeyboardSettings>;
   setGamepad(gamepad: GamepadSettings): Promise<GamepadSettings>;
   setSecurity?(patch: SecuritySettingsPatch): Promise<SecuritySettingsView>;
+  setPrivacyMethod?(change: PrivacySettingsChange): Promise<void>;
   setLockPassword(currentPassword: string | null, newPassword: string | null): Promise<SecuritySettingsView>;
   verifyLockPassword(password: string): Promise<LockVerifyResult>;
   lockApp?(): Promise<boolean>;
@@ -923,6 +958,8 @@ export interface RemoteOpenRequest {
     name?: string;
     os?: string;
     overrideQuality?: boolean;
+    viewOnly?: boolean;
+    application?: boolean;
   };
 }
 

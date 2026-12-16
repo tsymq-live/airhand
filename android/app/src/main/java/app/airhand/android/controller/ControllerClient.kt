@@ -9,13 +9,16 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.core.Native
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
+import app.airhand.android.data.SavedDevice
 import app.airhand.android.data.SettingsStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
@@ -39,6 +42,41 @@ class ControllerClient(private val settings: SettingsStore) {
     private val _hostOnline = MutableSharedFlow<String>(extraBufferCapacity = 16)
 
     val hostOnline: SharedFlow<String> = _hostOnline.asSharedFlow()
+
+    private val _pendingActions = MutableStateFlow<Set<String>>(emptySet())
+    val pendingActions: StateFlow<Set<String>> = _pendingActions.asStateFlow()
+
+    /** 与桌面和终端会话互不影响。即使页面重建，同一设备也只能有一个操作在途。 */
+    suspend fun deviceAction(
+        code: String,
+        hostKey: String?,
+        resume: String?,
+        action: DeviceAction,
+    ): Problem? {
+        if (hostKey.isNullOrBlank()) return Problem("pairingRequired")
+        val h = synchronized(lock) {
+            if (handle == 0L || server.value != ServerState.Connected) return Problem("notConnected")
+            if (code in _pendingActions.value) return Problem("hostBusy")
+            _pendingActions.value += code
+            acquire()
+            handle
+        }
+        return try {
+            withContext(Dispatchers.IO) {
+                val cmd = Commands.deviceAction(code, hostKey, resume, action)
+                val reply = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }.getOrNull()
+                DeviceAction.problem(reply)
+            }
+        } finally {
+            synchronized(lock) {
+                _pendingActions.value -= code
+                release()
+            }
+        }
+    }
+
+    suspend fun deviceAction(device: SavedDevice, action: DeviceAction): Problem? =
+        deviceAction(device.code, device.hostKey, device.resume, action)
 
     @Volatile var authTokenProvider: (() -> String?)? = null
     @Volatile var onServerMeta: ((apiUrl: String?, userId: String?, username: String?) -> Unit)? = null

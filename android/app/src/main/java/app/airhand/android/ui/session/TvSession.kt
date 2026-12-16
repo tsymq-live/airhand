@@ -27,7 +27,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.SportsEsports
-import androidx.compose.material.icons.outlined.VideoSettings
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Info
@@ -81,7 +80,9 @@ import app.airhand.android.data.ScaleMode
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.phone.presetName
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.tv.TvQualityDialog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.roundToInt
 
 @Composable
@@ -104,10 +105,26 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
     var hint by remember { mutableStateOf(true) }
     var confirmExit by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
+    val failedDecoder by session.decoderFailure.collectAsState()
+    LaunchedEffect(failedDecoder) {
+        failedDecoder?.let {
+            val next = session.quality.value.codec
+            toast = if (it == next) ctx.getString(R.string.decoder_failed, it.label)
+            else ctx.getString(R.string.decoder_fallback, it.label, next.label)
+        }
+    }
     val root = remember { FocusRequester() }
 
-    LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
-    LaunchedEffect(tvScale) { view.scaleMode = tvScale }
+    LaunchedEffect(view, video, current, phase, tvScale) {
+        view.setTvScale(tvScale)
+        video?.let { view.setVideoSize(it.first, it.second) }
+        if (tvScale == ScaleMode.AUTO && phase == RemoteSession.Phase.Live && video != null) {
+            view.videoSurface.collectLatest { source ->
+                if (source == null) view.setTvScale(ScaleMode.AUTO)
+                else watchTvCrop(source) { view.setTvScale(ScaleMode.AUTO, it) }
+            }
+        }
+    }
     LaunchedEffect(phase, video) {
         if (phase == RemoteSession.Phase.Live && video != null) {
             hint = true
@@ -278,7 +295,7 @@ private fun InfoBar(session: RemoteSession, name: String, modifier: Modifier) {
         stats?.let { "${it.fps.roundToInt()} fps" },
         stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
         stats?.let { "%.1f Mbps".format(it.kbps / 1000) },
-        stats?.takeIf { it.width > 0 }?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
+        stats?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
         safety?.let { stringResource(R.string.session_safety, it) },
     )
     Text(
@@ -302,6 +319,7 @@ private fun TvMenu(
     onDisconnect: () -> Unit,
 ) {
     val audioOn by session.audioOn.collectAsState()
+    val hostMute by session.hostMute.collectAsState()
     val avSyncOn by session.avSyncOn.collectAsState()
     val displays by session.displays.collectAsState()
     val current by session.currentDisplay.collectAsState()
@@ -312,8 +330,6 @@ private fun TvMenu(
     val prefH by session.virtualHeight.collectAsState()
     val q by session.quality.collectAsState()
     val hello by session.hello.collectAsState()
-    val app = AirhandApp.instance
-    val settings by app.settings.flow.collectAsState()
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         delay(50)
@@ -335,6 +351,13 @@ private fun TvMenu(
             stringResource(if (audioOn) R.string.on else R.string.off),
             Modifier.focusRequester(first),
         ) { session.setAudio(!audioOn) }
+        hostMute?.let { mute ->
+            TvMenuItem(
+                Icons.AutoMirrored.Outlined.VolumeOff,
+                stringResource(R.string.host_mute),
+                stringResource(if (mute.failed) R.string.host_mute_failed else if (mute.on) R.string.on else R.string.off),
+            ) { session.setHostMute(!mute.on) }
+        }
         TvMenuItem(Icons.Outlined.Sync, stringResource(R.string.av_sync), stringResource(if (avSyncOn) R.string.on else R.string.off)) {
             session.setAvSync(!avSyncOn)
         }
@@ -362,21 +385,22 @@ private fun TvMenu(
                 }
             }
         }
-        val preset = Preset.match(q) ?: Preset.DEFAULT
-        TvMenuItem(Icons.Outlined.HighQuality, stringResource(R.string.menu_quality), presetName(preset)) {
-            val next = Preset.entries[(Preset.entries.indexOf(preset) + 1) % Preset.entries.size]
-            session.setQuality(next.quality(q.codec))
-        }
-        if (hello != null) {
-            val usable = session.usableCodecs().reversed()
-            val prefCodec by session.preferredCodec.collectAsState()
-            val chosen = Codec.fromWire(prefCodec)?.takeIf { it in usable }
-            val choices = listOf<Codec?>(null) + usable
-            TvMenuItem(
-                Icons.Outlined.VideoSettings,
-                stringResource(R.string.codec),
-                chosen?.label ?: stringResource(R.string.codec_auto_value, q.codec.label),
-            ) { session.setCodec(choices[(choices.indexOf(chosen) + 1) % choices.size]) }
+        var showQuality by remember { mutableStateOf(false) }
+        val prefCodec by session.preferredCodec.collectAsState()
+        TvMenuItem(
+            Icons.Outlined.HighQuality,
+            stringResource(R.string.menu_quality),
+            Preset.match(q)?.let { presetName(it) } ?: stringResource(R.string.quality_custom),
+        ) { showQuality = true }
+        if (showQuality) {
+            TvQualityDialog(
+                q = q,
+                preferred = Codec.fromWire(prefCodec),
+                available = if (hello != null) session.usableCodecs() else emptyList(),
+                onQuality = session::setQuality,
+                onCodec = session::setCodec,
+                onDismiss = { showQuality = false },
+            )
         }
         val curScale by session.tvScale.collectAsState()
         TvMenuItem(Icons.Outlined.AspectRatio, stringResource(R.string.tv_scale), scaleName(curScale)) {
@@ -410,6 +434,7 @@ private fun TvMenu(
 @Composable
 fun scaleName(m: ScaleMode): String = stringResource(
     when (m) {
+        ScaleMode.AUTO -> R.string.tv_scale_auto
         ScaleMode.FIT -> R.string.tv_scale_fit
         ScaleMode.FILL -> R.string.tv_scale_fill
         ScaleMode.STRETCH -> R.string.tv_scale_stretch

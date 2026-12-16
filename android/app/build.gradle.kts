@@ -3,7 +3,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appVersion = "0.5.0"
+val appVersion = "0.6.0"
 
 val appVersionCode: Int = run {
     val m = requireNotNull(Regex("""(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?""").matchEntire(appVersion)) {
@@ -92,6 +92,10 @@ android {
         compose = true
         buildConfig = true
     }
+    // 应用内可以离线切换语言，即使从 App Bundle 安装也要带上完整的中英文资源。
+    bundle {
+        language { enableSplit = false }
+    }
     if (prebuiltJniLibs != null) {
         sourceSets["main"].jniLibs.directories.add(prebuiltJniLibs.absolutePath)
     }
@@ -118,6 +122,8 @@ android {
                 .withPropertyName("protocolFixture").withPathSensitivity(PathSensitivity.RELATIVE)
             test.inputs.files(fileTree("src/main/res") { include("values*/strings.xml") })
                 .withPropertyName("strings").withPathSensitivity(PathSensitivity.RELATIVE)
+            test.inputs.file("src/main/res/xml/locales_config.xml")
+                .withPropertyName("localesConfig").withPathSensitivity(PathSensitivity.RELATIVE)
         }
     }
 }
@@ -153,42 +159,10 @@ val cargoBuild = tasks.register<CargoNdk>("cargoBuild") {
     commandLine(args)
 }
 
-abstract class SyncTerminalAssets : Sync() {
-    @get:OutputDirectory abstract val assetsDir: DirectoryProperty
-}
-
-val terminalAssets = tasks.register<SyncTerminalAssets>("terminalAssets") {
-    description = "Copies the remote terminal page (client/mobile-terminal) and xterm.js into the app's assets"
-    group = "build"
-    val client = rootProject.file("../client")
-    val xterm = client.resolve("node_modules/@xterm")
-    val required = listOf(
-        xterm.resolve("xterm/lib/xterm.js"),
-        xterm.resolve("xterm/css/xterm.css"),
-        xterm.resolve("addon-unicode11/lib/addon-unicode11.js"),
-    )
-    assetsDir.set(layout.buildDirectory.dir("generated/terminalAssets"))
-    into(assetsDir)
-    into("terminal") {
-        from(client.resolve("mobile-terminal")) { include("*.html", "*.js") }
-        from(required)
-    }
-    filesMatching("**/*.js") { filter { line -> if (line.startsWith("//# sourceMappingURL=")) "" else line } }
-    doFirst {
-        val missing = required.filter { !it.isFile }
-        if (missing.isNotEmpty()) {
-            throw GradleException(
-                "The remote terminal page needs xterm.js from client/node_modules: run `npm ci` in client/ first (missing ${missing.joinToString()})",
-            )
-        }
-    }
-}
-
 androidComponents.onVariants { variant ->
     if (prebuiltJniLibs == null) {
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuild, CargoNdk::jniLibs)
     }
-    variant.sources.assets?.addGeneratedSourceDirectory(terminalAssets, SyncTerminalAssets::assetsDir)
 }
 
 dependencies {

@@ -69,9 +69,9 @@ Access via `http://localhost:8090` locally or `https://<host>:8090` remotely (We
 
 ## Images and upgrades
 
-Multi-arch (`linux/amd64`, `linux/arm64`) images on GHCR: `ghcr.io/tsymq-live/airhand-plus-server` (`docker-compose.yml`) and `ghcr.io/tsymq-live/airhand-plus-web` (`web/docker-compose.yml`). Tagged by full version (`0.5.0`, `0.5.0-rc.1`), minor (`0.5`), and `latest`.
+Multi-arch (`linux/amd64`, `linux/arm64`) images on GHCR: `ghcr.io/tsymq-live/airhand-plus-server` (`docker-compose.yml`) and `ghcr.io/tsymq-live/airhand-plus-web` (`web/docker-compose.yml`). Tagged by full version (`0.6.0`, `0.6.0-rc.1`), minor (`0.6`), and `latest`.
 
 - **Upgrade** (back up relay `data/` first): `docker compose pull && docker compose up -d`
-- **Pin version**: set `AIRHAND_VERSION=0.5.0` in `.env` (`web/.env` for web console)
+- **Pin version**: set `AIRHAND_VERSION=0.6.0` in `.env` (`web/.env` for web console)
 - **Build from source**: `docker compose up -d --build`
 - **Direct Docker run**: `docker run -d --name airhand-plus-server --restart unless-stopped -p 4433:4433/udp -p 8091:8091/tcp -v "$PWD/data:/data" ghcr.io/tsymq-live/airhand-plus-server:latest`

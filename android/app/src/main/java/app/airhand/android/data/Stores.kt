@@ -145,11 +145,24 @@ enum class TouchMode(val id: String) {
     }
 }
 
-enum class ScaleMode(val id: String) {
-    FIT("fit"), FILL("fill"), STRETCH("stretch");
+/** 与 res/xml/locales_config.xml 一致。空标签表示跟随系统，不是固定用系统当前的语言。 */
+enum class AppLanguage(val tag: String) {
+    SYSTEM(""), ENGLISH("en"), CHINESE("zh-CN");
 
     companion object {
-        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: FIT
+        fun of(tag: String?) = when (tag?.substringBefore('-')) {
+            "en" -> ENGLISH
+            "zh" -> CHINESE
+            else -> SYSTEM
+        }
+    }
+}
+
+enum class ScaleMode(val id: String) {
+    AUTO("auto"), FIT("fit"), FILL("fill"), STRETCH("stretch");
+
+    companion object {
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO
     }
 }
 
@@ -168,12 +181,14 @@ data class Settings(
     val trustedFp: String = "",
     val trustedHosts: Map<String, String> = emptyMap(),
     val deviceName: String = "",
+    /** Android 12 及以下的界面语言；Android 13 起由系统保存。 */
+    val language: AppLanguage = AppLanguage.SYSTEM,
     val preset: String = "balanced",
     val touchMode: TouchMode = TouchMode.AUTO,
     val audio: Boolean = true,
     val avSync: Boolean = false,
     val codec: String = "",
-    val tvScale: ScaleMode = ScaleMode.FIT,
+    val tvScale: ScaleMode = ScaleMode.AUTO,
     val navKeys: Boolean = true,
     val showStats: Boolean = false,
     val autoRotate: Boolean = false,
@@ -190,7 +205,10 @@ data class Settings(
     val updateChannel: UpdateChannel = UpdateChannel.STABLE,
     val checkUpdates: Boolean = true,
     val terminalFont: Int = TERMINAL_FONT_DEFAULT,
+    val terminalAutoKeyboard: Boolean = false,
+    val terminalHaptics: Boolean = true,
     val preferTerminal: Boolean = false,
+    val preferViewOnly: Boolean = false,
     val floatingBall: Boolean = false,
     val virtualScrollbar: Boolean = true,
     val virtualMouseButtons: Boolean = true,
@@ -231,6 +249,7 @@ data class Settings(
             },
         )
         .put("deviceName", deviceName)
+        .put("language", language.tag.ifEmpty { null })
         .put("preset", preset)
         .put("touchMode", touchMode.id)
         .put("audio", audio)
@@ -253,7 +272,10 @@ data class Settings(
         .put("updateChannel", updateChannel.id)
         .put("checkUpdates", checkUpdates)
         .put("terminalFont", terminalFont)
+        .put("terminalAutoKeyboard", terminalAutoKeyboard)
+        .put("terminalHaptics", terminalHaptics)
         .put("preferTerminal", preferTerminal)
+        .put("preferViewOnly", preferViewOnly)
         .put("floatingBall", floatingBall)
         .put("virtualScrollbar", virtualScrollbar)
         .put("virtualMouseButtons", virtualMouseButtons)
@@ -297,6 +319,7 @@ data class Settings(
                 trustedFp = trustedFp,
                 trustedHosts = parsedHosts,
                 deviceName = o.optString("deviceName", ""),
+                language = AppLanguage.of(o.optStringOrNull("language")),
                 preset = o.optString("preset", d.preset),
                 touchMode = TouchMode.of(o.optStringOrNull("touchMode")),
                 audio = o.optBoolean("audio", d.audio),
@@ -320,7 +343,10 @@ data class Settings(
                 checkUpdates = o.optBoolean("checkUpdates", d.checkUpdates),
                 terminalFont = o.optInt("terminalFont", d.terminalFont)
                     .takeIf { it in TERMINAL_FONT_MIN..TERMINAL_FONT_MAX } ?: d.terminalFont,
+                terminalAutoKeyboard = o.optBoolean("terminalAutoKeyboard", d.terminalAutoKeyboard),
+                terminalHaptics = o.optBoolean("terminalHaptics", d.terminalHaptics),
                 preferTerminal = o.optBoolean("preferTerminal", d.preferTerminal),
+                preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
                 floatingBall = o.optBoolean("floatingBall", d.floatingBall),
                 virtualScrollbar = o.optBoolean("virtualScrollbar", d.virtualScrollbar),
                 virtualMouseButtons = o.optBoolean("virtualMouseButtons", d.virtualMouseButtons),
@@ -445,7 +471,7 @@ data class DevicePrefs(
 
     companion object {
         private val TOUCH_MODES = setOf("trackpad", "touch")
-        private val TV_SCALES = setOf("fit", "fill", "stretch")
+        private val TV_SCALES = setOf("auto", "fit", "fill", "stretch")
 
         private fun optRoundedInt(o: JSONObject, key: String): Int? {
             val n = o.opt(key) as? Number ?: return null

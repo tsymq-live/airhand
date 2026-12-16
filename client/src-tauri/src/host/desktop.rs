@@ -114,6 +114,21 @@ pub fn input_is_secure() -> bool {
     }
 }
 
+pub fn user_desktop() -> bool {
+    unsafe {
+        let Ok(input) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS)
+        else {
+            return false;
+        };
+        let target = name(input);
+        let _ = CloseDesktop(input);
+        target
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("Default"))
+            && current_name() == target
+    }
+}
+
 fn open_input_desktop_for_follow() -> windows::core::Result<HDESK> {
     match unsafe {
         OpenInputDesktop(

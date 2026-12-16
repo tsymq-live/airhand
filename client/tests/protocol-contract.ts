@@ -37,6 +37,11 @@ export const contract = {
       "sid": 3
     },
     {
+      "cmd": "application",
+      "sid": 3,
+      "window": 7
+    },
+    {
       "cmd": "view",
       "sid": 3,
       "streams": [
@@ -53,6 +58,11 @@ export const contract = {
     {
       "cmd": "audio",
       "enabled": true,
+      "sid": 3
+    },
+    {
+      "cmd": "hostMute",
+      "on": true,
       "sid": 3
     },
     {

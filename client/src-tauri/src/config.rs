@@ -12,7 +12,7 @@
 //!   马上生效：被控端和控制台用新的设置重新连接，见 [`watch_link`]）；还保存着服务器分配的控制码
 //!   （固定不变，见 `airhand_proto::signal` 的"固定控制码"）、控制台的"我的设备"（见 [`crate::devices`]），
 //!   Windows 上还有开机自动启动（macOS 上是登录时自动启动的记录，见 [`autostart_default_pending`]），
-//!   托盘菜单、控制台里选的界面语言（`language`，见 [`crate::i18n`]），托盘菜单里切换的结束远程后锁屏（`lock_on_end`）、允许远程终端（`remote_terminal`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS），
+//!   托盘菜单、控制台里选的界面语言（`language`，见 [`crate::i18n`]），托盘菜单或设置里切换的结束远程后锁屏（`lock_on_end`，默认关）、允许远程终端（`remote_terminal`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS），
 //!   托盘菜单、控制台里选的更新通道和要不要自动检查更新（`update_channel`、`check_updates`，见 [`crate::update`]）。所有数据都只在这一个文件里。位置（见 [`path`]）：
 //!   * Windows：程序所在目录（安装目录）。为所有用户安装时文件由系统服务里的被控端维护（见 [`crate::winsvc`]），
 //!     托盘进程没有写权限，控制台保存设备时经命名管道交给它写；
@@ -124,13 +124,58 @@ impl HwEncoderPref {
     }
 }
 
+/// 防窥策略。保留旧版的权限开关：即使同时写了自动开启，禁止也优先。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrivacyPolicy {
+    Disabled,
+    #[default]
+    Manual,
+    Automatic,
+}
+
+impl PrivacyPolicy {
+    fn from_doc(doc: &DocumentMut) -> Self {
+        if doc.get("privacy_mode").and_then(Item::as_bool) == Some(false) {
+            Self::Disabled
+        } else if doc.get("privacy_on_start").and_then(Item::as_bool) == Some(true) {
+            Self::Automatic
+        } else {
+            Self::Manual
+        }
+    }
+
+    pub const fn from_flags(privacy_mode: bool, privacy_on_start: bool) -> Self {
+        if !privacy_mode {
+            Self::Disabled
+        } else if privacy_on_start {
+            Self::Automatic
+        } else {
+            Self::Manual
+        }
+    }
+
+    pub const fn is_allowed(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    pub const fn is_automatic(self) -> bool {
+        matches!(self, Self::Automatic)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     pub server: String,
     pub server_fp: String,
     pub autostart: bool,
     pub language: Option<Lang>,
-    pub privacy_mode: bool,
+    pub privacy_policy: PrivacyPolicy,
+    #[cfg(windows)]
+    pub privacy_saver: bool,
+    /// 仅隐私屏保：允许 USB HID 就绪时放开本机键鼠。必须在被控端明确选择。
+    #[cfg(windows)]
+    pub privacy_saver_usb: bool,
     pub lock_on_end: bool,
     pub remote_terminal: bool,
     pub terminal_shell: Option<String>,
@@ -160,8 +205,12 @@ impl Default for Settings {
             server_fp: DEFAULT_SERVER_FP.to_string(),
             autostart: true,
             language: None,
-            privacy_mode: true,
-            lock_on_end: true,
+            privacy_policy: PrivacyPolicy::Manual,
+            #[cfg(windows)]
+            privacy_saver: crate::host::virtual_display::saver::supported(),
+            #[cfg(windows)]
+            privacy_saver_usb: false,
+            lock_on_end: false,
             remote_terminal: true,
             terminal_shell: None,
             prevent_sleep: false,
@@ -269,8 +318,14 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("autostart").and_then(|v| v.as_bool()) {
         s.autostart = v;
     }
-    if let Some(v) = doc.get("privacy_mode").and_then(|v| v.as_bool()) {
-        s.privacy_mode = v;
+    s.privacy_policy = PrivacyPolicy::from_doc(&doc);
+    #[cfg(windows)]
+    if let Some(v) = doc.get("privacy_saver").and_then(|v| v.as_bool()) {
+        s.privacy_saver = v;
+    }
+    #[cfg(windows)]
+    if let Some(v) = doc.get("privacy_saver_usb").and_then(|v| v.as_bool()) {
+        s.privacy_saver_usb = v;
     }
     if let Some(v) = doc.get("lock_on_end").and_then(|v| v.as_bool()) {
         s.lock_on_end = v;
@@ -887,8 +942,16 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("remote_terminal").and_then(Item::as_bool) {
         put_remote_terminal(&mut doc, on);
     }
-    if let Some(on) = old.get("privacy_mode").and_then(Item::as_bool) {
-        put_privacy_mode(&mut doc, on);
+    if old.contains_key("privacy_mode") || old.contains_key("privacy_on_start") {
+        put_privacy_policy(&mut doc, PrivacyPolicy::from_doc(&old));
+    }
+    #[cfg(windows)]
+    if let Some(on) = old.get("privacy_saver").and_then(Item::as_bool) {
+        put_privacy_saver(&mut doc, on);
+    }
+    #[cfg(windows)]
+    if let Some(on) = old.get("privacy_saver_usb").and_then(Item::as_bool) {
+        put_privacy_saver_usb(&mut doc, on);
     }
     if let Some(on) = old.get("prevent_sleep").and_then(Item::as_bool) {
         put_prevent_sleep(&mut doc, on);
@@ -1167,8 +1230,8 @@ fn put_lock_on_end(doc: &mut DocumentMut, on: bool) {
 
 fn lock_on_end_note() -> String {
     tr!(
-        "# 远程控制结束后锁屏（控制端断开；断线的话等它重连 30 秒），防窥模式也随之退出。在托盘菜单\"结束远程后锁屏\"里切换时记下\n",
-        "# Lock the screen when the remote control ends (the controller disconnects; if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode. Saved when you switch \"Lock screen when remote control ends\" in the tray menu\n"
+        "# 远程控制结束后锁屏（控制端断开；断线的话等它重连 30 秒），防窥模式也随之退出。在托盘菜单或设置里切换\"结束远程后锁屏\"时记下\n",
+        "# Lock the screen when the remote control ends (the controller disconnects; if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode. Off by default. Saved when you switch \"Lock screen when remote control ends\" in the tray menu or Settings\n"
     )
 }
 
@@ -1571,24 +1634,64 @@ pub fn save_pairing_state(s: &PairingState) -> Result<()> {
     })
 }
 
-pub fn save_privacy_mode(on: bool) -> Result<()> {
-    save_setting("privacy_mode", toml_edit::value(on), privacy_mode_note)
+pub fn save_privacy_policy(policy: PrivacyPolicy) -> Result<()> {
+    edit(|doc| {
+        put_privacy_policy(doc, policy);
+        Ok(())
+    })
 }
 
-fn put_privacy_mode(doc: &mut DocumentMut, on: bool) {
-    put_setting(
-        doc,
-        "privacy_mode",
-        toml_edit::value(on),
-        privacy_mode_note,
-    );
+fn put_privacy_policy(doc: &mut DocumentMut, policy: PrivacyPolicy) {
+    let allowed = policy.is_allowed();
+    let automatic = policy.is_automatic();
+    put_setting(doc, "privacy_mode", toml_edit::value(allowed), || {
+        tr!(
+            "# 允许防窥模式（设置 → 安全设置）。false 同时禁止手动和自动开启\n",
+            "# Allow privacy mode (Settings → Security). false blocks both manual and automatic activation\n"
+        )
+    });
+    put_setting(doc, "privacy_on_start", toml_edit::value(automatic), || {
+        tr!(
+            "# 每次开始远程桌面控制时自动尝试开启防窥，默认关闭\n",
+            "# Try to start privacy mode when remote desktop control begins. Off by default\n"
+        )
+    });
 }
 
-fn privacy_mode_note() -> String {
-    tr!(
-        "# 允许防窥模式：控制端可在远程会话中开启防窥（被控端黑屏并屏蔽本地键鼠输入）\n",
-        "# Allow privacy mode: controllers can black out this computer's displays and block local input during a session\n"
-    )
+#[cfg(windows)]
+pub fn save_privacy_saver(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_privacy_saver(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_privacy_saver(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "privacy_saver", toml_edit::value(on), || {
+        tr!(
+            "# Windows 防窥方式：true 隐私屏保（Windows 10 2004 起默认），false 物理屏幕隔离（虚拟显示器）。在设置 → 安全设置里切换\n",
+            "# Windows privacy method: true for privacy screen (default since Windows 10 2004), false for physical display isolation (virtual display). Set in Settings → Security\n"
+        )
+    });
+}
+
+#[cfg(windows)]
+pub fn save_privacy_saver_usb(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_privacy_saver_usb(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_privacy_saver_usb(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "privacy_saver_usb", toml_edit::value(on), || {
+        tr!(
+            "# 隐私屏保优先使用 USB HID 键鼠（默认关闭）。使用时本机键盘鼠标也能操作\n",
+            "# Prefer USB HID with the privacy screen (off by default). The local keyboard and mouse also work while in use\n"
+        )
+    });
 }
 
 fn parse_display(doc: &DocumentMut) -> DisplaySettings {
@@ -2854,27 +2957,27 @@ mod tests {
     fn lock_on_end_is_saved() {
         let tpl = template();
         assert!(!tpl.contains("lock_on_end"));
-        assert!(parse(&tpl).unwrap().lock_on_end);
+        assert!(!parse(&tpl).unwrap().lock_on_end);
 
         let mut doc: DocumentMut = tpl.parse().unwrap();
-        put_lock_on_end(&mut doc, false);
+        put_lock_on_end(&mut doc, true);
         let text = doc.to_string();
         let note = lock_on_end_note();
         let note = note.lines().next().unwrap();
         let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("missing {s:?}"));
-        assert!(at(note) < at("lock_on_end = false"));
-        assert!(at("lock_on_end = false") < at("[code]"));
-        assert!(!parse(&text).unwrap().lock_on_end);
-
-        put_lock_on_end(&mut doc, true);
-        let text = doc.to_string();
-        assert_eq!(text.matches(note).count(), 1);
-        assert_eq!(text.matches("lock_on_end = ").count(), 1);
+        assert!(at(note) < at("lock_on_end = true"));
+        assert!(at("lock_on_end = true") < at("[code]"));
         assert!(parse(&text).unwrap().lock_on_end);
 
         put_lock_on_end(&mut doc, false);
+        let text = doc.to_string();
+        assert_eq!(text.matches(note).count(), 1);
+        assert_eq!(text.matches("lock_on_end = ").count(), 1);
+        assert!(!parse(&text).unwrap().lock_on_end);
+
+        put_lock_on_end(&mut doc, true);
         let again = regenerate(Some(&doc.to_string())).unwrap().to_string();
-        assert!(!parse(&again).unwrap().lock_on_end);
+        assert!(parse(&again).unwrap().lock_on_end);
     }
 
     #[test]
@@ -3714,7 +3817,7 @@ mod tests {
         let sealed = secret::seal_bytes(proxy.password.as_bytes(), secret::Kind::ProxyPassword)
             .unwrap();
         write_proxy_in_doc(&mut doc, &proxy, Some(&sealed)).unwrap();
-        put_privacy_mode(&mut doc, false);
+        put_privacy_policy(&mut doc, PrivacyPolicy::Disabled);
 
         std::fs::write(&file, doc.to_string()).unwrap();
         let raw = std::fs::read_to_string(&file).unwrap();
@@ -3727,7 +3830,7 @@ mod tests {
         assert_eq!(parsed.gamepad, gp_clean);
         assert_eq!(parsed.security, sec_clean);
         assert_eq!(parsed.proxy, proxy);
-        assert!(!parsed.privacy_mode);
+        assert_eq!(parsed.privacy_policy, PrivacyPolicy::Disabled);
 
         let regen = regenerate(Some(&raw)).unwrap().to_string();
         let after = parse(&regen).unwrap();
@@ -3736,13 +3839,73 @@ mod tests {
         assert_eq!(after.gamepad, gp_clean);
         assert_eq!(after.security, sec_clean);
         assert_eq!(after.proxy, proxy);
-        assert!(!after.privacy_mode);
+        assert_eq!(after.privacy_policy, PrivacyPolicy::Disabled);
 
         let out_of_range = "[gamepad]\nrumble_enabled = true\nrumble_intensity = 999\ndeadzone = -5\n";
         let clamped = parse(out_of_range).unwrap().gamepad;
         assert!(clamped.rumble_enabled);
         assert_eq!(clamped.rumble_intensity, 100);
         assert_eq!(clamped.deadzone, 0);
+    }
+
+    #[test]
+    fn privacy_policy_preserves_the_old_permission_and_defaults_to_manual() {
+        use PrivacyPolicy::*;
+        let policy = |s: &str| parse(s).unwrap().privacy_policy;
+        assert_eq!(policy(&template()), Manual);
+        assert_eq!(policy("privacy_mode = true"), Manual);
+        assert_eq!(policy("privacy_mode = false"), Disabled);
+        assert_eq!(policy("privacy_on_start = true"), Automatic);
+        assert_eq!(policy("privacy_on_start = 'true'"), Manual);
+        let conflict = "privacy_mode = false\nprivacy_on_start = true\n[code]\n";
+        assert_eq!(policy(conflict), Disabled);
+        assert_eq!(
+            policy(&regenerate(Some(conflict)).unwrap().to_string()),
+            Disabled
+        );
+
+        let mut doc = regenerate(None).unwrap();
+        for p in [Automatic, Disabled, Manual] {
+            put_privacy_policy(&mut doc, p);
+            let text = doc.to_string();
+            assert_eq!(text.matches("privacy_mode = ").count(), 1);
+            assert_eq!(text.matches("privacy_on_start = ").count(), 1);
+            assert_eq!(policy(&text), p);
+            assert_eq!(policy(&regenerate(Some(&text)).unwrap().to_string()), p);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn privacy_method_does_not_grant_permission() {
+        let defaults = parse(&template()).unwrap();
+        assert_eq!(
+            defaults.privacy_saver,
+            crate::sysinfo::windows_build() >= 19041
+        );
+        assert!(!defaults.privacy_saver_usb);
+        let invalid = parse("privacy_saver_usb = 'true'").unwrap();
+        assert!(!invalid.privacy_saver_usb);
+        let mut doc: DocumentMut = "privacy_mode = false\n[code]\n".parse().unwrap();
+        put_privacy_saver(&mut doc, true);
+        put_privacy_saver_usb(&mut doc, true);
+        let text = doc.to_string();
+        let settings = parse(&text).unwrap();
+        assert_eq!(settings.privacy_policy, PrivacyPolicy::Disabled);
+        assert!(settings.privacy_saver);
+        assert!(settings.privacy_saver_usb);
+        let again = regenerate(Some(&text)).unwrap();
+        let reparsed = parse(&again.to_string()).unwrap();
+        assert!(reparsed.privacy_saver);
+        assert!(reparsed.privacy_saver_usb);
+        put_privacy_saver(&mut doc, false);
+        let again = regenerate(Some(&doc.to_string())).unwrap();
+        let settings = parse(&again.to_string()).unwrap();
+        assert_eq!(settings.privacy_policy, PrivacyPolicy::Disabled);
+        assert!(!settings.privacy_saver);
+        assert!(settings.privacy_saver_usb);
+        put_privacy_saver_usb(&mut doc, false);
+        assert!(!parse(&doc.to_string()).unwrap().privacy_saver_usb);
     }
 
     #[test]

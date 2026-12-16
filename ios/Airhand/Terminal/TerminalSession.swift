@@ -2,6 +2,8 @@ import Foundation
 import Observation
 import UIKit
 
+/// 一台电脑一条连接。每个标签独立持有 Rust 终端屏幕、重连位置和流量窗口。
+/// pump 所在的线程解析终端输出，主线程只收到处理后的字节数、响铃和应答。
 @Observable
 final class TerminalSession {
     enum TermState { case opening, open, exited, failed }
@@ -21,11 +23,56 @@ final class TerminalSession {
     private(set) var rttMs: Double?
     private(set) var safety: String?
     private(set) var guestThrottled = false
-    private(set) var termState: TermState = .opening
-    private(set) var exitCode: Int?
-    private(set) var termError: TermError?
+
+    @Observable
+    final class Tab: Identifiable {
+        let id: Int
+        var label: String
+        var unread = false
+        var state: TermState = .opening
+        var exitCode: Int?
+        var error: TermError?
+        var screen: Int64
+        @ObservationIgnored var cols: Int
+        @ObservationIgnored var rows: Int
+        @ObservationIgnored var term = 0
+        @ObservationIgnored var token: String?
+        @ObservationIgnored var received: Int64 = 0
+        @ObservationIgnored var acked: Int64 = 0
+        @ObservationIgnored var ack: DispatchWorkItem?
+        @ObservationIgnored var timeout: DispatchWorkItem?
+
+        init(_ number: Int, cols: Int, rows: Int) {
+            id = number
+            label = "#\(number)"
+            self.cols = cols
+            self.rows = rows
+            screen = Native.screenCreate(cols, rows)
+        }
+
+        func cancelTimers() {
+            ack?.cancel()
+            ack = nil
+            timeout?.cancel()
+            timeout = nil
+        }
+
+        func dispose() {
+            cancelTimers()
+            Native.screenRelease(screen)
+            screen = 0
+        }
+    }
+
+    static let maxTabs = 8
+    private(set) var tabs: [Tab]
+    private(set) var active: Tab
+    var termState: TermState { active.state }
+    var exitCode: Int? { active.exitCode }
+    var termError: TermError? { active.error }
     private(set) var fontSize: Int
-    private(set) var web: TerminalWebView
+    @ObservationIgnored var refresh: (() -> Void)?
+    @ObservationIgnored var presented = false
 
     @ObservationIgnored var onPhase: ((RemoteSession.Phase) -> Void)?
     @ObservationIgnored var onGesture: ((Gesture) -> Void)?
@@ -46,19 +93,12 @@ final class TerminalSession {
     @ObservationIgnored private var sid: Int64 = -1
     @ObservationIgnored private var handlerIds: [UUID] = []
 
-    @ObservationIgnored private var termId = 0
-    @ObservationIgnored private var token: String?
-    @ObservationIgnored private var received: Int64 = 0
-    @ObservationIgnored private var cols = 0
-    @ObservationIgnored private var rows = 0
-    @ObservationIgnored private var openTimeout: DispatchWorkItem?
-    @ObservationIgnored private var inset = 0
-    @ObservationIgnored private var redraw = false
+    @ObservationIgnored private var nextTerm = 0
+    @ObservationIgnored private var nextNumber = 1
 
     private static let settings = Quality(fps: 30, kbps: 4000, maxShort: 1080, adaptive: true, codec: .h264)
     static let maxPaste = 512 * 1024
     private static let inputChunk = 16 * 1024
-    private static let copyLines = 2000
     static let fontRange = 8...28
 
     init(app: AppModel, code: String, pairing: String?, knownHostKey: String? = nil, knownResume: String? = nil) {
@@ -73,13 +113,35 @@ final class TerminalSession {
         hostOs = saved?.hostOs ?? ""
         let font = min(max(app.settings.terminalFont, Self.fontRange.lowerBound), Self.fontRange.upperBound)
         fontSize = font
-        web = TerminalWebView(fontSize: font)
-        wire(web)
+        let b = UIScreen.main.bounds
+        let tab = Tab(1, cols: min(max(Int((b.width - 8) / (CGFloat(font) * 0.6)), 20), 500),
+                      rows: min(max(Int((b.height - 220) / (CGFloat(font) * 1.3)), 5), 300))
+        tabs = [tab]
+        active = tab
     }
 
-    private func wire(_ w: TerminalWebView) {
-        w.onMessage = { [weak self] m in self?.pageMessage(m) }
-        w.onGone = { [weak self] in self?.pageGone() }
+    func select(_ tab: Tab) {
+        guard !closed, tabs.contains(where: { $0 === tab }) else { return }
+        tab.unread = false
+        active = tab
+    }
+
+    func addTab() {
+        guard !closed, phase == .live, tabs.count < Self.maxTabs else { return }
+        nextNumber += 1
+        let tab = Tab(nextNumber, cols: active.cols, rows: active.rows)
+        tabs.append(tab)
+        select(tab)
+        open(tab)
+    }
+
+    func closeTab(_ tab: Tab) {
+        guard !closed, let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        if tabs.count == 1 { app?.closeTerminal(self); return }
+        tabs.remove(at: index)
+        if active === tab { select(tabs[min(index, tabs.count - 1)]) }
+        command { Commands.terminalClose($0, tab.term) }
+        tab.dispose()
     }
 
     func start() {
@@ -152,7 +214,6 @@ final class TerminalSession {
                 if !end.retry {
                     if end.problem.kind == "kicked" || end.problem.kind == "codeChanged" {
                         resume = nil
-                        ui { self.token = nil }
                     }
                     setPhase(.ended(end.problem))
                     break
@@ -232,7 +293,7 @@ final class TerminalSession {
                     resume: r.isEmpty ? nil : r,
                 )
             }
-            self.openTerminal()
+            self.tabs.forEach { self.open($0) }
         }
         setPhase(.live)
         Log.info("terminal session connected to \(code) (\(name), \(os))")
@@ -263,218 +324,183 @@ final class TerminalSession {
             let name = e.str("hostname") ?? ""
             ui {
                 self.platform = p
-                self.web.call("windows", p == .windows)
                 if !name.isEmpty, self.saved?.alias.isEmpty != false { self.hostName = name }
             }
         case "stats":
             let rtt = e.dbl("rttMs")
             ui { self.rttMs = rtt }
-        case "terminalOpened":
-            let term = e.int("term") ?? 0
-            let tok = e.str("token") ?? ""
-            let offset = (e["offset"] as? NSNumber)?.int64Value ?? 0
-            let resumed = e.bool("resumed")
-            ui { self.onOpened(term, tok, offset, resumed) }
-        case "terminalOutput":
-            let term = e.int("term") ?? 0
-            let data = e.str("data") ?? ""
-            let bytes = (e["bytes"] as? NSNumber)?.int64Value ?? 0
-            ui { self.onOutput(term, data, bytes) }
-        case "terminalExited":
-            let term = e.int("term") ?? 0
-            let code = e.int("code")
-            ui { self.onExited(term, code) }
-        case "terminalFailed":
-            let term = e.int("term") ?? 0
-            let error = e.str("error").flatMap { $0.isEmpty ? nil : $0 } ?? "unavailable"
-            let err = TermError(error: error, detail: e.str("detail"))
-            ui { self.onFailed(term, err) }
+        case "terminalOpened", "terminalUpdate", "terminalExited", "terminalFailed":
+            guard let term = e.int("term") else { return }
+            ui {
+                if let tab = self.tabs.first(where: { $0.term == term }) { self.event(e, tab) }
+            }
         default: break
         }
     }
 
-    private func openTerminal() {
-        guard sid >= 0, termState != .exited, termState != .failed else { return }
-        termState = .opening
-        termId += 1
-        let id = termId
-        let (c, r) = size()
-        let back: (token: String, offset: Int64)? = token.map { (token: $0, offset: received) }
-        command { Commands.terminalOpen($0, id, cols: c, rows: r, resume: back) }
-        openTimeout?.cancel()
-        let w = DispatchWorkItem { [weak self] in
-            guard let self, self.termId == id, self.termState == .opening, self.sid >= 0 else { return }
-            self.termError = TermError(error: "unavailable", detail: "no answer")
-            self.termState = .failed
+    // ───────────────────────────── 终端（主线程）─────────────────────────────
+
+    /// 标签 id 不变；线上的 term 每次重新分配，过期的消息不再匹配。
+    private func open(_ tab: Tab) {
+        guard sid >= 0, tab.screen != 0, tab.state != .exited, tab.state != .failed else { return }
+        tab.cancelTimers()
+        tab.state = .opening
+        nextTerm += 1
+        let id = nextTerm
+        tab.term = id
+        let back = tab.token.map { (token: $0, offset: tab.received) }
+        command { Commands.terminalOpen($0, id, cols: tab.cols, rows: tab.rows, resume: back, screen: tab.screen) }
+        let w = DispatchWorkItem { [weak self, weak tab] in
+            guard let self, let tab, tab.term == id, tab.state == .opening, self.sid >= 0 else { return }
+            self.command { Commands.terminalClose($0, id) }
+            tab.error = TermError(error: "unavailable", detail: "no answer (the remote Airhand may be too old for terminals)")
+            tab.state = .failed
         }
-        openTimeout = w
+        tab.timeout = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: w)
     }
 
-    private func size() -> (Int, Int) {
-        if cols > 0, rows > 0 { return (cols, rows) }
-        let b = UIScreen.main.bounds
-        let font = Double(fontSize)
-        let c = Int((Double(b.width) - 8) / (font * 0.6))
-        let r = Int((Double(b.height) - 190) / (font * 1.3))
-        return (min(max(c, 20), 500), min(max(r, 5), 300))
-    }
-
-    private func onOpened(_ term: Int, _ tok: String, _ offset: Int64, _ resumed: Bool) {
-        guard term == termId else { return }
-        if resumed && offset > received {
-            web.call("note", L.t("terminal_gap"))
-        } else if !resumed && token != nil {
-            web.call("note", L.t("terminal_new_shell"))
-        }
-        openTimeout?.cancel()
-        token = tok
-        received = offset
-        web.call("begin", termId, offset)
-        termState = .open
-        sendResize()
-    }
-
-    private func onOutput(_ term: Int, _ data: String, _ bytes: Int64) {
-        guard term == termId else { return }
-        received += bytes
-        web.call("write", data, received, termId)
-    }
-
-    private func onExited(_ term: Int, _ code: Int?) {
-        guard term == termId else { return }
-        exitCode = code
-        termState = .exited
-        token = nil
-    }
-
-    private func onFailed(_ term: Int, _ err: TermError) {
-        guard term == termId else { return }
-        openTimeout?.cancel()
-        if err.error == "expired", token != nil {
-            token = nil
-            web.call("note", L.t("terminal_expired"))
-            openTerminal()
-            return
-        }
-        termError = err
-        termState = .failed
-    }
-
-    func restart() {
-        token = nil
-        exitCode = nil
-        termError = nil
-        termState = .opening
-        web.call("reset")
-        openTerminal()
-    }
-
-    private func sendResize() {
-        guard sid >= 0, termState == .open, cols > 0, rows > 0 else { return }
-        let (id, c, r) = (termId, cols, rows)
-        command { Commands.terminalResize($0, id, cols: c, rows: r) }
-    }
-
-    private func pageMessage(_ m: JSON) {
-        switch m.str("t") {
-        case "ready":
-            if m.bool("measured") { onSize(m.int("cols") ?? 0, m.int("rows") ?? 0) }
-        case "data":
-            if let d = m.str("d"), !d.isEmpty { onData(d) }
-        case "size":
-            onSize(m.int("cols") ?? 0, m.int("rows") ?? 0)
-        case "ack":
-            let term = m.int("term") ?? 0
-            let offset = (m["offset"] as? NSNumber)?.int64Value ?? 0
-            guard term == termId, sid >= 0, termState == .open else { return }
-            command { Commands.terminalAck($0, term, offset) }
-        case "tap": onGesture?(.tap)
-        case "longPress": onGesture?(.longPress)
-        case "bell": onGesture?(.bell)
-        case "font":
-            if let s = m.int("size") { fontChanged(s) }
+    private func event(_ e: JSON, _ tab: Tab) {
+        switch e.str("type") {
+        case "terminalOpened":
+            guard tab.state == .opening else { return }
+            tab.cancelTimers()
+            let offset = (e["offset"] as? NSNumber)?.int64Value ?? 0
+            if e.bool("resumed"), offset > tab.received { app?.show("\(tab.label) · " + L.t("terminal_gap")) }
+            if !e.bool("resumed"), tab.token != nil { app?.show("\(tab.label) · " + L.t("terminal_new_shell")) }
+            tab.token = e.str("token")
+            tab.received = offset
+            tab.acked = offset
+            tab.state = .open
+            sendResize(tab)
+        case "terminalUpdate":
+            guard tab.state == .open else { return }
+            tab.received += (e["bytes"] as? NSNumber)?.int64Value ?? 0
+            if tab.received - tab.acked >= 32 * 1024 {
+                tab.ack?.cancel()
+                acknowledge(tab)
+            } else if tab.ack == nil {
+                let term = tab.term
+                let w = DispatchWorkItem { [weak self, weak tab] in
+                    if let tab, tab.term == term, tab.state == .open { self?.acknowledge(tab) }
+                }
+                tab.ack = w
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: w)
+            }
+            if let reply = e.str("reply"), !reply.isEmpty { send(reply, tab) }
+            if tab === active {
+                refresh?()
+                if e.bool("bell") { onGesture?(.bell) }
+            } else if !tab.unread {
+                tab.unread = true
+            }
+        case "terminalExited":
+            tab.cancelTimers()
+            tab.token = nil
+            tab.exitCode = e.int("code")
+            tab.state = .exited
+        case "terminalFailed":
+            tab.cancelTimers()
+            let error = e.str("error") ?? "unavailable"
+            if error == "expired", tab.token != nil {
+                app?.show("\(tab.label) · " + L.t("terminal_expired"))
+                restart(tab)
+            } else {
+                tab.error = TermError(error: error, detail: e.str("detail"))
+                tab.state = .failed
+            }
         default: break
         }
     }
 
-    private func onData(_ d: String) {
-        guard sid >= 0, termState == .open else { return }
-        let id = termId
-        var rest = Substring(d)
+    private func acknowledge(_ tab: Tab) {
+        tab.ack = nil
+        tab.acked = tab.received
+        command { Commands.terminalAck($0, tab.term, tab.received) }
+    }
+
+    /// 程序退出了 / 开不了之后，开一个新的终端
+    func restart(_ tab: Tab) {
+        guard !closed, tab.screen != 0 else { return }
+        tab.dispose()
+        tab.screen = Native.screenCreate(tab.cols, tab.rows)
+        tab.token = nil
+        tab.received = 0
+        tab.exitCode = nil
+        tab.error = nil
+        tab.state = .opening
+        open(tab)
+    }
+
+    private func sendResize(_ tab: Tab) {
+        guard tab.state == .open else { return }
+        command { Commands.terminalResize($0, tab.term, cols: tab.cols, rows: tab.rows) }
+    }
+
+    func resize(_ cols: Int, _ rows: Int) {
+        let tab = active
+        guard !closed, cols != tab.cols || rows != tab.rows else { return }
+        tab.cols = cols
+        tab.rows = rows
+        _ = Native.screenAction(tab.screen, ["op": "resize", "cols": cols, "rows": rows])
+        sendResize(tab)
+        refresh?()
+    }
+
+    private func send(_ d: String, _ tab: Tab) {
+        guard sid >= 0, tab.state == .open else { return }
+        var rest = d.unicodeScalars[...]
         while !rest.isEmpty {
-            let part = String(rest.prefix(Self.inputChunk))
-            rest = rest.dropFirst(part.count)
-            command { Commands.terminalInput($0, id, part) }
+            let end = rest.index(rest.startIndex, offsetBy: Self.inputChunk, limitedBy: rest.endIndex) ?? rest.endIndex
+            let part = String(rest[..<end])
+            rest = rest[end...]
+            command { Commands.terminalInput($0, tab.term, part) }
         }
     }
 
-    private func onSize(_ c: Int, _ r: Int) {
-        guard c > 0, r > 0 else { return }
-        cols = c
-        rows = r
-        if redraw, r > 1, sid >= 0, termState == .open {
-            redraw = false
-            let id = termId
-            command { Commands.terminalResize($0, id, cols: c, rows: r - 1) }
-        }
-        sendResize()
-    }
-
-    private func fontChanged(_ size: Int) {
-        let s = min(max(size, Self.fontRange.lowerBound), Self.fontRange.upperBound)
-        fontSize = s
-        if app?.settings.terminalFont != s { app?.settings.terminalFont = s }
-    }
-
-    private func pageGone() {
-        guard !closed else { return }
-        Log.warn("the terminal page is gone, starting a new one")
-        let old = web
-        let w = TerminalWebView(fontSize: fontSize)
-        wire(w)
-        web = w
-        old.release()
-        w.call("windows", platform == .windows)
-        w.call("inset", inset)
-        w.call("note", L.t("terminal_redrawn"))
-        w.call("begin", termId, received)
-        if sid >= 0, termState == .open {
-            let (id, at) = (termId, received)
-            command { Commands.terminalAck($0, id, at) }
-            redraw = true
-        }
+    private func input(_ action: JSON) {
+        guard !closed, sid >= 0, phase == .live, active.state == .open else { return }
+        send(Native.screenAction(active.screen, action), active)
+        refresh?()
     }
 
     func key(_ name: String, ctrl: Bool = false, alt: Bool = false, shift: Bool = false) {
-        web.call("key", name, ["ctrl": ctrl, "alt": alt, "shift": shift])
+        let mods = (ctrl ? 4 : 0) + (alt ? 2 : 0) + (shift ? 1 : 0)
+        input(["op": "key", "name": name, "mods": mods])
     }
 
     func text(_ s: String, ctrl: Bool = false, alt: Bool = false) {
         guard !s.isEmpty else { return }
-        web.call("text", s, ["ctrl": ctrl, "alt": alt, "shift": false])
+        input(["op": "text", "text": s, "mods": (ctrl ? 4 : 0) + (alt ? 2 : 0)])
     }
 
     func paste(_ s: String) {
         guard !s.isEmpty else { return }
-        web.call("paste", String(s.prefix(Self.maxPaste)))
+        guard s.utf16.count <= Self.maxPaste else { app?.show(L.t("terminal_too_long")); return }
+        input(["op": "paste", "text": s, "enter": false])
     }
 
     func setFont(_ size: Int) {
         let s = min(max(size, Self.fontRange.lowerBound), Self.fontRange.upperBound)
-        web.call("font", s)
-        fontChanged(s)
+        if fontSize != s { fontSize = s }
+        if app?.settings.terminalFont != s { app?.settings.terminalFont = s }
     }
 
-    func setInset(_ points: Int) {
-        guard points != inset else { return }
-        inset = points
-        web.call("inset", points)
+    func scroll(_ lines: Int, x: Int, y: Int) {
+        input(["op": "scroll", "lines": lines, "x": max(0, x), "y": max(0, y)])
     }
 
-    func scrollToBottom() { web.call("bottom") }
+    func scrollToBottom() { input(["op": "bottom"]) }
 
-    func copyText(_ done: @escaping (String) -> Void) { web.copyText(Self.copyLines, done) }
+    func copyText(_ done: @escaping (String) -> Void) {
+        let screen = active.screen
+        DispatchQueue.global(qos: .userInitiated).async {
+            let text = Native.screenAction(screen, ["op": "copy"])
+            DispatchQueue.main.async { [weak self] in
+                if self?.active.screen == screen { done(text) }
+            }
+        }
+    }
 
     private func command(_ make: (UInt32) -> JSON) {
         let h = handle
@@ -489,18 +515,19 @@ final class TerminalSession {
 
     func close() {
         if closed { return }
-        let (h, s, id) = (handle, sid, termId)
+        let (h, s, ids) = (handle, sid, tabs.map(\.term))
         closed = true
         signal()
         handlerIds.forEach { client.removeHandler($0) }
-        openTimeout?.cancel()
+        tabs.forEach { $0.dispose() }
         if h != 0, s >= 0 {
             DispatchQueue.global().async {
-                _ = Native.ctlCall(h, Json.string(Commands.terminalClose(UInt32(s), id)))
+                for id in ids where id != 0 {
+                    _ = Native.ctlCall(h, Json.string(Commands.terminalClose(UInt32(s), id)))
+                }
                 _ = Native.ctlCall(h, Json.string(Commands.disconnect(UInt32(s))))
             }
         }
-        web.release()
         if case .failed = phase {} else { phase = .closed }
     }
 }

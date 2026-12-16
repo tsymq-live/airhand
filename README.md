@@ -9,7 +9,7 @@
 Airhand Plus combines **host** and **controller** in one binary. Devices connect via a self-hosted **relay server** (single-node or multi-node edge relays) using 6-digit **control codes** or signed-in accounts with bound hosts.
 
 > [!NOTE]
-> **WIP (0.5.0):** Build relay/edge nodes, clients, and `airhand-web` from the same **v13** revision (`SIGNAL_VERSION = 13`, `SESSION_VERSION = 3`). Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
+> **WIP (0.6.0):** Build relay/edge nodes, clients, and `airhand-web` from the same **v13** revision (`SIGNAL_VERSION = 13`, `SESSION_VERSION = 3`). Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
 
 ## Performance
 
@@ -17,18 +17,19 @@ Airhand Plus combines **host** and **controller** in one binary. Devices connect
 - **Zero lag buildup**: In-flight cap `≈ bitrate × (RTT + 50 ms)` skips to the latest frame on congestion; bitrate adapts per ACK from queueing delay and bandwidth.
 - **Direct path & edge routing**: NAT hole-punching bypasses the relay when direct is faster/equal and fails back seamlessly; multi-node setups probe edge relays and authenticate with short-lived Ed25519 tickets.
 - **QUIC + BBR & per-frame streams**: Control, audio, and video use separate queues/lanes. Lost video streams are abandoned and recovered via LTR frames (Windows H.264, NVIDIA AV1) or keyframes instead of stalling later frames.
-- **Local pointer & idle efficiency**: Mirrored cursor shapes move with zero lag; static desktops send 0 frames; background tabs drop to 5 fps.
+- **Local pointer & idle efficiency**: Mirrored cursor shapes move with zero lag; static desktops send 0 frames; background tabs drop to 5 fps with a proportionally scaled bitrate cap (100 kbps min).
 
 See [How it works → Video](docs/architecture.md#video).
 
 ## Features
 
-- **Windows service & virtual display**: SYSTEM service controls UAC/lock/sign-in screens; bundled MttVDD handles monitor-off sessions, custom virtual displays (up to 4 tabs, `640×480`–`7680×4320`), and one-click **Privacy mode** (blanks monitors, locks local input, locks screen on exit).
+- **Windows service & virtual display**: SYSTEM service controls UAC/lock/sign-in screens; bundled MttVDD handles monitor-off sessions, custom virtual displays (up to 4 tabs, `640×480`–`7680×4320`), and one-click **Privacy mode** (Windows 10 2004+ defaults to a driverless privacy screen with an optional custom image that keeps monitor layout and can optionally allow USB HID input; physical display isolation is also available; locks local input by default, optional lock-screen on exit).
 - **macOS host**: ScreenCaptureKit + VideoToolbox, closed-lid clamshell virtual display on AC power, optional AWDL pause for stutter-free Wi-Fi, privacy curtain.
 - **Multi-node relay, accounts & admin UI**: Single `airhand-server` binary supports `full`, `control`, and stateless `relay` modes. Embedded HTTP/HTTPS control plane (`TCP 8091`) serves the official software website at `/`, account auth (open/invite/admin-only, Google/GitHub/WeChat OAuth, email verification), host binding (optional same-account pairing-free connect), cloud device groups, guest throttling, and the emerald-green admin SPA at `/manage`.
-- **Multi-session console & web console**: Tabbed React UI (`client/`), multi-screen overview, pop-out display windows, per-device synced preferences, 4-tier muteable notices, and containerized **web console** (`TCP 8090`, per-browser isolated sessions).
+- **Multi-session console & web console**: Tabbed React UI (`client/`), **View only** sessions (no input/clipboard/file injection), multi-screen overview, pop-out display windows, per-device synced preferences, 4-tier muteable notices, and containerized **web console** (`TCP 8090`, per-browser isolated sessions).
+- **Remote app**: Choose an open window on a Windows 10 (1903+) / 11 host and control it in its own local window from the desktop or web console without streaming the desktop ([Details](docs/usage.md#remote-app)).
 - **Remote terminal**: Lightweight PTY/ConPTY terminal (`claude`, `codex`, builds) running as the signed-in user from desktop or mobile, surviving 30-min drops.
-- **Audio, mic & gamepads**: 48 kHz Opus system audio (RED + adaptive jitter buffer + optional A/V sync); controller microphone (`Airhand Plus Microphone` via `airhand-dock`/usbip-win2, Core Audio tap, PipeWire); Xbox 360 gamepad forwarding with rumble (and mobile on-screen gamepad layouts).
+- **Audio, mic, USB input & gamepads**: 48 kHz Opus system audio (RED + adaptive jitter buffer + optional A/V sync); controller microphone (`Airhand Plus Microphone` via `airhand-dock`/usbip-win2, Core Audio tap, PipeWire); virtual USB HID keyboard/mouse on Windows via `airhand-dock`/usbip-win2 with `SendInput` fallback; Xbox 360 gamepad forwarding with rumble (and mobile on-screen gamepad layouts).
 - **Tools & security**: E2EE (Noise IK/XX + AES-256-GCM), TLS 1.3 cert pinning/TOFU, fixed control codes, brute-force limits, bidirectional clipboard text/screenshot/image sync & lazy file/folder transfer, system shortcuts, multi-display, auto-updates (GitHub Releases), EN/ZH UI, clean uninstall.
 
 ## Platforms
@@ -37,7 +38,7 @@ See [How it works → Video](docs/architecture.md#video).
 |---|:-:|:-:|---|
 | Windows 10/11 | ✅ | ✅ | System service when installed for all users |
 | macOS 13+ | ✅ | ✅ | Needs Screen Recording & Accessibility permissions |
-| Linux | ✅ | ✅ | Host requires X11; GStreamer VA-API/NVENC + OpenH264 |
+| Linux | ✅ | ✅ | X11 and [Wayland](docs/usage.md#linux) (local approval per connection; RemoteDesktop portal for input); GStreamer VA-API/NVENC + OpenH264 |
 | Android 7+ | ✅ | ✅ | Accessibility needed for touch injection; 1 controller session at a time |
 | Android TV / Google TV | — | View only | Remote-controlled UI |
 | iOS / iPadOS 17+ | View only | ✅ | Screen sharing via ReplayKit broadcast extension |
@@ -67,7 +68,7 @@ Both ends connect outbound to the server (no public IP or open client ports need
 
 ## Quick start
 
-Prerequisites: Docker host with **UDP 4433** (and **TCP 8091** for website/accounts/admin) open; Rust, Node.js 20+, and CMake to build clients ([Requirements](docs/building.md#requirements)).
+Prerequisites: Docker host with **UDP 4433** (and **TCP 8091** for website/accounts/admin) open; Rust, Node.js 22.18+, and CMake to build clients ([Requirements](docs/building.md#requirements)).
 
 ### 1. Deploy the relay server
 
@@ -93,7 +94,7 @@ Outputs under `client/src-tauri/target/release/bundle/`: Windows `nsis/AirhandPl
 
 1. Install Airhand Plus on both machines (side-by-side safe with original Airhand). Windows all-users install enables lock-screen/UAC control.
 2. Read the host's 6-digit **control code** from the tray/menu bar.
-3. Choose **Open console** on the controller, enter the control code and (on first connection, unless bound to the same account) the 6-digit **pairing code**. See [Usage](docs/usage.md).
+3. Choose **Open console** on the controller, enter the control code (choose **Control** or **View only**) and (on first connection, unless bound to the same account) the 6-digit **pairing code**. See [Usage](docs/usage.md).
 
 ### Without installing a client: the web console
 

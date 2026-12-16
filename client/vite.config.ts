@@ -22,5 +22,9 @@ export default defineConfig({
     assetsInlineLimit: 0,
     chunkSizeWarningLimit: 800,
   },
-  worker: { format: "es" },
+  worker: {
+    format: "es",
+    // libopus-wasm dynamically imports node:module only under Node; browsers don't need a polyfill.
+    rolldownOptions: { external: ["node:module"] },
+  },
 });

@@ -101,6 +101,69 @@ pub enum HostMsg {
         #[n(1)]
         detail: Option<String>,
     },
+    /// 画面和声音当前用哪条路。初始走中转，直连接上和每次换路时从可靠控制通道同步。
+    #[n(20)]
+    MediaPath {
+        #[n(0)]
+        direct: bool,
+    },
+    /// 设备操作会话的唯一回复，不发 Hello 或媒体。
+    #[n(21)]
+    DeviceAction(#[n(0)] DeviceActionStatus),
+    /// 支持本机输出静音的被控端先发一次（两个值都是 false）。`on` 是本会话的请求，
+    /// `failed` 表示请求还在，但没能静音，正在重试。多个会话都请求时，最后一个释放才恢复。
+    #[n(22)]
+    HostMute {
+        #[n(0)]
+        on: bool,
+        #[n(1)]
+        failed: bool,
+    },
+    /// 应用会话：选择时是可选窗口列表，选中后只报告该窗口。first_seq 是该窗口的首帧序号，
+    /// 控制和视频通道独立到达，换窗口时不能把上一窗口的在途帧显示在新窗口里。
+    #[n(19)]
+    Applications {
+        #[n(0)]
+        state: ApplicationState,
+        #[n(1)]
+        windows: Vec<AppWindow>,
+        #[n(2)]
+        first_seq: u32,
+    },
+}
+
+/// id 仅限本次会话和本次列举，不是系统窗口句柄。
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AppWindow {
+    #[n(0)]
+    pub id: u32,
+    #[n(1)]
+    pub title: String,
+    #[n(2)]
+    pub width: u32,
+    #[n(3)]
+    pub height: u32,
+}
+
+open_enum! {
+    pub enum ApplicationState {
+        Choose = 0 => "choose",
+        Closed = 1 => "closed",
+        Locked = 2 => "locked",
+        Active = 3 => "active",
+        Inactive = 4 => "inactive",
+        Minimized = 5 => "minimized",
+        Failed = 6 => "failed",
+    }
+}
+
+open_enum! {
+    pub enum DeviceActionStatus {
+        /// 被控端已提交请求，不保证系统最终完成关机等操作。
+        Accepted = 0 => "accepted",
+        Unavailable = 1 => "unavailable",
+        Failed = 2 => "failed",
+    }
 }
 
 impl std::fmt::Debug for HostMsg {
@@ -171,6 +234,26 @@ impl std::fmt::Debug for HostMsg {
                 .debug_struct("Unlock")
                 .field("state", state)
                 .field("detail", detail)
+                .finish(),
+            Self::MediaPath { direct } => f
+                .debug_struct("MediaPath")
+                .field("direct", direct)
+                .finish(),
+            Self::DeviceAction(s) => f.debug_tuple("DeviceAction").field(s).finish(),
+            Self::HostMute { on, failed } => f
+                .debug_struct("HostMute")
+                .field("on", on)
+                .field("failed", failed)
+                .finish(),
+            Self::Applications {
+                state,
+                windows,
+                first_seq,
+            } => f
+                .debug_struct("Applications")
+                .field("state", state)
+                .field("windows", windows)
+                .field("first_seq", first_seq)
                 .finish(),
         }
     }
@@ -293,19 +376,21 @@ open_enum! {
 open_enum! {
     /// 被控端的防窥模式（见模块说明的"防窥模式"）。不认识的值（对方版本新增的）控制端当作不支持
     pub enum PrivacyState {
-        /// 这台被控端还不能开：Windows 没有装虚拟显示器驱动，或者 Airhand 不是为所有用户安装的；
+        /// 这台被控端还不能开：Windows 所选方式需要的驱动、系统版本或权限不满足；
         /// macOS 没有允许 Airhand 使用"辅助功能"（挡住本机的键盘鼠标要用到）
         Unavailable = 0 => "unavailable",
         /// 被控端的设置不允许
         NotAllowed = 1 => "notAllowed",
         /// 能开，现在关着
         Off = 2 => "off",
-        /// 正在打开（Windows 换成虚拟显示器要几秒钟）
+        /// 正在打开或等待恢复（Windows 隐私屏保无法覆盖安全桌面）
         Starting = 3 => "starting",
-        /// 开着：本机的显示器不显示画面，本机的键盘鼠标不起作用
+        /// 开着：本机桌面已隔离或遮盖，本机的键盘鼠标不起作用
         On = 4 => "on",
         /// 刚才没能打开（已经恢复原样），detail 给出原因
         Failed = 5 => "failed",
+        /// 桌面已遮盖，但本机键鼠也能操作（Windows 隐私屏保优先使用 USB HID）。
+        ScreenOnly = 6 => "screenOnly",
     }
 }
 
@@ -363,13 +448,17 @@ impl HostMsg {
             HostMsg::CursorImage { .. } | HostMsg::Clipboard { .. } => SessionLane::Bulk,
             HostMsg::Files(None) => SessionLane::Control,
             HostMsg::Hello(_)
+            | HostMsg::Applications { .. }
+            | HostMsg::DeviceAction(_)
             | HostMsg::Displays { .. }
             | HostMsg::Notice(_)
             | HostMsg::Encoder(_)
             | HostMsg::Cursor { .. }
             | HostMsg::Bye(_)
             | HostMsg::Direct(_)
+            | HostMsg::MediaPath { .. }
             | HostMsg::Mic { .. }
+            | HostMsg::HostMute { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
@@ -423,7 +512,7 @@ pub enum Notice {
 open_enum! {
     /// 被控端结束会话的原因
     pub enum ByeReason {
-        /// 被控端的用户断开了所有控制端
+        /// 被控端的用户主动断开（例如停止屏幕共享或断开所有控制端）
         Kicked = 0 => "kicked",
         /// 被控端的用户更换了控制码（所有控制端随之断开）
         CodeChanged = 1 => "codeChanged",
@@ -680,6 +769,18 @@ pub enum ControllerMsg {
         #[n(0)]
         pin: String,
     },
+    /// 仅静音被控端的默认输出，不改变声音传输。只在收到 [`HostMsg::HostMute`] 后发送，断开时自动释放。
+    #[n(17)]
+    HostMute {
+        #[n(0)]
+        on: bool,
+    },
+    /// 只适用于应用会话。None 停止采集并重新列举；再次选择当前窗口将其还原、激活。
+    #[n(16)]
+    Application {
+        #[n(0)]
+        id: Option<u32>,
+    },
 }
 
 impl std::fmt::Debug for ControllerMsg {
@@ -726,6 +827,8 @@ impl std::fmt::Debug for ControllerMsg {
                 .debug_struct("UnlockPin")
                 .field("pin", &"[REDACTED]")
                 .finish(),
+            Self::HostMute { on } => f.debug_struct("HostMute").field("on", on).finish(),
+            Self::Application { id } => f.debug_struct("Application").field("id", id).finish(),
         }
     }
 }
@@ -740,7 +843,9 @@ impl ControllerMsg {
             | Self::Settings(_)
             | Self::RequestKeyframe { .. }
             | Self::View { .. }
+            | Self::Application { .. }
             | Self::Audio { .. }
+            | Self::HostMute { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }
@@ -1401,8 +1506,13 @@ mod tests {
             json!(["noDriver", "ready"])
         );
         assert_eq!(
-            serde_json::to_value([PrivacyState::NotAllowed, PrivacyState::On]).unwrap(),
-            json!(["notAllowed", "on"])
+            serde_json::to_value([
+                PrivacyState::NotAllowed,
+                PrivacyState::On,
+                PrivacyState::ScreenOnly
+            ])
+            .unwrap(),
+            json!(["notAllowed", "on", "screenOnly"])
         );
         assert_eq!(
             serde_json::to_value(StreamView {

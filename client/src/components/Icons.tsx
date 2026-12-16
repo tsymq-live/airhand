@@ -1,5 +1,6 @@
 import type { ReactNode, SVGProps } from "react";
 import { resolveDeviceIcon, type DeviceForm, type OsBrand } from "../lib/device-icon";
+import type { ToolbarEdge } from "../lib/toolbar";
 
 type P = SVGProps<SVGSVGElement> & { size?: number };
 
@@ -10,6 +11,9 @@ const mk = (ch: ReactNode) => (p: P) => base(p, ch);
 const win = (ch: ReactNode) => <svg width={10} height={10} viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth={1} aria-hidden>{ch}</svg>;
 
 export const IconPlus = mk(<path d="M12 5v14M5 12h14" />);
+export const IconAppWindow = mk(<><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M3 9h18M6 6.5h.5M9 6.5h.5" /></>);
+export const IconArrowLeft = mk(<path d="M19 12H5M11 6l-6 6 6 6" />);
+export const IconArrowRight = mk(<path d="M5 12h14M13 6l6 6-6 6" />);
 export const IconTerminal = mk(<><rect x="3" y="4.5" width="18" height="15" rx="2.5" /><path d="M7 9.5l3 2.5-3 2.5M12.5 15h4.5" /></>);
 export const IconMouse = mk(<><rect x="6" y="3" width="12" height="18" rx="6" /><path d="M12 7v4" /></>);
 export const IconPointer = mk(<path d="M6 3.5v15l4.2-4.1 2.9 6.4 2.6-1.2-2.9-6.3h5.7z" />);
@@ -33,6 +37,11 @@ export const IconShield = mk(<><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.
 export const IconShieldOff = mk(<><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6zM9 12h6" /></>);
 export const IconExpand = mk(<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />);
 export const IconShrink = mk(<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />);
+export const IconToolbar = ({ edge, ...p }: P & { edge: ToolbarEdge }) =>
+  base(p, <>
+    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+    <path strokeWidth={2.5} d={{ top: "M8 8h8", bottom: "M8 16h8", left: "M7 9v6", right: "M17 9v6" }[edge]} />
+  </>);
 export const IconPower = mk(<path d="M12 3v8M6.4 6.6a8 8 0 1 0 11.2 0" />);
 export const IconRefresh = mk(<path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5M20 20v-4h-4" />);
 export const IconChevron = mk(<path d="M6 9l6 6 6-6" />);

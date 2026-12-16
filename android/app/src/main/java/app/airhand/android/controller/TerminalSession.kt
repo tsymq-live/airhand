@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.widget.Toast
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.core.Codec
@@ -14,28 +15,28 @@ import app.airhand.android.core.Quality
 import app.airhand.android.core.ServerState
 import app.airhand.android.core.optStringOrNull
 import app.airhand.android.data.Settings
-import app.airhand.android.ui.terminal.TerminalWebView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
+/**
+ * 一台电脑一条连接。每个 Tab 有自己的伪终端、Rust 终端屏幕、输入状态和重连位置。
+ * pump 在线程里驱动原生解析器；主线程只收到处理后的字节数、响铃和应答，不搬运输出文本。
+ */
 class TerminalSession(
     private val app: AirhandApp,
     val code: String,
     pairing: String? = null,
     knownHostKey: String? = null,
     knownResume: String? = null,
-) : TerminalWebView.Listener {
+) {
     enum class TermState { OPENING, OPEN, EXITED, FAILED }
 
     data class TermError(val error: String, val detail: String?)
@@ -47,7 +48,7 @@ class TerminalSession(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val _phase = MutableStateFlow<RemoteSession.Phase>(RemoteSession.Phase.Connecting)
-    val phase: StateFlow<RemoteSession.Phase> = _phase.asStateFlow()
+    val phase = _phase.asStateFlow()
 
     private val saved = app.devices.get(code)
     val hostName = MutableStateFlow(saved?.title() ?: "")
@@ -59,19 +60,8 @@ class TerminalSession(
 
     val safety = MutableStateFlow<String?>(null)
     val guestThrottled = MutableStateFlow(false)
-    val termState = MutableStateFlow(TermState.OPENING)
-
-    val exitCode = MutableStateFlow<Int?>(null)
-    val termError = MutableStateFlow<TermError?>(null)
     val fontSize = MutableStateFlow(app.settings.value.terminalFont)
-
-    private val _gestures = MutableSharedFlow<Gesture>(extraBufferCapacity = 8)
-    val gestures: SharedFlow<Gesture> = _gestures.asSharedFlow()
-
-    private val _web = MutableStateFlow(TerminalWebView(app, fontSize.value, this))
-
-    val webView: StateFlow<TerminalWebView> = _web.asStateFlow()
-    private val web: TerminalWebView get() = _web.value
+    var presented = false
 
     @Volatile
     private var resume: String? = knownResume ?: saved?.resume
@@ -94,15 +84,36 @@ class TerminalSession(
     private val wake = Object()
     private var woken = false
 
-    private var termId = 0
+    private var nextTerm = 0
+    private var nextNumber = 1
+    private val _active = MutableStateFlow(Tab(nextNumber, initialSize()))
+    val active = _active.asStateFlow()
+    private val _tabs = MutableStateFlow(listOf(active.value))
+    val tabs = _tabs.asStateFlow()
 
-    private var token: String? = null
+    fun select(tab: Tab) {
+        if (closed || tab !in tabs.value) return
+        tab.unread.value = false
+        _active.value = tab
+    }
 
-    private var received = 0L
+    fun addTab() {
+        if (closed || phase.value != RemoteSession.Phase.Live || tabs.value.size >= MAX_TABS) return
+        val tab = Tab(++nextNumber, active.value.size)
+        _tabs.value += tab
+        select(tab)
+        tab.open()
+    }
 
-    private var cols = 0
-    private var rows = 0
-    private var openTimeout: Runnable? = null
+    fun closeTab(tab: Tab) {
+        val index = tabs.value.indexOf(tab)
+        if (index < 0 || closed) return
+        if (tabs.value.size == 1) return app.endTerminal(this)
+        val remaining = tabs.value - tab
+        if (active.value === tab) select(remaining[minOf(index, remaining.lastIndex)])
+        _tabs.value = remaining
+        tab.dispose()
+    }
 
     fun start() {
         scope.launch { client.hostOnline.collect { if (it == code) signal() } }
@@ -160,7 +171,6 @@ class TerminalSession(
                     if (!end.second) {
                         if (end.first.kind == "kicked" || end.first.kind == "codeChanged") {
                             resume = null
-                            ui { token = null }
                         }
                         _phase.value = RemoteSession.Phase.Ended(end.first)
                         break
@@ -197,12 +207,11 @@ class TerminalSession(
                     }
                 }
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.e(TAG, "terminal thread failed", e)
-            _phase.value = RemoteSession.Phase.Failed(Problem("failed", e.toString()))
+            if (!closed) _phase.value = RemoteSession.Phase.Failed(Problem("failed", e.message ?: "unexpected error"))
         } finally {
             client.release()
-            if (closed) _phase.value = RemoteSession.Phase.Closed
         }
     }
 
@@ -210,7 +219,7 @@ class TerminalSession(
         val start = SystemClock.elapsedRealtime()
         while (!closed) {
             when (val s = client.server.value) {
-                is ServerState.Connected -> if (client.handle() != 0L) return null
+                is ServerState.Connected -> return null
                 is ServerState.Disconnected -> {
                     if (!connectedOnce && s.reason.kind in listOf("incompatible", "certMismatch", "failed")) return s.reason
                     if (SystemClock.elapsedRealtime() - start > limitMs) return s.reason
@@ -224,10 +233,11 @@ class TerminalSession(
 
     private fun onConnected(h: Long, ok: JSONObject) {
         handle = h
-        sid = ok.getInt("sid")
+        val connectedSid = ok.getInt("sid")
+        sid = connectedSid
         resume = Resume.fromJson(ok.optJSONArray("resume")) ?: resume
         ok.optString("hostKey").takeIf { it.isNotBlank() }?.let { hostKey = it }
-        guestThrottled.value = ok.optBoolean("guestThrottled", false)
+        val throttled = ok.optBoolean("guestThrottled", false)
         safety.value = ok.optString("safety").takeIf { it.isNotBlank() }
         pairing = null
         val name = ok.optString("hostName")
@@ -237,8 +247,12 @@ class TerminalSession(
         app.devices.connected(code, name, os, resume ?: "", hostKey)
         app.account.syncSavedToCloudAsync(code, name, os, hostKey, resume)
         connectedOnce = true
-        _phase.value = RemoteSession.Phase.Live
-        ui { openTerminal() }
+        ui {
+            if (handle != h || sid != connectedSid) return@ui
+            guestThrottled.value = throttled
+            tabs.value.forEach { it.open() }
+            _phase.value = RemoteSession.Phase.Live
+        }
         Log.i(TAG, "terminal session connected to $code ($name, $os)")
     }
 
@@ -264,220 +278,228 @@ class TerminalSession(
                 val name = e.optString("hostname")
                 ui {
                     platform.value = p
-                    web.call("windows", p == OsKind.WINDOWS)
                     if (name.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = name
                 }
             }
             "stats" -> rttMs.value = if (e.isNull("rttMs")) null else e.optDouble("rttMs").toFloat()
-            "terminalOpened" -> {
+            "terminalOpened", "terminalUpdate", "terminalExited", "terminalFailed" -> {
                 val term = e.optInt("term")
-                val tok = e.optString("token")
-                val offset = e.optLong("offset")
-                val resumed = e.optBoolean("resumed")
-                ui { onOpened(term, tok, offset, resumed) }
-            }
-            "terminalOutput" -> {
-                val term = e.optInt("term")
-                val data = e.optString("data")
-                val bytes = e.optLong("bytes")
-                ui { onOutput(term, data, bytes) }
-            }
-            "terminalExited" -> {
-                val term = e.optInt("term")
-                val c = if (e.isNull("code")) null else e.optInt("code")
-                ui { onExited(term, c) }
-            }
-            "terminalFailed" -> {
-                val term = e.optInt("term")
-                val err = TermError(e.optString("error").ifBlank { "unavailable" }, e.optStringOrNull("detail"))
-                ui { onFailed(term, err) }
+                ui { tabs.value.firstOrNull { it.termId == term }?.event(e) }
             }
         }
     }
 
-    private fun openTerminal() {
-        if (sid < 0) return
-        if (termState.value == TermState.EXITED || termState.value == TermState.FAILED) return
-        termState.value = TermState.OPENING
-        termId++
-        val id = termId
-        val (c, r) = size()
-        val t = token
-        Log.d(TAG, "terminal $id: opening ${c}x$r${if (t != null) " (resuming from $received)" else ""}")
-        command { Commands.terminalOpen(it, id, c, r, t?.let { tok -> tok to received }) }
-        openTimeout?.let(main::removeCallbacks)
-        val timeout = Runnable {
-            if (termId != id || termState.value != TermState.OPENING || sid < 0) return@Runnable
-            termError.value = TermError("unavailable", "no answer")
-            termState.value = TermState.FAILED
-        }
-        openTimeout = timeout
-        main.postDelayed(timeout, OPEN_TIMEOUT_MS)
-    }
-
-    private fun size(): Pair<Int, Int> {
-        if (cols > 0 && rows > 0) return cols to rows
+    private fun initialSize(): Pair<Int, Int> {
         val dm = app.resources.displayMetrics
         val w = dm.widthPixels / dm.density
         val h = dm.heightPixels / dm.density
         val font = fontSize.value.toFloat()
-        return ((w - 8) / (font * 0.6f)).toInt().coerceIn(20, 500) to ((h - 170) / (font * 1.3f)).toInt().coerceIn(5, 300)
+        return ((w - 8) / (font * 0.6f)).toInt().coerceIn(20, 500) to ((h - 220) / (font * 1.3f)).toInt().coerceIn(5, 300)
     }
 
-    private fun onOpened(term: Int, tok: String, offset: Long, resumed: Boolean) {
-        if (term != termId) return
-        if (resumed && offset > received) {
-            web.call("note", app.getString(R.string.terminal_gap))
-        } else if (!resumed && token != null) {
-            web.call("note", app.getString(R.string.terminal_new_shell))
-        }
-        openTimeout?.let(main::removeCallbacks)
-        token = tok
-        received = offset
-        web.call("begin", termId, offset)
-        termState.value = TermState.OPEN
-        sendResize()
-    }
-
-    private fun onOutput(term: Int, data: String, bytes: Long) {
-        if (term != termId) return
-        received += bytes
-        web.call("write", data, received, termId)
-    }
-
-    private fun onExited(term: Int, c: Int?) {
-        if (term != termId) return
-        exitCode.value = c
-        termState.value = TermState.EXITED
-        token = null
-    }
-
-    private fun onFailed(term: Int, err: TermError) {
-        if (term != termId) return
-        openTimeout?.let(main::removeCallbacks)
-        if (err.error == "expired" && token != null) {
-            token = null
-            web.call("note", app.getString(R.string.terminal_expired))
-            openTerminal()
-            return
-        }
-        termError.value = err
-        termState.value = TermState.FAILED
-    }
-
-    fun restart() {
-        token = null
-        exitCode.value = null
-        termError.value = null
-        termState.value = TermState.OPENING
-        web.call("reset")
-        openTerminal()
-    }
-
-    private fun sendResize() {
-        if (sid < 0 || termState.value != TermState.OPEN || cols <= 0 || rows <= 0) return
-        val id = termId
-        val (c, r) = cols to rows
-        Log.d(TAG, "terminal $id: ${c}x$r")
-        command { Commands.terminalResize(it, id, c, r) }
-    }
-
-    override fun onReady(cols: Int, rows: Int, measured: Boolean) {
-        if (measured) onSize(cols, rows)
-    }
-
-    override fun onData(data: String) {
-        if (sid < 0 || termState.value != TermState.OPEN) return
-        val id = termId
-        for (part in chunks(data, INPUT_CHUNK)) command { Commands.terminalInput(it, id, part) }
-    }
-
-    override fun onSize(cols: Int, rows: Int) {
-        if (cols <= 0 || rows <= 0) return
-        this.cols = cols
-        this.rows = rows
-        if (redraw && rows > 1 && sid >= 0 && termState.value == TermState.OPEN) {
-            redraw = false
-            val id = termId
-            command { Commands.terminalResize(it, id, cols, rows - 1) }
-        }
-        sendResize()
-    }
-
-    override fun onAck(term: Int, offset: Long) {
-        if (term != termId || sid < 0 || termState.value != TermState.OPEN) return
-        command { Commands.terminalAck(it, term, offset) }
-    }
-
-    override fun onTap() {
-        _gestures.tryEmit(Gesture.TAP)
-    }
-
-    override fun onLongPress() {
-        _gestures.tryEmit(Gesture.LONG_PRESS)
-    }
-
-    override fun onFont(size: Int) {
+    fun setFont(size: Int) {
         val s = size.coerceIn(Settings.TERMINAL_FONT_MIN, Settings.TERMINAL_FONT_MAX)
         fontSize.value = s
         if (app.settings.value.terminalFont != s) app.updateSettings { it.copy(terminalFont = s) }
     }
 
-    override fun onBell() {
-        _gestures.tryEmit(Gesture.BELL)
-    }
+    /** number 是界面中稳定的编号，termId 每次打开（包括接回）都不同。 */
+    inner class Tab(val number: Int, initial: Pair<Int, Int>) {
+        val session get() = this@TerminalSession
+        val termState = MutableStateFlow(TermState.OPENING)
+        val exitCode = MutableStateFlow<Int?>(null)
+        val termError = MutableStateFlow<TermError?>(null)
+        val scrolledBack = MutableStateFlow(false)
+        val unread = MutableStateFlow(false)
+        val label = MutableStateFlow("#$number")
+        val gestures = MutableSharedFlow<Gesture>(extraBufferCapacity = 8)
+        internal val commands = TerminalCommands()
+        var editing = false
+        var size = initial
+            private set
+        var screen = Native.screenCreate(size.first, size.second)
+            private set
+        var refresh: (() -> Unit)? = null
+        var termId = 0
+            private set
+        private var token: String? = null
+        private var received = 0L
+        private var acked = 0L
+        private var ackPending = false
+        private val timeout = Runnable {
+            if (sid >= 0 && termState.value == TermState.OPENING) {
+                command { Commands.terminalClose(it, termId) }
+                termError.value = TermError("unavailable", "no answer (the remote Airhand may be too old for terminals)")
+                termState.value = TermState.FAILED
+            }
+        }
+        private val ack = Runnable {
+            ackPending = false
+            if (termState.value == TermState.OPEN && received > acked) {
+                acked = received
+                command { Commands.terminalAck(it, termId, received) }
+            }
+        }
 
-    override fun onGone() {
-        if (closed) return
-        Log.w(TAG, "the terminal page is gone, starting a new one")
-        val old = web
-        _web.value = TerminalWebView(app, fontSize.value, this)
-        old.release()
-        web.call("windows", platform.value == OsKind.WINDOWS)
-        web.call("inset", inset)
-        web.call("note", app.getString(R.string.terminal_redrawn))
-        web.call("begin", termId, received)
-        if (sid >= 0 && termState.value == TermState.OPEN) {
-            val (id, at) = termId to received
-            command { Commands.terminalAck(it, id, at) }
-            redraw = true
+        internal fun open() {
+            if (sid < 0 || screen == 0L || termState.value in listOf(TermState.EXITED, TermState.FAILED)) return
+            cancelTimers()
+            termId = ++nextTerm
+            termState.value = TermState.OPENING
+            command { Commands.terminalOpen(it, termId, size.first, size.second, token?.let { t -> t to received }, screen) }
+            main.postDelayed(timeout, OPEN_TIMEOUT_MS)
+        }
+
+        internal fun event(e: JSONObject) {
+            when (e.optString("type")) {
+                "terminalOpened" -> {
+                    if (termState.value != TermState.OPENING) return
+                    main.removeCallbacks(timeout)
+                    val offset = e.optLong("offset")
+                    if (e.optBoolean("resumed") && offset > received) notice(R.string.terminal_gap)
+                    else if (!e.optBoolean("resumed") && token != null) notice(R.string.terminal_new_shell)
+                    token = e.optString("token")
+                    received = offset
+                    acked = offset
+                    termState.value = TermState.OPEN
+                    sendResize()
+                }
+                "terminalUpdate" -> {
+                    if (termState.value != TermState.OPEN) return
+                    received += e.optLong("bytes")
+                    if (received - acked >= 32 * 1024) {
+                        main.removeCallbacks(ack)
+                        ack.run()
+                    } else if (!ackPending) {
+                        ackPending = true
+                        main.postDelayed(ack, 30)
+                    }
+                    send(e.optString("reply"))
+                    if (active.value !== this) unread.value = true
+                    else {
+                        refresh?.invoke()
+                        if (e.optBoolean("bell")) gestures.tryEmit(Gesture.BELL)
+                    }
+                }
+                "terminalExited" -> {
+                    cancelTimers()
+                    token = null
+                    exitCode.value = if (e.isNull("code")) null else e.optInt("code")
+                    termState.value = TermState.EXITED
+                }
+                "terminalFailed" -> {
+                    cancelTimers()
+                    val error = e.optString("error").ifBlank { "unavailable" }
+                    if (error == "expired" && token != null) {
+                        notice(R.string.terminal_expired)
+                        restart()
+                    } else {
+                        termError.value = TermError(error, e.optStringOrNull("detail"))
+                        termState.value = TermState.FAILED
+                    }
+                }
+            }
+        }
+
+        private fun notice(res: Int) = Toast.makeText(app, "${label.value} · ${app.getString(res)}", Toast.LENGTH_LONG).show()
+
+        fun restart() {
+            if (closed || screen == 0L) return
+            Native.screenRelease(screen)
+            screen = Native.screenCreate(size.first, size.second)
+            token = null
+            received = 0
+            exitCode.value = null
+            termError.value = null
+            termState.value = TermState.OPENING
+            refresh?.invoke()
+            open()
+        }
+
+        private fun cancelTimers() {
+            main.removeCallbacks(timeout)
+            main.removeCallbacks(ack)
+            ackPending = false
+        }
+
+        internal fun dispose() {
+            cancelTimers()
+            if (termId != 0) command { Commands.terminalClose(it, termId) }
+            refresh = null
+            Native.screenRelease(screen)
+            screen = 0
+            commands.clearHistory()
+            commands.draft = ""
+        }
+
+        private fun action(op: String, args: JSONObject = JSONObject()): String {
+            val result = Native.screenAction(screen, args.put("op", op).toString()) ?: return ""
+            return JSONObject(result).optString("data")
+        }
+
+        private fun sendResize() {
+            if (termState.value == TermState.OPEN) command { Commands.terminalResize(it, termId, size.first, size.second) }
+        }
+
+        fun resize(cols: Int, rows: Int) {
+            if (screen == 0L || size.first == cols && size.second == rows) return
+            size = cols to rows
+            action("resize", JSONObject().put("cols", cols).put("rows", rows))
+            sendResize()
+            refresh?.invoke()
+        }
+
+        val acceptsInput: Boolean
+            get() = !closed && sid >= 0 && active.value === this && phase.value == RemoteSession.Phase.Live &&
+                screen != 0L && termState.value == TermState.OPEN
+
+        private fun send(data: String) {
+            if (data.isEmpty()) return
+            for (part in chunks(data, INPUT_CHUNK)) command { Commands.terminalInput(it, termId, part) }
+        }
+
+        private fun input(op: String, args: JSONObject): Boolean {
+            if (!acceptsInput) return false
+            val data = action(op, args)
+            if (data.isEmpty()) return false
+            send(data)
+            if (scrolledBack.value || op == "scroll") refresh?.invoke()
+            return true
+        }
+
+        private fun mods(ctrl: Boolean, alt: Boolean, shift: Boolean = false) =
+            (if (ctrl) 4 else 0) + (if (alt) 2 else 0) + (if (shift) 1 else 0)
+
+        fun key(name: String, ctrl: Boolean = false, alt: Boolean = false, shift: Boolean = false) {
+            input("key", JSONObject().put("name", name).put("mods", mods(ctrl, alt, shift)))
+        }
+
+        fun text(s: String, ctrl: Boolean = false, alt: Boolean = false) {
+            input("text", JSONObject().put("text", s).put("mods", mods(ctrl, alt)))
+        }
+
+        fun paste(s: String, enter: Boolean = false): Boolean =
+            s.isNotEmpty() && s.length <= MAX_PASTE && input("paste", JSONObject().put("text", s).put("enter", enter))
+
+        fun scroll(lines: Int, x: Int, y: Int) {
+            if (!acceptsInput) return
+            send(action("scroll", JSONObject().put("lines", lines).put("x", x).put("y", y)))
+            refresh?.invoke()
+        }
+
+        fun scrollToBottom() {
+            action("bottom")
+            refresh?.invoke()
+        }
+
+        fun copyText(done: (String) -> Unit) {
+            val id = screen
+            scope.launch(Dispatchers.Default) {
+                val text = Native.screenAction(id, """{"op":"copy"}""")?.let { JSONObject(it).optString("data") }.orEmpty()
+                ui { if (active.value === this@Tab && id == screen) done(text) }
+            }
         }
     }
-
-    private var redraw = false
-
-    fun key(name: String, ctrl: Boolean = false, alt: Boolean = false, shift: Boolean = false) =
-        web.call("key", name, mods(ctrl, alt, shift))
-
-    fun text(s: String, ctrl: Boolean = false, alt: Boolean = false) {
-        if (s.isNotEmpty()) web.call("text", s, mods(ctrl, alt, false))
-    }
-
-    fun paste(s: String) {
-        if (s.isEmpty()) return
-        web.call("paste", if (s.length <= MAX_PASTE) s else s.substring(0, cut(s, MAX_PASTE)))
-    }
-
-    fun setFont(size: Int) {
-        val s = size.coerceIn(Settings.TERMINAL_FONT_MIN, Settings.TERMINAL_FONT_MAX)
-        web.call("font", s)
-        onFont(s)
-    }
-
-    fun setInset(dp: Int) {
-        if (dp == inset) return
-        inset = dp
-        web.call("inset", dp)
-    }
-
-    private var inset = 0
-
-    fun scrollToBottom() = web.call("bottom")
-
-    fun copyText(done: (String) -> Unit) = web.copyText(COPY_LINES, done)
-
-    private fun mods(ctrl: Boolean, alt: Boolean, shift: Boolean): JSONObject =
-        JSONObject().put("ctrl", ctrl).put("alt", alt).put("shift", shift)
 
     private fun command(make: (sid: Int) -> JSONObject) {
         val h = handle
@@ -492,19 +514,17 @@ class TerminalSession(
 
     fun close() {
         if (closed) return
-        val (h, s, id) = Triple(handle, sid, termId)
+        val (h, s) = handle to sid
+        tabs.value.forEach { it.dispose() }
         closed = true
         signal()
-        openTimeout?.let(main::removeCallbacks)
         if (h != 0L && s >= 0) {
             thread(name = "airhand-close") {
-                Native.ctlCall(h, Commands.terminalClose(s, id).toString())
                 Native.ctlCall(h, Commands.disconnect(s).toString())
             }
         }
         scope.cancel()
-        web.release()
-        if (_phase.value !is RemoteSession.Phase.Failed) _phase.value = RemoteSession.Phase.Closed
+        _phase.value = RemoteSession.Phase.Closed
     }
 
     companion object {
@@ -519,7 +539,7 @@ class TerminalSession(
 
         private const val INPUT_CHUNK = 64 * 1024
 
-        private const val COPY_LINES = 2000
+        const val MAX_TABS = 8
 
         private val SETTINGS = Quality(30, 4000, 1080, true, Codec.H264)
 

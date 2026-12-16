@@ -1,6 +1,7 @@
 package app.airhand.android.data
 
 import app.airhand.android.core.PhoneScreenMode
+import app.airhand.android.data.AppLanguage
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,6 +9,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsTest {
+    @Test fun languageFollowsSystemUnlessExplicitlyChosen() {
+        assertEquals(AppLanguage.SYSTEM, Settings.parse(JSONObject()).language)
+        assertEquals(AppLanguage.SYSTEM, Settings.parse(JSONObject().put("language", "unknown")).language)
+        assertEquals(AppLanguage.ENGLISH, AppLanguage.of("en-US"))
+        assertEquals(AppLanguage.CHINESE, AppLanguage.of("zh"))
+        assertEquals(AppLanguage.CHINESE, AppLanguage.of("zh-CN"))
+        for (language in AppLanguage.entries) {
+            val saved = Settings(language = language).toJson()
+            assertEquals(language, Settings.parse(saved).language)
+            assertEquals(language != AppLanguage.SYSTEM, saved.has("language"))
+        }
+    }
+
+    @Test
+    fun viewOnlyIsOptInAndRemembered() {
+        assertFalse(Settings.parse(JSONObject()).preferViewOnly)
+        val viewer = Settings(preferViewOnly = true)
+        assertEquals(viewer, Settings.parse(viewer.toJson()))
+    }
+
     @Test
     fun localCursorIsOnByDefaultAndRemembered() {
         assertTrue(Settings().localCursor)
@@ -113,5 +134,17 @@ class SettingsTest {
         val tampered = enc.dropLast(1) + if (enc.last() == '0') '1' else '0'
         assertEquals(null, SecretFile.decryptWithKey(tampered, key))
         assertEquals(null, SecretFile.decryptWithKey("not-encrypted", key))
+    }
+
+    @Test
+    fun tvDefaultsToAutoCropAndKeepsSavedModes() {
+        assertEquals(ScaleMode.AUTO, Settings().tvScale)
+        assertEquals(ScaleMode.AUTO, Settings.parse(JSONObject()).tvScale)
+        assertEquals(ScaleMode.AUTO, Settings.parse(JSONObject().put("tvScale", "unknown")).tvScale)
+        assertEquals(ScaleMode.FIT, Settings.parse(JSONObject().put("tvScale", "fit")).tvScale)
+        for (mode in ScaleMode.entries) {
+            assertEquals(mode, Settings.parse(Settings(tvScale = mode).toJson()).tvScale)
+        }
+        assertEquals("auto", DevicePrefs.parse(JSONObject().put("tvScale", "auto"))?.tvScale)
     }
 }

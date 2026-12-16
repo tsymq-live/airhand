@@ -120,6 +120,8 @@ pub enum ToAgent {
         lock_on_end: bool,
         remote_terminal: bool,
         privacy_mode: bool,
+        #[serde(default)]
+        privacy_on_start: bool,
     },
     SaveLockPasswordHash {
         hash: Option<String>,
@@ -133,6 +135,9 @@ pub enum ToAgent {
     RefreshGpus,
     RefreshDrivers,
     ClearLogs,
+    SetPrivacySettings {
+        change: crate::status::PrivacySettingsChange,
+    },
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -191,6 +196,7 @@ pub struct Agent {
 }
 
 const MAX_IPC_LINE_BYTES: usize = 256 * 1024;
+const MAX_TO_AGENT_LINE_BYTES: usize = airhand_proto::files::MAX_CLIPBOARD_PNG.div_ceil(3) * 4 + 4096;
 const MAX_IPC_CONNS: usize = 16;
 
 async fn read_line_limited<R: tokio::io::AsyncBufRead + Unpin>(
@@ -494,7 +500,7 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
             r = hub_rx.changed() => r?,
             r = auto_rx.changed() => r?,
             r = link_rx.changed() => r?,
-            line = read_line_limited(&mut reader, &mut line_buf, MAX_IPC_LINE_BYTES) => {
+            line = read_line_limited(&mut reader, &mut line_buf, MAX_TO_AGENT_LINE_BYTES) => {
                 let Some(line) = line? else { return Ok(()) };
                 match serde_json::from_str::<ToAgent>(&line) {
                     Ok(msg) => handle(msg, &agent, &hub).await,
@@ -665,10 +671,13 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
             lock_on_end,
             remote_terminal,
             privacy_mode,
+            privacy_on_start,
         } => {
             let hub = hub.clone();
             let cmds = cmds.clone();
             let _ = tokio::task::spawn_blocking(move || {
+                let policy =
+                    crate::config::PrivacyPolicy::from_flags(privacy_mode, privacy_on_start);
                 if let Err(e) = crate::config::save_security(&security) {
                     warn!("can't save security settings: {e:#}");
                 }
@@ -678,8 +687,8 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 if let Err(e) = crate::config::save_remote_terminal(remote_terminal) {
                     warn!("can't save remote_terminal: {e:#}");
                 }
-                if let Err(e) = crate::config::save_privacy_mode(privacy_mode) {
-                    warn!("can't save privacy_mode: {e:#}");
+                if let Err(e) = crate::config::save_privacy_policy(policy) {
+                    warn!("can't save privacy_policy: {e:#}");
                 }
                 crate::host::apply_security_settings(
                     &hub,
@@ -687,7 +696,7 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                     &security,
                     lock_on_end,
                     remote_terminal,
-                    privacy_mode,
+                    policy,
                 );
             })
             .await;
@@ -745,6 +754,13 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
             {
                 warn!("can't clear service logs: {e}");
             }
+        }
+        ToAgent::SetPrivacySettings { change } => {
+            let hub = hub.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::host::virtual_display::saver::set(&hub, change)
+            })
+            .await;
         }
     }
 }
@@ -974,12 +990,46 @@ mod tests {
         hub.send_modify(|s| s.host.code = Some(123_456));
         assert_eq!(next().await.host.code, Some(123_456));
 
-        send_line(&mut w, &ToAgent::SetLockOnEnd { on: false })
+        send_line(&mut w, &ToAgent::SetLockOnEnd { on: true })
             .await
             .unwrap();
-        assert_eq!(next().await.host.lock_on_end, Some(false));
-        assert!(!crate::host::ending::lock_on_end());
-        crate::host::ending::set_lock_on_end(true);
+        assert_eq!(next().await.host.lock_on_end, Some(true));
+        assert!(crate::host::ending::lock_on_end());
+        crate::host::ending::set_lock_on_end(false);
+
+        // 托盘和服务只交换方式、有没有图片和保存结果，状态中没有图片内容。
+        let privacy = status::PrivacySettings {
+            saver: true,
+            saver_usb: Some(false),
+            ..Default::default()
+        };
+        hub.send_modify(|s| s.host.privacy_settings = Some(privacy));
+        assert_eq!(next().await.host.privacy_settings, Some(privacy));
+        send_line(
+            &mut w,
+            &ToAgent::SetPrivacySettings {
+                change: status::PrivacySettingsChange::Image(Some("invalid".into())),
+            },
+        )
+        .await
+        .unwrap();
+        let saved = next().await.host.privacy_settings.unwrap();
+        assert!(saved.failed && !saved.image);
+        assert_eq!(saved.revision, 1);
+        for on in [true, false] {
+            send_line(
+                &mut w,
+                &ToAgent::SetPrivacySettings {
+                    change: status::PrivacySettingsChange::SaverUsb(on),
+                },
+            )
+            .await
+            .unwrap();
+            let saved = next().await.host.privacy_settings.unwrap();
+            assert!(!saved.failed);
+            assert_eq!(saved.saver_usb, Some(on));
+            assert_eq!(saved.saver, privacy.saver);
+        }
 
         send_line(&mut w, &ToAgent::NewCode).await.unwrap();
         let cmd = tokio::time::timeout(Duration::from_secs(5), cmd_rx.recv())

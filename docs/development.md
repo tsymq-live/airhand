@@ -17,7 +17,7 @@ cargo +nightly fuzz run signal                     # crates/airhand-proto/fuzz/ 
 ```
 
 Optional hardware/e2e tests (`client/src-tauri/`, `--ignored --nocapture`):
-- `ltr_probe`, `loopback_captures_tone`, `mic_reaches_airhand_microphone` (`AIRHAND_TEST_MIC_SERIAL=...`), `plugs_a_virtual_gamepad`, `native_mic_cleanup`, `list_displays`, `blanks_and_restores`, `gamma_is_not_captured`, `clipfiles --test-threads=1`.
+- `ltr_probe`, `loopback_captures_tone`, `plugs_one_keyboard_and_mouse_until_the_last_session_ends`, `mic_reaches_airhand_microphone` (`AIRHAND_TEST_MIC_SERIAL=...`), `plugs_a_virtual_gamepad`, `native_mic_cleanup`, `list_displays`, `privacy_screen_is_not_captured`, `blanks_and_restores`, `gamma_is_not_captured`, `clipfiles --test-threads=1`.
 - Against local `airhand-server` (`AIRHAND_CERT=target/e2e/cert.pem AIRHAND_KEY=target/e2e/key.pem ./target/debug/airhand-server &`): `e2e_roundtrip`, `e2e_reconnect`, `e2e_multi_display`, `e2e_mic`, `e2e_terminal`.
 - `android/native/`: `cargo run --example probe -- <code> 8 --tap 0.5,0.5 --text hello --audio --pairing <pair>` (also `--pinch --action QuickSettings`).
 - macOS capture/input tests skip automatically when Screen Recording / Accessibility permissions are missing.
@@ -57,7 +57,7 @@ Console WebSocket protocol is documented in `crates/airhand-link/src/console.rs`
 
 ## Linux / WSL
 
-`bash client/scripts/linux-test.sh` runs unit, Xvfb X11, audio, e2e, and frontend suites (needs `xvfb` and `x11-apps`). On WSL2, copy repo to the Linux filesystem first (`rsync`), use `AIRHAND_DEV_CONTROLLER=1` on WSLg or `Xvfb :99` for a host, and connect from Windows via WSL's `eth0` IP.
+`bash client/scripts/linux-test.sh` runs unit, Xvfb X11 (`XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY=`), audio, e2e, and frontend suites (needs `xvfb` and `x11-apps`). To test Wayland hosts interactively inside a desktop Wayland session, run the `#[ignore]` portal tests (`wayland_capture` or `e2e_roundtrip -- --ignored`) and approve the system prompt. On WSL2, copy repo to the Linux filesystem first (`rsync`), use `AIRHAND_DEV_CONTROLLER=1` on WSLg or `Xvfb :99` for a host, and connect from Windows via WSL's `eth0` IP.
 
 ## Conventions
 

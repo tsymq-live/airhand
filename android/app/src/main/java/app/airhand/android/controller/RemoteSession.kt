@@ -64,10 +64,13 @@ class RemoteSession(
     private val app: AirhandApp,
     val code: String,
     resume: String?,
-    val viewOnly: Boolean,
+    val mode: Mode,
     hostKey: String? = null,
     pairing: String? = null,
 ) {
+    enum class Mode { CONTROL, VIEW_ONLY, TV }
+    val viewOnly get() = mode == Mode.VIEW_ONLY
+
     sealed interface Phase {
         data object Connecting : Phase
         data object Live : Phase
@@ -94,7 +97,8 @@ class RemoteSession(
         app.account.resolveCloudPrefs(code, this.hostKey ?: saved?.hostKey),
     )
     private val initialVirtualRes = VirtualDisplayRes.sanitize(initialPrefs?.virtualWidth, initialPrefs?.virtualHeight)
-    private val defaultCodec = VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264
+    private val selection by lazy { CodecSelection(VideoDecoder.decodable) }
+    val decoderFailure = MutableStateFlow<Codec?>(null)
 
     val hostName = MutableStateFlow(saved?.title() ?: "")
     val hostOs = MutableStateFlow(saved?.hostOs ?: "")
@@ -109,8 +113,13 @@ class RemoteSession(
     val videoSize = MutableStateFlow<Pair<Int, Int>?>(null)
     val cursor = MutableStateFlow(CursorState())
     val audioOn = MutableStateFlow(initialPrefs?.audio ?: app.settings.value.audio)
+    data class HostMute(val on: Boolean, val failed: Boolean)
+    val hostMute = MutableStateFlow<HostMute?>(null)
+    @Volatile private var hostMuteWanted = false
     val avSyncOn = MutableStateFlow(initialPrefs?.avSync ?: app.settings.value.avSync)
-    val clipboardSync = MutableStateFlow(initialPrefs?.clipboardSync ?: true)
+    @Volatile
+    private var clipboardSyncPref = initialPrefs?.clipboardSync ?: true
+    val clipboardSync = MutableStateFlow(if (viewOnly) false else clipboardSyncPref)
 
     val mouseLock = MutableStateFlow(false)
 
@@ -152,7 +161,7 @@ class RemoteSession(
     private var privacyPref = initialPrefs?.privacy ?: false
 
     @Volatile
-    private var privacyWanted = privacyPref
+    private var privacyWanted = if (mode == Mode.CONTROL) privacyPref else false
 
     val virtualDisplayState = MutableStateFlow<VirtualDisplayState?>(null)
     val virtualDisplayIndex = MutableStateFlow<Int?>(null)
@@ -168,9 +177,12 @@ class RemoteSession(
     @Volatile
     private var virtualDisplayTouched = initialPrefs?.virtualDisplay != null || initialVirtualRes != null
 
+    @Volatile
+    private var matchScreenPref: PhoneScreenMode? = initialPrefs?.virtualMatchScreen
+
     val matchScreenMode = MutableStateFlow(
         if (viewOnly || isTv) PhoneScreenMode.OFF
-        else (initialPrefs?.virtualMatchScreen ?: app.settings.value.matchPhoneScreen),
+        else (matchScreenPref ?: app.settings.value.matchPhoneScreen),
     )
 
     val activeMatchScreenMode = MutableStateFlow(matchScreenMode.value)
@@ -191,14 +203,16 @@ class RemoteSession(
 
     @Volatile
     private var virtualDisplayWanted =
-        virtualDisplayPref ||
-            privacyPref ||
-            (initialPrefs?.virtualMatchScreen == null &&
-                app.settings.value.matchPhoneScreen.enabled &&
-                !viewOnly && !isTv && !OsKind.of(saved?.hostOs).isPhone)
+        mode == Mode.CONTROL &&
+            !isTv &&
+            (virtualDisplayPref ||
+                privacyPref ||
+                (initialPrefs?.virtualMatchScreen == null &&
+                    app.settings.value.matchPhoneScreen.enabled &&
+                    !OsKind.of(saved?.hostOs).isPhone))
 
     val linkedScreenMode = MutableStateFlow(
-        if (!viewOnly && !isTv && !OsKind.of(saved?.hostOs).isPhone &&
+        if (mode == Mode.CONTROL && !isTv && !OsKind.of(saved?.hostOs).isPhone &&
             matchScreenMode.value.enabled && virtualDisplayWanted
         ) {
             matchScreenMode.value
@@ -212,10 +226,10 @@ class RemoteSession(
     }
 
     private fun syncLinkedScreenMode() {
-        val mode = matchScreenMode.value
-        val active = !viewOnly && !isTv && !os.isPhone && mode.enabled &&
+        val matchMode = matchScreenMode.value
+        val active = mode == Mode.CONTROL && !isTv && !os.isPhone && matchMode.enabled &&
             (virtualDisplayState.value?.active ?: virtualDisplayWanted)
-        linkedScreenMode.value = if (active) mode else PhoneScreenMode.OFF
+        linkedScreenMode.value = if (active) matchMode else PhoneScreenMode.OFF
     }
 
     fun phoneResolution(landscape: Boolean): Pair<Int, Int>? {
@@ -234,7 +248,9 @@ class RemoteSession(
 
     val gamepadDetail = MutableStateFlow<String?>(null)
 
-    val gamepadEnabled = MutableStateFlow(initialPrefs?.gamepad ?: true)
+    @Volatile
+    private var gamepadPref = initialPrefs?.gamepad ?: true
+    val gamepadEnabled = MutableStateFlow(if (viewOnly) false else gamepadPref)
 
     val localPads = MutableStateFlow<List<LocalPad>>(emptyList())
 
@@ -243,11 +259,7 @@ class RemoteSession(
 
     @Volatile
     var onRumble: ((pad: Int, large: Int, small: Int) -> Unit)? = null
-    val quality = MutableStateFlow(
-        initialPrefs?.quality?.let { q ->
-            if (q.codec in VideoDecoder.decodable) q else q.copy(codec = defaultCodec)
-        } ?: Preset.of(app.settings.value.preset).quality(defaultCodec),
-    )
+    val quality = MutableStateFlow(initialPrefs?.quality ?: Preset.of(app.settings.value.preset).quality(Codec.H264))
 
     private fun exportPrefs(): DevicePrefs {
         val hasVirtual = virtualDisplayTouched || virtualDisplayPref || (virtualWidth.value > 0 && virtualHeight.value > 0)
@@ -257,11 +269,13 @@ class RemoteSession(
             virtualDisplay = if (hasVirtual) virtualDisplayPref else null,
             virtualWidth = vRes?.first,
             virtualHeight = vRes?.second,
-            virtualMatchScreen = if (matchScreenTouched && !isTv) matchScreenMode.value else null,
+            virtualMatchScreen = if (matchScreenTouched && !isTv) {
+                if (mode == Mode.CONTROL) matchScreenMode.value else matchScreenPref
+            } else null,
             audio = audioOn.value,
             avSync = avSyncOn.value,
-            clipboardSync = clipboardSync.value,
-            gamepad = gamepadEnabled.value,
+            clipboardSync = clipboardSyncPref,
+            gamepad = gamepadPref,
             quality = quality.value,
             codec = _preferredCodec.value ?: "",
             swapCtrlCommand = swapCtrlCommand.value,
@@ -300,7 +314,7 @@ class RemoteSession(
         prefsUpdatedAt = nextTs
         latest.privacy?.let {
             privacyPref = it
-            privacyWanted = it
+            if (mode == Mode.CONTROL) privacyWanted = it
         }
         val latestRes = VirtualDisplayRes.sanitize(latest.virtualWidth, latest.virtualHeight)
         if (latest.virtualDisplay != null || latestRes != null) {
@@ -309,19 +323,20 @@ class RemoteSession(
             virtualWidth.value = latestRes?.first ?: 0
             virtualHeight.value = latestRes?.second ?: 0
         }
-        if (!isTv && !viewOnly) {
+        if (!isTv) {
             latest.virtualMatchScreen?.let {
                 matchScreenTouched = true
-                matchScreenMode.value = it
+                matchScreenPref = it
+                if (mode == Mode.CONTROL) matchScreenMode.value = it
             }
         }
         val autoStartFromGlobalMatch =
             !matchScreenTouched &&
                 app.settings.value.matchPhoneScreen.enabled &&
-                !viewOnly && !isTv && !os.isPhone
+                mode == Mode.CONTROL && !isTv && !os.isPhone
         synchronized(screenResLock) {
-            val baseVirtualWanted = virtualDisplayPref || privacyPref || autoStartFromGlobalMatch
-            val basePrivacyWanted = privacyPref
+            val baseVirtualWanted = if (mode == Mode.CONTROL && !isTv) virtualDisplayPref || privacyPref || autoStartFromGlobalMatch else false
+            val basePrivacyWanted = if (mode == Mode.CONTROL) privacyPref else false
             if (portraitAuto.active) {
                 portraitAuto = portraitAuto.onCloudPrefsRefreshed(
                     baseVirtualActive = baseVirtualWanted,
@@ -339,8 +354,14 @@ class RemoteSession(
         syncLinkedScreenMode()
         latest.audio?.let { audioOn.value = it }
         latest.avSync?.let { avSyncOn.value = it }
-        latest.clipboardSync?.let { clipboardSync.value = it }
-        latest.gamepad?.let { gamepadEnabled.value = it }
+        latest.clipboardSync?.let {
+            clipboardSyncPref = it
+            if (!viewOnly) clipboardSync.value = it
+        }
+        latest.gamepad?.let {
+            gamepadPref = it
+            if (!viewOnly) gamepadEnabled.value = it
+        }
         latest.swapCtrlCommand?.let { swapCtrlCommand.value = it }
         latest.codec?.let { _preferredCodec.value = it }
         latest.touchMode?.let { _preferredTouchMode.value = it }
@@ -351,7 +372,7 @@ class RemoteSession(
         }
         latest.displayName?.let { preferredDisplayName = it }
         latest.quality?.let { q ->
-            quality.value = if (q.codec in VideoDecoder.decodable) q else q.copy(codec = defaultCodec)
+            quality.value = if (q.codec in VideoDecoder.decodable) q else q.copy(codec = pickCodec(Codec.PRIORITY))
         }
     }
 
@@ -406,14 +427,17 @@ class RemoteSession(
     private val wake = Object()
     private var woken = false
 
-    private val failedDecoders = java.util.Collections.synchronizedSet(HashSet<Codec>())
     private val sync = AvSync()
     private val decoder = VideoDecoder(
         sync,
         requestKeyframe = { command { Commands.keyframe(it) } },
+        onError = ::onDecoderError,
+        rejected = { selection.rejected(it) },
         onTooLarge = { c, w, h -> onTooLarge(c, w, h) },
-        onStats = { decoderStats.value = it },
-        onCodecFailed = { c -> onCodecFailed(c) },
+        onStats = {
+            decoderStats.value = it
+            if (it?.decodeMs != null && it.codec == Codec.H264) decoderFailure.compareAndSet(Codec.H264, null)
+        },
     )
 
     @Volatile
@@ -432,7 +456,7 @@ class RemoteSession(
     private var sentAudio = false
     @Volatile private var audio: AudioPlayer? = null
     private var audioToken = 0L
-    private val sender = InputSender { events -> command { Commands.input(it, events) } }
+    private val sender = InputSender { events -> if (!viewOnly) command { Commands.input(it, events) } }
 
     fun start() {
         scope.launch {
@@ -461,6 +485,12 @@ class RemoteSession(
     private fun run() {
         client.acquire()
         try {
+            val resolvedCodec = if (initialPrefs?.quality != null && quality.value.codec in VideoDecoder.decodable) {
+                quality.value.codec
+            } else {
+                pickCodec(Codec.PRIORITY)
+            }
+            if (quality.value.codec != resolvedCodec) quality.value = quality.value.copy(codec = resolvedCodec)
             var attempts = 0
             while (!closed) {
                 val serverProblem = waitServer(if (connectedOnce) Long.MAX_VALUE else FIRST_SERVER_WAIT_MS)
@@ -478,7 +508,7 @@ class RemoteSession(
                 val withAudio = audioOn.value && !background
                 sentAudio = withAudio
                 val (wantPrivacy, vd) = synchronized(screenResLock) {
-                    val eligible = !viewOnly && !isTv && !os.isPhone
+                    val eligible = mode == Mode.CONTROL && !isTv && !os.isPhone
                     val wantVirtual = eligible && portraitAuto.wantsVirtualOnConnect(virtualDisplayWanted)
                     val wantPriv = eligible && portraitAuto.wantsPrivacyOnConnect(privacyWanted)
                     val cfg = if (wantVirtual) {
@@ -492,7 +522,7 @@ class RemoteSession(
                     portraitAuto = portraitAuto.onConnectPrepared(sentVirtual = cfg != null, sentPrivacy = wantPriv)
                     wantPriv to cfg
                 }
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, wantPrivacy, virtualDisplay = vd)
+                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, wantPrivacy, virtualDisplay = vd, viewOnly = viewOnly)
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -505,6 +535,7 @@ class RemoteSession(
                     onConnected(h, ok)
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
+                    hostMute.value = null
                     lastSentVirtualRes = null
                     resetPrivacy()
                     resetVirtualDisplay()
@@ -583,6 +614,7 @@ class RemoteSession(
         handle = h
         sid = ok.getInt("sid")
         cursorSlots.clear()
+        hostMute.value = null
         resetPrivacy()
         resetVirtualDisplay()
         resetGamepads()
@@ -597,7 +629,7 @@ class RemoteSession(
         hostOs.value = grantOs
         if (audioOn.value && !background) startAudio(tell = !sentAudio) else if (sentAudio) command { Commands.audio(it, false) }
         if (background) applyBackground()
-        if (!clipboardSync.value) command { Commands.clipboardSync(it, false) }
+        if (!viewOnly && !clipboardSync.value) command { Commands.clipboardSync(it, false) }
         Log.i(TAG, "connected to $code ($grantName, $grantOs)")
     }
 
@@ -610,51 +642,53 @@ class RemoteSession(
     }
 
     private fun pump(h: Long, sid: Int): Pair<Problem, Boolean>? {
+        val buffers = VideoBuffers()
+        var spare: ByteArray? = null
+        val videoBytes = IntArray(1)
+        val ack: (Int, Int) -> Unit = { stream, seq -> Native.ctlAckStream(h, sid, stream, seq) }
         while (!closed) {
             if (client.handle() != h) return Problem("serverLost", "connection restarted") to true
-            val b = Native.ctlPollSession(h, sid, 250) ?: return Problem("sessionEnded") to true
+            if (spare == null) spare = buffers.borrow()
+            val b = Native.ctlPollSession(h, sid, 250, spare, videoBytes) ?: return Problem("sessionEnded") to true
             if (b.isEmpty()) continue
-            if (b[0] == '{'.code.toByte()) {
+            val pooled = b === spare
+            val size = if (pooled) videoBytes[0] else b.size
+            if (!pooled && b[0] == '{'.code.toByte()) {
                 val e = runCatching { JSONObject(String(b, Charsets.UTF_8)) }.getOrNull() ?: continue
                 if (e.optString("type") == "closed") {
                     Native.ctlCall(h, Commands.disconnect(sid).toString())
                     return Problem.parse(e.optJSONObject("reason")) to e.optBoolean("retry", true)
                 }
                 handleEvent(e)
+            } else if (Media.kind(b, size) == Media.VIDEO) {
+                val v = Media.video(b, size) ?: run {
+                    ack(Media.stream(b, size), Media.seq(b, size))
+                    continue
+                }
+                if (v.stream != 0) {
+                    ack(v.stream, v.seq)
+                    continue
+                }
+                if (videoSize.value != v.width to v.height) videoSize.value = v.width to v.height
+                if (pooled) spare = null
+                decoder.submit(
+                    VideoPacket(
+                        header = v,
+                        data = b,
+                        size = size,
+                        owner = if (pooled) buffers else null,
+                        acknowledge = ack,
+                    ),
+                )
             } else {
-                handlePacket(h, sid, b)
+                handlePacket(b)
             }
         }
         return null
     }
 
-    private fun handlePacket(h: Long, sid: Int, b: ByteArray) {
+    private fun handlePacket(b: ByteArray) {
         when (Media.kind(b)) {
-            Media.VIDEO -> {
-                val v = Media.video(b) ?: run {
-                    Native.ctlAckStream(h, sid, Media.stream(b), Media.seq(b))
-                    return
-                }
-                if (v.stream != 0) {
-                    Native.ctlAckStream(h, sid, v.stream, v.seq)
-                    return
-                }
-                if (videoSize.value != v.width to v.height) videoSize.value = v.width to v.height
-                decoder.submit(
-                    VideoPacket(
-                        seq = v.seq,
-                        key = v.key,
-                        codec = v.codec,
-                        width = v.width,
-                        height = v.height,
-                        ptsUs = v.captureUs,
-                        data = b,
-                        offset = Media.payload(b),
-                        length = b.size - Media.payload(b),
-                        ack = { Native.ctlAckStream(h, sid, v.stream, v.seq) },
-                    ),
-                )
-            }
             Media.CURSOR -> {
                 val c = Media.cursor(b)
                 val s = c.shape
@@ -705,8 +739,7 @@ class RemoteSession(
                 displays.value = h.displays
                 currentDisplay.value = h.current
                 if (h.hostname.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = h.hostname
-                val best = pickCodec(codecs)
-                if (quality.value.codec != best) setQuality(quality.value.copy(codec = best), fromUser = false) else refreshSettings()
+                negotiate(codecs)
                 if (!virtualDisplayWanted && virtualDisplayState.value?.active != true) {
                     preferredDisplayName?.takeIf { it.isNotBlank() }?.let { wanted ->
                         val match = h.displays.firstOrNull { it.name == wanted }
@@ -758,7 +791,7 @@ class RemoteSession(
                 notices.value = m
             }
             "clipboard" -> {
-                if (!clipboardSync.value) return
+                if (viewOnly || !clipboardSync.value) return
                 val text = e.optString("text")
                 if (text.isNotEmpty()) {
                     scope.launch {
@@ -768,7 +801,7 @@ class RemoteSession(
                 }
             }
             "clipboardFiles" -> {
-                if (!clipboardSync.value) return
+                if (viewOnly || !clipboardSync.value) return
                 val h = handle
                 val s = sid
                 val items = e.optJSONArray("items") ?: return
@@ -780,7 +813,15 @@ class RemoteSession(
                 }
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
+            "hostMute" -> {
+                if (viewOnly) return
+                val state = HostMute(e.optBoolean("on"), e.optBoolean("failed"))
+                val first = hostMute.value == null
+                hostMute.value = state
+                if (first && hostMuteWanted && !state.on) setHostMute(true) else hostMuteWanted = state.on
+            }
             "privacy" -> {
+                if (mode != Mode.CONTROL) return
                 val wasActive = privacyState.value?.active == true
                 val s = PrivacyState.fromWire(e.optStringOrNull("state"))
                 privacyDetail.value = e.optStringOrNull("detail")
@@ -791,6 +832,7 @@ class RemoteSession(
                 }
             }
             "virtualDisplay" -> {
+                if (mode != Mode.CONTROL) return
                 val wasActive = virtualDisplayState.value?.active == true
                 val s = VirtualDisplayState.fromWire(e.optStringOrNull("state"))
                 val w = e.optInt("width")
@@ -823,10 +865,14 @@ class RemoteSession(
                 syncLinkedScreenMode()
             }
             "gamepad" -> {
+                if (viewOnly) return
                 gamepadDetail.value = e.optStringOrNull("detail")
                 gamepadState.value = GamepadSupport.fromWire(e.optStringOrNull("state"))
             }
-            "rumble" -> onRumble?.invoke(e.optInt("pad"), e.optInt("large"), e.optInt("small"))
+            "rumble" -> {
+                if (viewOnly) return
+                onRumble?.invoke(e.optInt("pad"), e.optInt("large"), e.optInt("small"))
+            }
         }
     }
 
@@ -836,14 +882,15 @@ class RemoteSession(
     }
 
     fun gamepad(events: List<Any>, now: Boolean) {
-        if (_phase.value == Phase.Live && gamepadEnabled.value) sender.send(events, now)
+        if (!viewOnly && _phase.value == Phase.Live && gamepadEnabled.value) sender.send(events, now)
     }
 
     fun setGamepadEnabled(on: Boolean) {
-        if (gamepadEnabled.value == on) return
+        if (viewOnly || gamepadEnabled.value == on) return
         if (!on && _phase.value == Phase.Live && gamepadState.value != null) {
             sender.send((0 until Gamepads.MAX_PADS).map { Input.gamepadRemoved(it) }, true)
         }
+        gamepadPref = on
         gamepadEnabled.value = on
         persistPrefs()
     }
@@ -861,12 +908,12 @@ class RemoteSession(
         virtualDisplayDetail.value = null
     }
 
-    fun canOfferFiles() = handle != 0L && sid >= 0 && !closed && _phase.value == Phase.Live
+    fun canOfferFiles() = !viewOnly && handle != 0L && sid >= 0 && !closed && _phase.value == Phase.Live
 
     fun offerFiles(files: ClipFiles.OfferedFiles): Boolean {
         val h = handle
         val s = sid
-        if (h == 0L || s < 0 || closed) {
+        if (viewOnly || h == 0L || s < 0 || closed) {
             files.closeAll()
             return false
         }
@@ -876,7 +923,7 @@ class RemoteSession(
 
     private fun currentSettings(): Quality {
         val q = quality.value.let { it.copy(maxShort = decodableMaxShort(it)) }
-        return if (background) q.copy(fps = BACKGROUND_FPS) else q
+        return if (background) q.copy(fps = minOf(q.fps, BACKGROUND_FPS)) else q
     }
 
     private fun decodableMaxShort(q: Quality): Int {
@@ -902,6 +949,7 @@ class RemoteSession(
         if (currentSettings() != sentSettings) sendSettings()
     }
 
+    @Synchronized
     private fun sendSettings() {
         val s = currentSettings()
         sentSettings = s
@@ -920,14 +968,15 @@ class RemoteSession(
     fun setSurface(surface: Surface?) = decoder.setSurface(surface)
 
     fun input(events: List<Any>, now: Boolean = true) {
-        if (viewOnly || _phase.value != Phase.Live) return
+        if (mode != Mode.CONTROL || _phase.value != Phase.Live) return
         sender.send(events, now)
         if (events.any { (it as? JSONObject)?.optString("type") == "releaseAll" }) onReleaseAll?.invoke()
     }
 
+    @Synchronized
     fun setQuality(q: Quality, fromUser: Boolean = true) {
-        quality.value = q
-        sendSettings()
+        quality.value = q.copy(codec = quality.value.codec)
+        refreshSettings()
         if (fromUser) persistPrefs()
     }
 
@@ -943,36 +992,34 @@ class RemoteSession(
         }
     }
 
-    fun usableCodecs(): List<Codec> = usableCodecs(hello.value?.codecs ?: emptyList())
+    fun usableCodecs(): List<Codec> = selection.available(hello.value?.codecs ?: emptyList())
 
-    private fun usableCodecs(host: List<Codec>): List<Codec> =
-        Codec.PRIORITY.filter { it in host && it in VideoDecoder.decodable && !failedDecoders.contains(it) }
+    private fun pickCodec(host: List<Codec>) = selection.pick(host, Codec.fromWire(_preferredCodec.value))
 
-    private fun pickCodec(host: List<Codec>): Codec {
-        val usable = usableCodecs(host)
-        val preferred = Codec.fromWire(_preferredCodec.value ?: "")
-        return preferred?.takeIf { it in usable } ?: usable.firstOrNull() ?: Codec.H264
+    @Synchronized
+    private fun negotiate(host: List<Codec>) {
+        quality.value = quality.value.copy(codec = pickCodec(host))
+        refreshSettings()
     }
 
-    private fun onCodecFailed(c: Codec) {
-        if (c == Codec.H264 || !failedDecoders.add(c)) return
-        Log.w(TAG, "${c.label} decoder failed repeatedly before first frame, falling back")
-        scope.launch {
-            val host = hello.value?.codecs ?: return@launch
-            val next = pickCodec(host)
-            if (quality.value.codec != next) {
-                setQuality(quality.value.copy(codec = next), fromUser = false)
-            }
-        }
+    @Synchronized
+    private fun onDecoderError(codec: Codec, why: String) {
+        // 旧流的回调不能覆盖刚选的格式。对方也可能自行降为 H.264。
+        if (codec != quality.value.codec && codec != Codec.H264) return
+        val next = selection.reject(codec, hello.value?.codecs ?: Codec.PRIORITY)
+        Log.w(TAG, "${codec.label}: $why; requesting ${next.label}")
+        quality.value = quality.value.copy(codec = next)
+        decoderFailure.value = codec
+        refreshSettings()
     }
 
+    @Synchronized
     fun setCodec(c: Codec?) {
         _preferredCodec.value = c?.wire ?: ""
-        val host = hello.value?.codecs
-        if (host != null) {
-            val next = pickCodec(host)
-            if (quality.value.codec != next) setQuality(quality.value.copy(codec = next), fromUser = false)
-        }
+        if (c != null) selection.retry(c)
+        decoderFailure.value = null
+        negotiate(hello.value?.codecs ?: Codec.PRIORITY)
+        command { Commands.keyframe(it) }
         persistPrefs()
     }
 
@@ -988,6 +1035,12 @@ class RemoteSession(
         audioOn.value = on
         if (on) startAudio() else stopAudio()
         persistPrefs()
+    }
+
+    fun setHostMute(on: Boolean) {
+        if (viewOnly || hostMute.value == null) return
+        hostMuteWanted = on
+        command { Commands.hostMute(it, on) }
     }
 
     private fun sendPrivacy(on: Boolean) {
@@ -1014,7 +1067,7 @@ class RemoteSession(
 
     private fun applyPortraitHostStatus(): Triple<PortraitAutoEffect, Boolean, Boolean> {
         val (effect, pendingPriv, keepWanted) = synchronized(screenResLock) {
-            val eligible = !viewOnly && !isTv && !os.isPhone
+            val eligible = mode == Mode.CONTROL && !isTv && !os.isPhone
             val (next, eff) = portraitAuto.onHostStatus(
                 eligible = eligible,
                 virtualState = virtualDisplayState.value,
@@ -1031,7 +1084,7 @@ class RemoteSession(
     }
 
     fun setPortraitMode(portrait: Boolean) {
-        if (viewOnly || isTv) return
+        if (mode != Mode.CONTROL || isTv) return
         val effect = synchronized(screenResLock) {
             val eligible = !os.isPhone
             val currentVdActive = virtualDisplayWanted || virtualDisplayState.value?.active == true
@@ -1100,20 +1153,12 @@ class RemoteSession(
     }
 
     fun setPrivacy(on: Boolean) {
-        if (viewOnly) return
+        if (mode != Mode.CONTROL) return
         val s = privacyState.value
         if (s != null && !s.usable) return
-        if (on && virtualDisplayState.value == VirtualDisplayState.UNAVAILABLE) return
         synchronized(screenResLock) {
             portraitAuto = portraitAuto.onManualPrivacy(on)
             syncEffectiveMatchModeLocked()
-        }
-        if (on && !(virtualDisplayWanted || virtualDisplayState.value?.active == true)) {
-            virtualDisplayPref = true
-            virtualDisplayWanted = true
-            virtualDisplayTouched = true
-            syncLinkedScreenMode()
-            sendVirtualDisplay(true)
         }
         privacyPref = on
         privacyWanted = on
@@ -1122,7 +1167,7 @@ class RemoteSession(
     }
 
     fun setMatchScreenMode(mode: PhoneScreenMode, activate: Boolean) {
-        if (viewOnly || isTv) return
+        if (this.mode != Mode.CONTROL || isTv) return
         val s = virtualDisplayState.value
         if (mode.enabled && (s == VirtualDisplayState.UNAVAILABLE || os.isPhone)) return
         val changed: Boolean
@@ -1150,7 +1195,7 @@ class RemoteSession(
     }
 
     fun updateScreenSize(width: Int, height: Int) {
-        if (viewOnly || isTv || width <= 0 || height <= 0) return
+        if (mode != Mode.CONTROL || isTv || width <= 0 || height <= 0) return
         val canonical = VirtualDisplayRes.orient(width, height, landscape = true)
         if (screenSizePx.value == canonical) return
         screenSizePx.value = canonical
@@ -1158,7 +1203,7 @@ class RemoteSession(
     }
 
     private fun scheduleMatchScreenSync() {
-        if (viewOnly || isTv || closed) return
+        if (mode != Mode.CONTROL || isTv || closed) return
         val s = virtualDisplayState.value
         val effectiveMode = activeMatchScreenMode.value
         if (!effectiveMode.enabled || s == null || !s.active || os.isPhone) return
@@ -1192,7 +1237,7 @@ class RemoteSession(
     }
 
     fun setVirtualDisplay(on: Boolean, width: Int? = null, height: Int? = null) {
-        if (viewOnly) return
+        if (mode != Mode.CONTROL) return
         val s = virtualDisplayState.value
         if (on && s == VirtualDisplayState.UNAVAILABLE) return
         val hasExplicitSize = width != null && height != null
@@ -1229,6 +1274,7 @@ class RemoteSession(
     }
 
     fun setVirtualResolution(width: Int, height: Int) {
+        if (mode != Mode.CONTROL) return
         val (w, h) = VirtualDisplayRes.clamp(width, height)
         val wasMatching = matchScreenMode.value.enabled
         val changed = virtualWidth.value != w || virtualHeight.value != h || !virtualDisplayTouched
@@ -1257,7 +1303,8 @@ class RemoteSession(
     }
 
     fun setClipboardSync(on: Boolean) {
-        if (clipboardSync.value == on) return
+        if (viewOnly || clipboardSync.value == on) return
+        clipboardSyncPref = on
         clipboardSync.value = on
         command { Commands.clipboardSync(it, on) }
         persistPrefs()
@@ -1309,7 +1356,7 @@ class RemoteSession(
     }
 
     fun sendClipboard(text: String) {
-        if (text.isNotEmpty()) command { Commands.clipboard(it, text) }
+        if (!viewOnly && text.isNotEmpty()) command { Commands.clipboard(it, text) }
     }
 
     fun typeText(text: String) {

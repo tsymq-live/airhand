@@ -1,7 +1,8 @@
-use std::collections::VecDeque;
-use std::sync::{Condvar, Mutex};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
+use crate::terminal::Screen;
 use airhand_link::Problem;
 use airhand_link::controller::{SessionEvent, SessionUi, UiClosed};
 use airhand_proto::media::{self, Kind};
@@ -10,9 +11,31 @@ const RELIABLE_MESSAGES: usize = 256;
 const RELIABLE_BYTES: usize = 32 * 1024 * 1024;
 const AUDIO_MESSAGES: usize = 16;
 
+type Binding = Weak<Mutex<Screen>>;
+
+enum Message {
+    Bytes(Vec<u8>),
+    Output {
+        term: u32,
+        data: String,
+        bytes: u32,
+        screen: Binding,
+    },
+}
+
+impl Message {
+    fn len(&self) -> usize {
+        match self {
+            Self::Bytes(b) => b.len(),
+            Self::Output { data, .. } => data.len(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
-    reliable: VecDeque<Vec<u8>>,
+    reliable: VecDeque<Message>,
+    screens: HashMap<u32, Binding>,
     bytes: usize,
     audio: VecDeque<Vec<u8>>,
     stats: Option<Vec<u8>>,
@@ -23,6 +46,7 @@ struct State {
 impl State {
     fn end(&mut self, event: SessionEvent) {
         self.reliable.clear();
+        self.screens.clear();
         self.bytes = 0;
         self.audio.clear();
         self.stats = None;
@@ -49,12 +73,52 @@ pub(crate) struct SessionQueue {
 }
 
 impl SessionQueue {
+    pub fn bind(&self, term: u32, screen: &Arc<Mutex<Screen>>) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .screens
+            .insert(term, Arc::downgrade(screen));
+    }
+
+    pub fn unbind(&self, term: u32) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .screens
+            .remove(&term);
+    }
+
     fn reliable(&self, bytes: Vec<u8>) -> Result<(), UiClosed> {
+        self.enqueue(Message::Bytes(bytes))
+    }
+
+    fn enqueue(&self, message: Message) -> Result<(), UiClosed> {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.closed {
             return Err(UiClosed);
         }
-        if s.reliable.len() >= RELIABLE_MESSAGES || bytes.len() > RELIABLE_BYTES - s.bytes {
+        // Merge adjacent small writes, never across tabs, lifecycle events or ACK windows.
+        if message.len() <= RELIABLE_BYTES - s.bytes
+            && let Message::Output {
+                term, data, bytes, ..
+            } = &message
+            && let Some(Message::Output {
+                term: last,
+                data: buf,
+                bytes: n,
+                ..
+            }) = s.reliable.back_mut()
+            && last == term
+            && n.saturating_add(*bytes) <= 32 * 1024
+            && buf.len() + data.len() <= 64 * 1024
+        {
+            buf.push_str(data);
+            *n += bytes;
+            s.bytes += data.len();
+            return Ok(());
+        }
+        if s.reliable.len() >= RELIABLE_MESSAGES || message.len() > RELIABLE_BYTES - s.bytes {
             tracing::warn!(
                 queued_bytes = s.bytes,
                 queued_messages = s.reliable.len(),
@@ -68,8 +132,8 @@ impl SessionQueue {
             self.ready.notify_all();
             return Err(UiClosed);
         }
-        s.bytes += bytes.len();
-        s.reliable.push_back(bytes);
+        s.bytes += message.len();
+        s.reliable.push_back(message);
         drop(s);
         self.ready.notify_one();
         Ok(())
@@ -84,9 +148,28 @@ impl SessionQueue {
         if let Some(end) = s.terminal.take() {
             return Pop::Item(end);
         }
-        if let Some(bytes) = s.reliable.pop_front() {
-            s.bytes -= bytes.len();
-            return Pop::Item(bytes);
+        if let Some(message) = s.reliable.pop_front() {
+            s.bytes -= message.len();
+            drop(s);
+            return Pop::Item(match message {
+                Message::Bytes(bytes) => bytes,
+                Message::Output {
+                    term,
+                    data,
+                    bytes,
+                    screen,
+                } => {
+                    // On the blocking poller, outside the queue lock. No terminal
+                    // contents get JSON-encoded or copied across JNI / C ABI.
+                    let Some(screen) = screen.upgrade() else {
+                        return Pop::Item(Vec::new());
+                    };
+                    screen
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .feed(term, &data, bytes)
+                }
+            });
         }
         if let Some(bytes) = s.stats.take().or_else(|| s.audio.pop_front()) {
             return Pop::Item(bytes);
@@ -127,6 +210,30 @@ impl SessionUi for SessionQueue {
     }
 
     fn event(&self, event: SessionEvent) -> Result<(), UiClosed> {
+        if let SessionEvent::TerminalOutput { term, .. } = &event {
+            let screen = self
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .screens
+                .get(term)
+                .cloned();
+            if let Some(screen) = screen
+                && let SessionEvent::TerminalOutput { term, data, bytes } = event
+            {
+                return self.enqueue(Message::Output {
+                    term,
+                    data,
+                    bytes,
+                    screen,
+                });
+            }
+        }
+        if let SessionEvent::TerminalExited { term, .. }
+        | SessionEvent::TerminalFailed { term, .. } = &event
+        {
+            self.unbind(*term);
+        }
         match event {
             SessionEvent::Closed { .. } | SessionEvent::Stats { .. } => {
                 let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());

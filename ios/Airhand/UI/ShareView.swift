@@ -7,8 +7,7 @@ struct ShareView: View {
     @Bindable var app: AppModel
     @State private var digits = ""
     @FocusState private var focused: Bool
-    @State private var replacing: (code: String, hostKey: String?, resume: String?)?
-    @State private var closingTerminal = false
+    @State private var closingTerminal: TerminalSession?
     @State private var showServerInfo = false
     @State private var confirmKick = false
     @State private var confirmNewCode = false
@@ -31,9 +30,11 @@ struct ShareView: View {
                     if let s = app.session, s.phase == .live, !app.showingSession {
                         LiveSessionCard(app: app, session: s)
                     }
-                    if let t = app.terminal, ConnectView.showsCard(t.phase), !app.showingTerminal {
-                        ActiveTerminalCard(app: app, terminal: t) {
-                            closingTerminal = true
+                    ForEach(app.terminals, id: \.code) { t in
+                        if ConnectView.showsCard(t), !app.showingTerminal {
+                            ActiveTerminalCard(app: app, terminal: t) {
+                                closingTerminal = t
+                            }
                         }
                     }
                     if let live {
@@ -75,18 +76,12 @@ struct ShareView: View {
         .onChange(of: app.showingTerminal) { _, showing in
             if showing, let t = app.terminal, Code.parse(digits) == t.code { digits = "" }
         }
-        .confirmationDialog(L.t("terminal_replace_title"), isPresented: Binding(get: { replacing != nil }, set: { if !$0 { replacing = nil } }),
-                            titleVisibility: .visible, presenting: replacing) { item in
-            Button(L.t("terminal_close"), role: .destructive) {
-                app.openTerminal(code: item.code, hostKey: item.hostKey, resume: item.resume)
-            }
-        } message: { _ in
-            Text(L.t("terminal_replace_text", app.terminal?.hostName ?? ""))
-        }
-        .confirmationDialog(L.t("terminal_close_title"), isPresented: $closingTerminal, titleVisibility: .visible) {
-            Button(L.t("terminal_close"), role: .destructive) { app.closeTerminal() }
-        } message: {
-            Text(L.t("terminal_close_text", app.terminal?.hostName ?? ""))
+        .confirmationDialog(L.t(closingTerminal?.tabs.count == 1 ? "terminal_close_title" : "terminal_close_all"),
+                            isPresented: Binding(get: { closingTerminal != nil }, set: { if !$0 { closingTerminal = nil } }),
+                            titleVisibility: .visible, presenting: closingTerminal) { t in
+            Button(L.t(t.tabs.count == 1 ? "terminal_close" : "terminal_close_all"), role: .destructive) { app.closeTerminal(t) }
+        } message: { t in
+            Text(t.tabs.count == 1 ? L.t("terminal_close_text", t.hostName) : L.t("terminal_close_all_text", t.hostName, t.tabs.count))
         }
         .alert(L.t("settings_server"), isPresented: $showServerInfo) {
         } message: {
@@ -173,48 +168,45 @@ struct ShareView: View {
                     ConnectErrorBanner(message: e)
                         .transition(.opacity)
                 }
-                HStack(spacing: 10) {
-                    let ready = Code.parse(digits) != nil
-                    let preferTerminal = app.settings.preferTerminal
-                    Button {
-                        if connecting { app.closeSession() } else { choose(terminal: false) }
-                    } label: {
-                        HStack(spacing: 7) {
-                            if connecting {
-                                ProgressView().tint(preferTerminal ? Theme.accent : .white)
-                            } else {
-                                Image(systemName: "desktopcomputer")
-                                    .foregroundStyle(preferTerminal ? Theme.accent : Color.white)
-                            }
-                            Text(connecting ? L.t("connecting") : L.t("connect"))
-                                .lineLimit(1)
-                        }
-                    }
-                    .buttonStyle(ModeButtonStyle(primary: !preferTerminal, enabled: ready))
-                    Button {
-                        if connectingTerminal { app.closeTerminal() } else { choose(terminal: true) }
-                    } label: {
-                        HStack(spacing: 7) {
-                            if connectingTerminal {
-                                ProgressView().tint(preferTerminal ? .white : Theme.accent)
-                            } else {
-                                Image(systemName: "terminal")
-                                    .foregroundStyle(preferTerminal ? Color.white : Theme.accent)
-                            }
-                            Text(L.t("terminal"))
-                                .lineLimit(1)
-                        }
-                    }
-                    .buttonStyle(ModeButtonStyle(primary: preferTerminal, enabled: ready, compact: true))
+                HStack(spacing: 6) {
+                    modeButton("terminal", terminal: true)
+                    modeButton("view_only", viewOnly: true)
+                    modeButton("control")
+                }
+                if app.settings.preferViewOnly && !app.settings.preferTerminal {
+                    Text(L.t("view_only_hint"))
+                        .font(.footnote)
+                        .foregroundStyle(Theme.sub)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
         .animation(.easeInOut(duration: 0.2), value: app.connectError)
     }
 
-    private func choose(terminal: Bool) {
-        if app.settings.preferTerminal != terminal { app.settings.preferTerminal = terminal }
-        if Code.parse(digits) != nil { submit() } else { focused = true }
+    private func modeButton(_ label: String, terminal: Bool = false, viewOnly: Bool = false) -> some View {
+        let primary = app.settings.preferTerminal == terminal && (terminal ? true : app.settings.preferViewOnly == viewOnly)
+        let busy = terminal ? connectingTerminal : connecting && app.session?.requestedViewOnly == viewOnly
+        return Button {
+            if busy {
+                if terminal {
+                    if let t = app.terminals.first(where: { $0.code == app.connectingTerminalCode }) { app.closeTerminal(t) }
+                } else { app.closeSession() }
+                return
+            }
+            var settings = app.settings
+            settings.preferTerminal = terminal
+            settings.preferViewOnly = viewOnly
+            app.settings = settings
+            if Code.parse(digits) != nil { submit() } else { focused = true }
+        } label: {
+            if busy {
+                ProgressView().tint(primary ? .white : Theme.accent).accessibilityLabel(L.t("connecting"))
+            } else {
+                Text(L.t(label)).lineLimit(1).minimumScaleFactor(0.7)
+            }
+        }
+        .buttonStyle(ModeButtonStyle(primary: primary, enabled: Code.parse(digits) != nil))
     }
 
     private func onDigits(_ v: String) {
@@ -231,14 +223,10 @@ struct ShareView: View {
         }
         focused = false
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if app.settings.preferTerminal { openTerminal(code) } else { app.connect(code: code) }
+        if app.settings.preferTerminal { openTerminal(code) } else { app.connect(code: code, viewOnly: app.settings.preferViewOnly) }
     }
 
     private func openTerminal(_ code: String, hostKey: String? = nil, resume: String? = nil) {
-        if let t = app.terminal, t.code != code, ConnectView.showsCard(t.phase) {
-            replacing = (code, hostKey, resume)
-            return
-        }
         app.openTerminal(code: code, hostKey: hostKey, resume: resume)
     }
 
@@ -456,7 +444,7 @@ struct ShareView: View {
                                             .background(Theme.accentSoft, in: Capsule()).foregroundStyle(Theme.accent)
                                     }
                                 }
-                                Text("\(v.ip) · \(L.t("session_safety", v.safety))").font(.caption).foregroundStyle(Theme.sub)
+                                Text("\(v.viewOnly ? "\(L.t("view_only")) · " : "")\(v.ip) · \(L.t("session_safety", v.safety))").font(.caption).foregroundStyle(Theme.sub)
                             }
                             Spacer()
                         }
@@ -507,7 +495,7 @@ private struct ModeButtonStyle: ButtonStyle {
         return configuration.label
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(primary ? Color.white : Theme.text)
-            .padding(.horizontal, compact ? 16 : 14)
+            .padding(.horizontal, compact ? 16 : 8)
             .frame(maxWidth: compact ? nil : .infinity, minHeight: 46)
             .frame(minWidth: compact ? 104 : nil)
             .fixedSize(horizontal: compact, vertical: false)

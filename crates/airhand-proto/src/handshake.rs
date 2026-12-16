@@ -192,9 +192,82 @@ pub struct ControllerIntro {
     #[n(6)]
     pub privacy: bool,
     #[n(7)]
-    pub terminal: bool,
+    pub mode: SessionMode,
     #[n(8)]
     pub virtual_display: Option<crate::session::VirtualDisplayConfig>,
+}
+
+/// 一次只允许一个明确的设备操作，不接受命令行或额外参数。不认识的操作必须拒绝。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[cbor(index_only)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceAction {
+    #[n(0)]
+    LockScreen,
+    #[n(1)]
+    Restart,
+    #[n(2)]
+    Shutdown,
+    /// 在 Android 上显示系统电源菜单，不等于关机。
+    #[n(3)]
+    PowerMenu,
+}
+
+/// 第 7 项原来是终端开关。保留桌面（false）、终端（true）的编码，应用用 2，仅观看用整数 3，设备操作用 [5, 操作]：
+/// 不认识新模式的被控端必须解码失败，不能退回普通的桌面控制。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SessionMode {
+    #[default]
+    Desktop,
+    Terminal,
+    Application,
+    /// 只看桌面、听声音。会话中不能切换为控制模式。
+    ViewOnly,
+    /// 仅限已配对或同账号绑定双方，解开本次握手的 Confirm 后执行一次，返回结果就结束。
+    DeviceAction(DeviceAction),
+}
+
+impl<C> Encode<C> for SessionMode {
+    fn encode<W: minicbor::encode::Write>(
+        &self,
+        e: &mut minicbor::Encoder<W>,
+        _ctx: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        match self {
+            Self::Desktop => e.bool(false)?,
+            Self::Terminal => e.bool(true)?,
+            Self::Application => e.u8(2)?,
+            Self::ViewOnly => e.u8(3)?,
+            Self::DeviceAction(action) => e.array(2)?.u8(5)?.encode(action)?,
+        };
+        Ok(())
+    }
+}
+
+impl<'b, C> Decode<'b, C> for SessionMode {
+    fn decode(
+        d: &mut minicbor::Decoder<'b>,
+        _ctx: &mut C,
+    ) -> Result<Self, minicbor::decode::Error> {
+        if d.datatype()? == minicbor::data::Type::Bool {
+            return Ok(if d.bool()? {
+                Self::Terminal
+            } else {
+                Self::Desktop
+            });
+        }
+        if d.datatype()? == minicbor::data::Type::Array {
+            return match (d.array()?, d.u8()?) {
+                (Some(2), 5) => Ok(Self::DeviceAction(d.decode()?)),
+                _ => Err(minicbor::decode::Error::message("unknown session mode")),
+            };
+        }
+        match d.u8()? {
+            2 => Ok(Self::Application),
+            3 => Ok(Self::ViewOnly),
+            _ => Err(minicbor::decode::Error::message("unknown session mode")),
+        }
+    }
 }
 
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
@@ -212,6 +285,7 @@ open_enum! {
         TerminalUnavailable = 2 => "terminalUnavailable",
         RemoteControlDisabled = 3 => "remoteControlDisabled",
         DoNotDisturb = 4 => "doNotDisturb",
+        ApplicationUnavailable = 5 => "applicationUnavailable",
     }
 }
 
