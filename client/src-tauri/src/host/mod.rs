@@ -15,7 +15,7 @@ pub(crate) mod ending;
 pub(crate) mod gamepad;
 pub mod gate;
 pub mod gpu;
-mod input;
+pub(crate) mod input;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 pub(crate) mod mic;

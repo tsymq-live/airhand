@@ -153,7 +153,8 @@ final class RemoteSession {
         clipboardSync = viewOnly ? false : clipboardSyncPref
         gamepadPref = merged?.gamepad ?? true
         gamepadEnabled = viewOnly ? false : gamepadPref
-        preferredCodec = merged?.codec ?? (app.settings.codec.isEmpty ? nil : app.settings.codec)
+        let initialPreferredCodec = merged?.codec ?? (app.settings.codec.isEmpty ? nil : app.settings.codec)
+        preferredCodec = initialPreferredCodec
         preferredTouchMode = merged?.touchMode
         privacyPref = merged?.privacy ?? false
         privacyWanted = isViewOnly ? false : privacyPref
@@ -175,7 +176,7 @@ final class RemoteSession {
         swapCtrlCommandPref = merged?.swapCtrlCommand
         preferredDisplayName = merged?.displayName
         prefsUpdatedAt = merged?.updatedAt ?? 0
-        let fallbackCodec = Self.preferredCodec(local: VideoDecoder.decodable, preferred: Codec.fromWire(preferredCodec))
+        let fallbackCodec = Self.preferredCodec(local: VideoDecoder.decodable, preferred: Codec.fromWire(initialPreferredCodec))
         if let savedQuality = merged?.quality {
             var q = savedQuality
             if !VideoDecoder.decodable.contains(q.codec) { q.codec = fallbackCodec }
