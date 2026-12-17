@@ -28,7 +28,8 @@ struct Config {
 }
 
 fn query(flags: QUERY_DISPLAY_CONFIG_FLAGS) -> Result<Config> {
-    loop {
+    // 两次调用之间显示器可能变了。一直不稳定时把错误交回管理线程，别卡在这里错过补屏或退出。
+    for _ in 0..3 {
         let (mut np, mut nm) = (0u32, 0u32);
         unsafe { GetDisplayConfigBufferSizes(flags, &mut np, &mut nm) }
             .ok()
@@ -53,6 +54,7 @@ fn query(flags: QUERY_DISPLAY_CONFIG_FLAGS) -> Result<Config> {
         modes.truncate(nm as usize);
         return Ok(Config { paths, modes });
     }
+    anyhow::bail!("QueryDisplayConfig repeatedly returned ERROR_INSUFFICIENT_BUFFER")
 }
 
 fn luid_key(l: LUID) -> i64 {
@@ -275,8 +277,21 @@ pub(super) fn primary_mode() -> Option<Mode> {
     })
 }
 
-pub(super) fn isolate() -> Result<()> {
+/// 补屏只往空桌面上接。重新查询之后有任何活动路径都不改，避免撤下刚刚恢复的本机屏。
+pub(super) fn attach() -> Result<()> {
     let cfg = query(QDC_ALL_PATHS)?;
+    if cfg.paths.iter().any(active) {
+        return Ok(());
+    }
+    only_virtual(cfg)
+}
+
+/// 只留虚拟显示器在桌面上（防窥或清理拔掉的显示器）。
+pub(super) fn isolate() -> Result<()> {
+    only_virtual(query(QDC_ALL_PATHS)?)
+}
+
+fn only_virtual(cfg: Config) -> Result<()> {
     let mut displays = Displays::new();
     let mut chosen: Vec<DISPLAYCONFIG_PATH_INFO> = Vec::new();
     let mut sources: HashSet<Target> = HashSet::new();

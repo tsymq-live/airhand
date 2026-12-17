@@ -184,14 +184,31 @@ fn ticker(period: Duration) -> Interval {
     t
 }
 
-async fn wait_for_displays(wait: Duration) -> Vec<DisplayInfo> {
+async fn probe_displays() -> (Option<Vec<DisplayInfo>>, Option<String>) {
+    tokio::task::spawn_blocking(|| {
+        let listed = capture::try_displays();
+        // 一个输出也没有时无需再查 CCD 来匹配虚拟屏，尤其是 CCD 本身可能正在出错。
+        let fill_in = if listed.as_ref().is_none_or(Vec::is_empty) {
+            None
+        } else {
+            virtual_display::filling_in()
+        };
+        (listed, fill_in)
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// 等显示器出来（虚拟显示器补上、睡着的显示器亮起来），最多 `wait`：列出的显示器，等不到就是空的
+async fn wait_for_displays(wait: Duration, screens: &Lease) -> Vec<DisplayInfo> {
     let deadline = tokio::time::Instant::now() + wait;
     while tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let now = tokio::task::spawn_blocking(capture::displays)
-            .await
-            .unwrap_or_default();
-        if !now.is_empty() {
+        let (listed, fill_in) = probe_displays().await;
+        screens.report_displays(listed.as_deref(), fill_in.as_deref());
+        if let Some(now) = listed
+            && !now.is_empty()
+        {
             return now;
         }
     }
@@ -319,7 +336,7 @@ struct Desktop {
     files: Option<airhand_link::files::Files>,
     permission_tick: Interval,
     display_tick: Interval,
-    display_probe: BgTask<(Vec<DisplayInfo>, Option<String>)>,
+    display_probe: BgTask<(Option<Vec<DisplayInfo>>, Option<String>)>,
     missing: (bool, bool),
     mic: Mic,
     mic_probe: BgTask<mic::Status>,
@@ -375,7 +392,7 @@ enum Tick {
     HostMute(bool),
     Permissions,
     Displays,
-    DisplaysProbed(Vec<DisplayInfo>, Option<String>),
+    DisplaysProbed(Option<Vec<DisplayInfo>>, Option<String>),
     #[cfg(target_os = "linux")]
     Portal(wayland::Event),
     Mic(mic::Status),
@@ -599,59 +616,60 @@ impl Desktop {
                 .iter()
                 .zip(&self.view)
                 .any(|(a, b)| a.display != b.display);
-        if moved && let Some(injector) = &mut self.injector {
-            injector.release_all();
-        }
-        self.cursor.lock().unwrap().set_streams(self.view.len());
-        for stream in 0..self.pipelines.len() {
-            let (was, now) = (old.get(stream).copied(), self.view.get(stream).copied());
-            let running = self.pipelines[stream].is_some();
-            match (was, now) {
-                (_, None) => {
-                    if let Some(p) = self.pipelines[stream].take() {
-                        p.stop().await;
-                        if let Some(f) = self.flows.get(stream as u8) {
-                            f.stopped();
-                        }
-                    }
+        if moved {
+            if let Some(injector) = &mut self.injector {
+                injector.release_all();
+            }
+            for (stream, (was, now)) in old.iter().zip(&self.view).enumerate() {
+                if was.display != now.display
+                    && let Some(p) = self.pipelines[stream].take()
+                {
+                    p.stop().await;
                     self.debug_state.lock().unwrap().streams[stream] = None;
                 }
-                (Some(w), Some(n)) if running && w.display == n.display => {
-                    if w.max_short != n.max_short
-                        && let Some(p) = &self.pipelines[stream]
-                    {
-                        p.update_settings(self.stream_settings(stream));
-                    }
-                }
-                (_, Some(n)) => {
-                    if let Some(p) = self.pipelines[stream].take() {
-                        p.stop().await;
-                    }
-                    let flow = self
-                        .flows
-                        .get(stream as u8)
-                        .expect("one per stream")
-                        .clone();
-                    let metrics = Arc::new(HostStreamMetrics::default());
-                    self.debug_state.lock().unwrap().streams[stream] =
-                        Some((metrics.clone(), flow.clone()));
-                    self.pipelines[stream] = Some(Pipeline::start(pipeline::Config {
-                        stream: stream as u8,
-                        display: self.source(n.display),
-                        settings: self.stream_settings(stream),
-                        video: self.video[stream].clone(),
-                        out: self.out.clone(),
-                        flow,
-                        metrics,
-                        cursor: self.cursor.clone(),
-                    }));
-                }
             }
-        }
-        if moved {
             info!(session_id = self.session_id, view = ?self.view, "showing displays");
         }
+        self.sync_video().await;
         moved
+    }
+
+    async fn sync_video(&mut self) {
+        let active = if self.settings.video_paused {
+            0
+        } else {
+            self.view.len()
+        };
+        self.cursor.lock().unwrap().set_streams(active);
+        for stream in active..self.pipelines.len() {
+            Pipeline::suspend(&mut self.pipelines[stream]).await;
+            self.debug_state.lock().unwrap().streams[stream] = None;
+        }
+        for stream in 0..active {
+            let settings = self.stream_settings(stream);
+            if let Some(p) = &self.pipelines[stream] {
+                p.update_settings(settings);
+            } else {
+                let flow = self
+                    .flows
+                    .get(stream as u8)
+                    .expect("one per stream")
+                    .clone();
+                let metrics = Arc::new(HostStreamMetrics::default());
+                self.debug_state.lock().unwrap().streams[stream] =
+                    Some((metrics.clone(), flow.clone()));
+                self.pipelines[stream] = Some(Pipeline::start(pipeline::Config {
+                    stream: stream as u8,
+                    display: self.source(self.view[stream].display),
+                    settings,
+                    video: self.video[stream].clone(),
+                    out: self.out.clone(),
+                    flow,
+                    metrics,
+                    cursor: self.cursor.clone(),
+                }));
+            }
+        }
     }
 
     fn source(&self, index: u8) -> capture::Source {
@@ -787,7 +805,13 @@ impl Desktop {
             let started = Instant::now();
             let res = tokio::task::spawn_blocking(|| {
                 super::unlock::observe_session_state();
-                (capture::displays(), virtual_display::filling_in())
+                let listed = capture::try_displays();
+                let fill_in = if listed.as_ref().is_none_or(Vec::is_empty) {
+                    None
+                } else {
+                    virtual_display::filling_in()
+                };
+                (listed, fill_in)
             })
             .await
             .unwrap_or_default();
@@ -854,13 +878,19 @@ impl Platform for Desktop {
                 session_id = self.session_id,
                 "no displays, waiting for the virtual display"
             );
-            displays = wait_for_displays(virtual_display::APPEAR_WAIT).await;
+            displays = wait_for_displays(virtual_display::APPEAR_WAIT, &self.screens).await;
+            if displays.is_empty() {
+                warn!(
+                    session_id = self.session_id,
+                    "no display appeared before the initial wait timed out"
+                );
+            }
         } else if displays.is_empty() && cfg!(target_os = "macos") {
             info!(
                 session_id = self.session_id,
                 "no displays, waiting for the display to wake up"
             );
-            displays = wait_for_displays(WAKE_WAIT).await;
+            displays = wait_for_displays(WAKE_WAIT, &self.screens).await;
         }
         self.displays = displays;
         let view = resolve_view(&start.view, self.displays.len(), MAX_STREAMS);
@@ -1006,11 +1036,7 @@ impl Platform for Desktop {
             }
             Request::Settings(s) => {
                 self.settings = s;
-                for (stream, p) in self.pipelines.iter().enumerate() {
-                    if let Some(p) = p {
-                        p.update_settings(self.stream_settings(stream));
-                    }
-                }
+                self.sync_video().await;
             }
             Request::Keyframe(Some((stream, after))) => {
                 if let Some(Some(p)) = self.pipelines.get(stream as usize) {
@@ -1294,7 +1320,10 @@ impl Platform for Desktop {
                 }
                 self.start_display_probe();
             }
-            Tick::DisplaysProbed(now, fill_in) => {
+            Tick::DisplaysProbed(listed, fill_in) => {
+                self.screens
+                    .report_displays(listed.as_deref(), fill_in.as_deref());
+                let now = listed.unwrap_or_default();
                 if !now.is_empty() && now != self.displays {
                     let next = follow_view(&self.displays, &self.view, &now, fill_in.as_deref());
                     info!(session_id, ?now, view = ?next, "displays changed");

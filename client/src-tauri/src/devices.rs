@@ -367,6 +367,7 @@ fn quality_from(item: &Item) -> Option<QualitySettings> {
         adaptive: t.get("adaptive").and_then(Item::as_bool)?,
         codec,
         draw_cursor: false,
+        video_paused: false,
     })
 }
 
@@ -606,6 +607,7 @@ mod tests {
                 adaptive: true,
                 codec: Codec::H265,
                 draw_cursor: false,
+                video_paused: false,
             }),
             mouse: Some("game".into()),
             swap_ctrl_command: true,

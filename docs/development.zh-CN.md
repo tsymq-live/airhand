@@ -30,11 +30,27 @@ node scripts/measure-avsync.mjs <控制码> [配对码]              # 音画同
 cargo run --release --example headless_host                    # 本机无头被控端（控制端请静音，client/src-tauri/）
 cargo run --release --example encode_bench                     # 编码基准（client/src-tauri/）
 log stream --predicate 'subsystem == "app.airhandplus.awdl"' --level debug   # macOS AWDL 组件日志
+
+# macOS 登录项（#194）：从“应用程序”运行打包的 Airhand Plus.app，启动完成后只留菜单栏图标。
+# 空闲时不应每隔约 2 秒就出现一批读取。停在“设置 → 本机”不操作时再测一次，结果应相同。
+sudo fs_usage -w -f filesys -t 30 backgroundtaskmanagementd | grep -F 'Contents/MacOS/airhand-plus'
 ```
+
+在 macOS 系统设置中关掉 Airhand Plus 的“登录时打开”，切回“设置 → 本机”，确认开关随之关闭，重启后也不会自行打开。`npm run tauri dev` 不从 App 包运行，无法验证登录项。
 
 评估流畅度与音画同步请用 `--release` 构建。
 
 ## 调试 Windows 服务
+
+先在已解锁的普通用户桌面测试两种窗口采集路径和终端助手（PowerShell，`client/src-tauri/`）。用当前用户的令牌启动实际的助手，不注册或停止服务。采集测试只使用测试自己的窗口，检查完全遮挡、同尺寸更新、调整大小、窗口身份不符和退出：
+
+```powershell
+cargo build --bin airhand-plus
+$env:AIRHAND_TEST_EXE = (Resolve-Path .\target\debug\airhand-plus.exe).Path
+cargo test --lib -- window_capture_ terminal_helper_runs_a_shell --ignored --test-threads=1
+```
+
+验证实际服务时，在为所有用户安装的被控端登录 Windows，打开两个测试窗口。连接远程应用，检查选择、切换、锁屏后重新选择和断开；`--agent` 应以 SYSTEM 运行，`--capture-window` 以登录用户运行，结束采集后退出。桌面连接仍应能显示锁屏。
 
 ```powershell
 # client/src-tauri/（管理员终端）

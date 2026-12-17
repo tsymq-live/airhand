@@ -64,6 +64,7 @@ export type AuthModalMode = "login" | "register" | "forgot";
 interface State {
   sessions: Session[];
   view: View;
+  consoleHidden: boolean;
   homeTab: HomeTab;
   settingsTab: SettingsTab;
   draft: Draft | null;
@@ -179,6 +180,7 @@ export const emptyDraft = (): Draft => ({
 let state: State = {
   sessions: [],
   view: "new",
+  consoleHidden: false,
   homeTab: "devices",
   settingsTab: "general",
   draft: isInitialRemoteWindow() ? null : emptyDraft(),
@@ -223,7 +225,7 @@ function set(patch: Partial<State>) {
 
 function syncVisibility() {
   for (const s of state.sessions) {
-    s.setVisible(state.view === "grid" || state.view === s.id);
+    if (isDesktop(s)) s.setVisible(state.view === "grid" || state.view === s.id, state.consoleHidden);
     s.setForeground(state.view === s.id);
   }
 }
@@ -299,6 +301,9 @@ export const store = {
   setUpdate: (update: UpdateStatus) => set({ update }),
   setGpu: (gpu: GpuStatus | null) => set({ gpu }),
   setDecoders: (decoders: Codec[]) => set({ decoders }),
+  setConsoleHidden: (consoleHidden: boolean) => {
+    if (consoleHidden !== state.consoleHidden) set({ consoleHidden });
+  },
   setView: (view: View) => {
     if (view === "new" && !state.draft) return store.newTab();
     set({ view, immersive: view === "new" || view === "grid" ? false : state.immersive });

@@ -243,8 +243,7 @@ impl Platform for Phone {
                 })))?;
             }
         }
-        sh.video
-            .subscribe(self.id, self.video.clone(), start.settings);
+        sh.video.set_settings(self.id, &self.video, start.settings);
         self.audio_enabled.store(start.audio, Ordering::Relaxed);
         if start.audio {
             sh.audio
@@ -264,7 +263,7 @@ impl Platform for Phone {
                     sh.event_lossy(payload);
                 }
             }
-            Request::Settings(s) => sh.video.set_settings(self.id, s),
+            Request::Settings(s) => sh.video.set_settings(self.id, &self.video, s),
             Request::Keyframe(Some((0, after))) => sh.video.request_keyframe(self.id, Some(after)),
             Request::Keyframe(None) => sh.video.request_keyframe(self.id, None),
             Request::Keyframe(Some(_)) | Request::View(_) => {}

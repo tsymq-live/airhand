@@ -39,7 +39,12 @@ function fakePopout(w: number, h: number) {
   const p: any = {
     screen: { style: {}, addEventListener() {}, focus() {}, getBoundingClientRect: () => ({ left: 0, top: 0 }) },
     root: { classList: { add() {} } },
-    viewport: { w, h }, dpr: 1, closed: false, onClosed: null, onResize: null, onChange: null,
+    viewport: { w, h }, dpr: 1, closed: false, hidden: false,
+    onClosed: null, onResize: null, onVisibilityChange: null, onChange: null,
+    hide(v: boolean) {
+      p.hidden = v;
+      p.onVisibilityChange?.();
+    },
     focus() {},
     close() {
       if (p.closed) return;
@@ -95,13 +100,15 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   vm.runInNewContext(js, sandbox);
   const session = Object.create(sandbox.RemoteSession.prototype);
   Object.assign(session, {
-    attempt: new ConnectionAttempt(), disposed: false, sid: null, state: "connecting", settings: {}, visible: true,
+    attempt: new ConnectionAttempt(), disposed: false, sid: null, state: "connecting", settings: {},
+    mainVideo: "active", videoMode: "active",
     sentView: null, viewAt: -Infinity, viewport: null, displays: [], currentDisplay: 0,
     shown: [0], maxStreams: 1, allDisplays: false, wantName: null, sentLayouts: [],
     canvases: [fakeCanvas()], canvasHome: [null], screen: { style: {}, getBoundingClientRect: () => ({ left: 0, top: 0 }) },
     newCanvas(home: any) { const c: any = fakeCanvas(); c.home = home; return c; },
     popouts: new Map(), opening: new Map(), cursorCss: new WeakMap(),
-    view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {} }, frames: [{ w: 16, h: 9 }],
+    view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {}, requestKeyframe() { calls.push(["keyframe"]); } },
+    frames: [{ w: 16, h: 9 }],
     input: { reset() {} },
     cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null,
     onlineAt: -1, attemptAt: 0, retries: 0,
@@ -465,6 +472,87 @@ test("后台限速：按当前画质计算整数 kbps，不低于协议下限，
     s.updateSettings(settings, false);
     assert.deepEqual(plain(s.effectiveSettings()), { ...settings, fps: wantFps, bitrateKbps: wantKbps });
   }
+});
+
+test("控制台最小化时暂停视频，不切换前台会话；恢复到总览时恢复各自画质并要关键帧", () => {
+  const source = fs.readFileSync(new URL("../src/lib/store.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
+  const store = vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nstore", {
+    TOOLBAR_EDGES: [], ENHANCE_LEVELS: [], SCROLL_STYLES: [],
+    fmtCode: (s: string) => s,
+    api: { settings: { setDisplay: async () => {} } },
+    localStorage: { getItem: () => null, setItem() {} },
+    useCallback: (f: unknown) => f,
+    useSyncExternalStore: () => {},
+  });
+  const a = sessionHarness(), b = sessionHarness();
+  const settings = Object.freeze({ fps: 120, bitrateKbps: 10000, maxShort: 0, adaptive: true, codec: "h265" });
+  const background = { ...settings, fps: 5, bitrateKbps: 417 };
+  const paused = { ...background, videoPaused: true };
+  for (const [id, h] of [a, b].entries()) {
+    Object.assign(h.session, { id: `s${id}`, sid: 7, kind: "desktop", settings, interactive: false, gamepadClaimed: false });
+  }
+  const videoCalls = (h: typeof a) => h.calls.filter((c) => c[0] === "settings" || c[0] === "keyframe");
+  store.add(a.session);
+  store.setConsoleHidden(true);
+  store.setConsoleHidden(true);
+  assert.equal(a.session.foreground, true);
+  assert.deepEqual(plain(videoCalls(a)), [["settings", 7, paused]]);
+  store.setConsoleHidden(false);
+  assert.deepEqual(plain(videoCalls(a).slice(1)), [["settings", 7, settings], ["keyframe"]]);
+  store.add(b.session);
+  assert.deepEqual(plain(a.session.effectiveSettings()), background);
+  store.setConsoleHidden(true);
+  store.setView("grid");
+  for (const h of [a, b]) assert.deepEqual(plain(h.session.effectiveSettings()), paused);
+  b.session.updateSettings({ ...settings, fps: 60 });
+  assert.equal(b.session.effectiveSettings().videoPaused, true);
+  store.setConsoleHidden(false);
+  for (const h of [a, b]) {
+    assert.deepEqual(plain(videoCalls(h).slice(-2)), [["settings", 7, h.session.settings], ["keyframe"]]);
+    assert.equal(h.session.foreground, false);
+  }
+  assert.equal(a.session.settings, settings);
+});
+
+test("控制台隐藏后只保留可见弹窗；最后一个弹窗最小化、还原、关闭时重新判断", () => {
+  const { session: s, calls } = sessionHarness();
+  const settings = { fps: 60, bitrateKbps: 8000, maxShort: 720, adaptive: false, codec: "h264" };
+  Object.assign(s, { sid: 7, settings });
+  s.input.releaseAll = () => {};
+  const a = fakePopout(1280, 720), b = fakePopout(1280, 720);
+  s.attachPopout("A", a);
+  s.attachPopout("B", b);
+  s.setVisible(true, true);
+  a.hide(true);
+  assert.deepEqual(plain(s.effectiveSettings()), settings);
+  b.hide(true);
+  a.hide(false);
+  a.close();
+  b.close();
+  const paused = { ...settings, fps: 5, bitrateKbps: 667, videoPaused: true };
+  assert.deepEqual(plain(calls.filter((c) => c[0] === "settings" || c[0] === "keyframe")), [
+    ["settings", 7, paused], ["settings", 7, settings], ["keyframe"], ["settings", 7, paused],
+  ]);
+});
+
+test("暂停状态随重连握手发送，连接期间还原到后台，即使限速参数相同也要撤回暂停", async () => {
+  let initial: any;
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    initial = opts.settings;
+    return granted;
+  });
+  const s = h.session;
+  s.settings = { fps: 60, bitrateKbps: 12000, maxShort: 1080, adaptive: true, codec: "h264" };
+  s.setVisible(false, true);
+  const connecting = s.start();
+  s.setVisible(false, false);
+  await connecting;
+  const background = { ...s.settings, fps: 5, bitrateKbps: 1000 };
+  assert.deepEqual(plain(initial), { ...background, videoPaused: true });
+  assert.deepEqual(plain(h.calls.filter((c) => c[0] === "settings" || c[0] === "keyframe")), [
+    ["settings", granted.sid, background], ["keyframe"],
+  ]);
 });
 
 test("游戏模式：连接选项里就让对方把光标画进画面；换了模式马上发新的画质；保存的画质里不带它", async () => {
@@ -2055,7 +2143,10 @@ test("应用会话：不选屏，弹窗被拦截时在标签内接收，关闭�
   const p = fakePopout(1600, 1200);
   s.attachPopout(s.displays[0].name, p);
   assert.deepEqual(canvases.at(-1), [p, 4], "唯一的一路可以放在独立窗口");
+  p.hide(true);
+  assert.equal(s.effectiveSettings().videoPaused, true, "应用弹出后主窗口不再显示画面");
   p.close();
+  assert.equal(s.effectiveSettings().videoPaused, undefined);
   assert.deepEqual(canvases.at(-1), [null, 4]);
   report("closed", [], 0);
   assert.equal(s.appWindow, null);

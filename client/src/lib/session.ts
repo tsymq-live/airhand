@@ -63,6 +63,7 @@ import { Popout } from "./popout";
 import { ViewScroll } from "./scroll-style";
 
 export type SessionState = "connecting" | "live" | "reconnecting" | "waiting" | "closed";
+type VideoMode = "active" | "background" | "paused";
 export type ScaleMode = "fit" | "native";
 export const SCALE_MODES: ScaleMode[] = ["fit", "native"];
 export const ZOOM_LEVELS = [1.5, 2, 2.5, 3, 3.5, 4] as const;
@@ -325,7 +326,9 @@ export class RemoteSession implements GamepadTarget {
 
   private interactive = false;
   private appLocked = store.get().appLocked;
-  private visible = true;
+  /** 新会话握手时还没加入标签列表，默认它会被选中。 */
+  private mainVideo: VideoMode = store.get().consoleHidden ? "paused" : "active";
+  private videoMode = this.mainVideo;
   private readonly input: RemoteInput;
   private readonly scroller = new ViewScroll(
     () => (this.nativeScale && this.zoom === 1 && !this.input.relative && !this.input.gamePaused ? store.get().scrollStyle : "bar"),
@@ -764,7 +767,11 @@ export class RemoteSession implements GamepadTarget {
     this.guestThrottled = Boolean(info.guestThrottled);
     this.retries = 0;
     this.closedReason = null;
-    if (!sameQuality(this.effectiveSettings(), sent)) this.pushSettings();
+    const current = this.effectiveSettings();
+    if (!sameQuality(current, sent)) {
+      this.pushSettings();
+      if (sent.videoPaused && !current.videoPaused) this.view.requestKeyframe();
+    }
     if (view.length) this.sentView = view;
     this.updateView(true);
     this.audioOn = audio;
@@ -1586,11 +1593,30 @@ export class RemoteSession implements GamepadTarget {
     else this.viewTimer = window.setTimeout(apply, VIEW_LIMIT_DELAY_MS);
   }
 
-  setVisible(v: boolean) {
-    if (this.visible === v) return;
-    this.visible = v;
+  /** 标签在控制台中可见（包括总览）和控制台本身可见是两件事。 */
+  setVisible(inView: boolean, consoleHidden = false) {
+    const mode = consoleHidden ? "paused" : inView ? "active" : "background";
+    if (mode === this.mainVideo) return;
+    this.mainVideo = mode;
+    this.syncVideo();
+  }
+
+  /** 每个会话单独判断：有任一弹窗可见就保持原画质。单窗口会话弹出后，主窗口里没有画面。 */
+  private syncVideo() {
+    if (this.disposed) return;
+    let mode: VideoMode = this.application && this.popouts.size ? "paused" : this.mainVideo;
+    for (const { popout } of this.popouts.values()) {
+      if (!popout.hidden) {
+        mode = "active";
+        break;
+      }
+    }
+    const previous = this.videoMode;
+    if (mode === previous) return;
+    this.videoMode = mode;
+    if (this.sid === null) return;
     this.pushSettings();
-    if (v) this.view.requestKeyframe();
+    if (mode === "active" || previous === "paused") this.view.requestKeyframe();
   }
 
   setForeground(v: boolean) {
@@ -1877,7 +1903,9 @@ export class RemoteSession implements GamepadTarget {
     const s = { ...this.settings };
     delete s.drawCursor;
     if (this.viewOnly || (!this.application && this.input.mode === "game")) s.drawCursor = true;
-    if (!this.visible && !this.popouts.size && s.fps > BACKGROUND_FPS) {
+    delete s.videoPaused;
+    if (this.videoMode === "paused") s.videoPaused = true;
+    if (this.videoMode !== "active" && s.fps > BACKGROUND_FPS) {
       // 保持每帧的字节预算不变：只降帧率时，恒定码率编码器会把静止画面的补帧也填得很大。
       s.bitrateKbps = Math.max(MIN_BITRATE_KBPS, Math.round((s.bitrateKbps * BACKGROUND_FPS) / s.fps));
       s.fps = BACKGROUND_FPS;
@@ -2055,6 +2083,7 @@ export class RemoteSession implements GamepadTarget {
       this.popoutsChanged();
     };
     popout.onResize = () => this.layout();
+    popout.onVisibilityChange = () => this.syncVideo();
     popout.onChange = () => this.emit();
     this.releaseAll();
     this.popoutsChanged();
@@ -2067,15 +2096,17 @@ export class RemoteSession implements GamepadTarget {
     this.popouts.delete(name);
     d.input.dispose();
     d.popout.onClosed = null;
+    d.popout.onVisibilityChange = null;
     d.popout.close();
     this.releaseAll();
+    this.syncVideo();
   }
 
   private popoutsChanged() {
     this.placeCanvases(this.wanted());
     this.layout();
     this.updateView(true);
-    if (!this.visible) this.pushSettings();
+    this.syncVideo();
     this.emit();
   }
 
@@ -2281,5 +2312,5 @@ function sameView(a: StreamView[], b: StreamView[]): boolean {
 function sameQuality(a: QualitySettings, b: QualitySettings): boolean {
   return a.fps === b.fps && a.bitrateKbps === b.bitrateKbps && a.maxShort === b.maxShort
     && a.adaptive === b.adaptive && a.codec === b.codec
-    && !!a.drawCursor === !!b.drawCursor;
+    && !!a.drawCursor === !!b.drawCursor && !!a.videoPaused === !!b.videoPaused;
 }

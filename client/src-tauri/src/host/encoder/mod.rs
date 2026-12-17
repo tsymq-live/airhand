@@ -1632,6 +1632,7 @@ mod tests {
             adaptive: true,
             codec: Codec::H264,
             draw_cursor: false,
+            video_paused: false,
         };
 
         let mut hot = make_enc(true);
