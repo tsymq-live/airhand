@@ -108,6 +108,11 @@ pub fn cli() -> Option<i32> {
             init_debug_logging();
             return Some(crate::host::terminal::helper::helper_main(&args[1..]));
         }
+        "--capture-window" => {
+            init_debug_logging();
+            crate::enable_dpi_awareness();
+            return Some(crate::host::capture::window::helper_main(&args[1..]));
+        }
         _ => return None,
     };
     Some(match result {

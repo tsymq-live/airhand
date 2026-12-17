@@ -43,6 +43,8 @@ flowchart LR
 
 Windows Graphics Capture 按窗口采集，并将纹理交给原有 D3D11 编码管线；切换窗口时先停止旧编码器再用 `Flow::next_seq` 标记新画面起点，使控制台丢弃旧窗口的在途帧。输入注入按 DWM 实时可见边界换算物理像素，并校验输入桌面、窗口身份、前台焦点与鼠标命中目标。它不是独立用户会话，详见[使用指南](usage.zh-CN.md#远程应用)。
 
+为所有用户安装时，SYSTEM 即使在控制台会话里也可能无法激活 Windows Graphics Capture。被控端和远程终端共用 `host/user_process.rs`，以该会话登录用户的身份运行 `airhand-plus.exe --capture-window`。握手时助手只检测支持情况并退出；选择窗口后，新助手只接收这一个窗口的身份（HWND、进程和线程 ID），再次核对后采集。管道只传控制消息。被控端和助手按显卡 LUID 使用同一块显卡；被控端创建无名 D3D11 共享纹理，把 NT 句柄复制到助手进程，双方用 keyed mutex 交替读写。被控端复制到自己的帧池后再编码。助手退出或失败不会改为采集整个桌面。仅为当前用户安装时直接在本进程里检测和采集。
+
 ### 远程终端
 
 通过 `ControllerIntro::mode` 协商（`SessionMode::Terminal`，受 `Gate::terminal` 控制），经控制通道收发 `openpty`（macOS/Linux）或以当前登录用户启动的 ConPTY 助手（Windows `airhand-plus.exe --terminal`）。输出设 128 KiB 滑动确认窗口，断线保留 30 分钟（`GRACE`）与最近 1 MiB 缓存；手机端支持同时连接多台主机、每台最多 8 个独立标签，由内置 Rust 终端模拟器 `alacritty_terminal`（`crates/airhand-mobile/src/terminal`）驱动并经 JNI / C ABI 原生绘制（Android Canvas / iOS Core Text），软键盘覆盖视图但不重设终端尺寸。
@@ -82,17 +84,17 @@ Linux Wayland 会话通过 `xdg-desktop-portal`（`ScreenCast` + PipeWire + `gst
 
 ## Windows 服务
 
-同一 `airhand-plus.exe` 按参数切换角色（`client/src-tauri/src/winsvc/`）：默认（托盘/控制台）、`--service`（`AirhandPlus` SYSTEM 守护）、`--agent`（控制台会话 SYSTEM 被控端，经 `host/desktop.rs` 切 `Winlogon` 安全桌面，并在 `dxgi/hybrid.rs` 替换 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 解决双显卡 `0x887A0004`）、`--install`、`--stop`/`--uninstall` 及 `--terminal`（登录用户终端助手）。托盘与服务经带权限校验的命名管道（`airhand-plus-host-<sid>`、`airhand-plus-clip-<sid>`）通信。物理控制台会话确认握手后会经 `airhand-dock`（`usbip-win2`）接入共用虚拟 USB HID 键鼠，未就绪、无驱动、拦截本机键鼠期间、Unicode 文本与多屏绝对定位则回退带标记 `SendInput`（`host/input/windows.rs`）。
+同一 `airhand-plus.exe` 按参数切换角色（`client/src-tauri/src/winsvc/`）：默认（托盘/控制台）、`--service`（`AirhandPlus` SYSTEM 守护）、`--agent`（控制台会话 SYSTEM 被控端，经 `host/desktop.rs` 切 `Winlogon` 安全桌面，并在 `dxgi/hybrid.rs` 替换 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 解决双显卡 `0x887A0004`）、`--install`、`--stop`/`--uninstall`、`--terminal`（登录用户终端助手）及 `--capture-window`（登录用户[远程应用](#远程应用)窗口采集助手；带 `probe` 参数时只检测支持情况）。托盘与服务经带权限校验的命名管道（`airhand-plus-host-<sid>`、`airhand-plus-clip-<sid>`）通信。物理控制台会话确认握手后会经 `airhand-dock`（`usbip-win2`）接入共用虚拟 USB HID 键鼠，未就绪、无驱动、拦截本机键鼠期间、Unicode 文本与多屏绝对定位则回退带标记 `SendInput`（`host/input/windows.rs`）。
 
 ### 虚拟显示器、防窥模式、不熄屏
 
 - **防熄屏与唤醒**：Windows 持有 `PowerRequestDisplayRequired`/`SystemRequired`；macOS 持有 IOKit 电源断言（含 `PreventSystemSleep`），通过 `IOPMAssertionDeclareUserActivity` 唤醒并在 `CGSSessionScreenIsLocked` 变化时重建采集。
-- **虚拟显示器**：Windows 用 `plan.rs`（`QueryDisplayConfig` + `CM_Locate_DevNodeW` 断连检测）控制 MttVDD（`ROOT\AIRHANDPLUSVIRTUALDISPLAY\0000`）补屏与自定义虚拟屏；macOS 在合盖前创建镜像 `CGVirtualDisplay*`（`mac.rs`/`mac.m` 配合子进程 `ModeWatch` 校正 HiDPI）并为无屏主机补屏。
+- **虚拟显示器**：Windows 用 `plan.rs`（`QueryDisplayConfig` + `CM_Locate_DevNodeW` 断连检测）控制 MttVDD（`ROOT\AIRHANDPLUSVIRTUALDISPLAY\0000`）补屏与自定义虚拟屏；无屏重连（`#191`）时由活跃普通桌面会话报告实际 DXGI 枚举结果，连续至少 1 秒空屏即可在 CCD 查询失败或滞后时由管理线程按冷却节流启用、接上或重启补屏设备（防窥、自定义虚拟屏与断线保留期不做此重启）。macOS 在合盖前创建镜像 `CGVirtualDisplay*`（`mac.rs`/`mac.m` 配合子进程 `ModeWatch` 校正 HiDPI）并为无屏主机补屏。
 - **防窥与退出锁屏**：Windows 10 2004 起默认隐私屏保（`privacy_saver = true`，`saver.rs`/`saver/cover.rs` 每屏置顶不激活穿透窗并在显示前校验 `WDA_EXCLUDEFROMCAPTURE`，等钩子与全部窗口合成后再回报 `on`，切安全桌面暂回 `starting`，托盘解码后的 PNG 仅写固定 `airhand-privacy.png`）；物理屏幕隔离（`privacy_saver = false`）保持纯虚拟屏 `SetDisplayConfig`（从不写入 `SDC_SAVE_TO_DATABASE`，异常记录于 `HKLM\SOFTWARE\AirhandPlus\VirtualDisplay`）。两者默认都用共用低级钩子（`block.rs`）拦截本机键鼠；仅隐私屏保并勾选 `privacy_saver_usb = true` 时，才在普通桌面、有防窥会话且 USB HID 已就绪（`input::usb_ready()`）时撤掉钩子并报告 `PrivacyState::ScreenOnly`，掉线/重连/安全桌面立即恢复拦截且按下键仍按原路松开。macOS 叠加全零 gamma 表、排除采集的黑窗与 `CGEventTap`（`curtain.rs`/`curtain.m`）。会话结束或断线 30 秒（本机输入提前结束）后由 `ending.rs` **先锁屏再恢复显示器或撤掉屏保**。
 
 ## 画面
 
-按采集时间戳节流（`pace.rs`），静止 200 ms 后最多补 8 帧残差细化。Windows 走 D3D11→NV12→MF 零拷贝；macOS 直传 `CVPixelBuffer`；Linux/软件路径使用 `fast_image_resize` + `yuvutils-rs`。码率控制（`airhand_link::flow`）限制在途字节 `码率 × (基础RTT + 50 ms)`（≤32 帧 / 4 MiB），遇 >30 ms 排队或限速丢包（含等重传时间）降码 15%，丢包 >2% 停增、>10% 再降，20 秒无 ACK 断开重连。控制端 Worker 用 WebCodecs（`optimizeForLatency`）渲染到 `desynchronized` Canvas，可选 WebGL2 Catmull-Rom + 亮度锐化（`enhance.ts`）并每 8 ms 发 10 字节二进制 ACK。不可见且无弹出窗口的后台标签会限制到最多 5 fps 并同比降低码率上限（最低 100 kbps），切回可见后恢复原画质。
+按采集时间戳节流（`pace.rs`），静止 200 ms 后最多补 8 帧残差细化。Windows 走 D3D11→NV12→MF 零拷贝；macOS 直传 `CVPixelBuffer`；Linux/软件路径使用 `fast_image_resize` + `yuvutils-rs`。码率控制（`airhand_link::flow`）限制在途字节 `码率 × (基础RTT + 50 ms)`（≤32 帧 / 4 MiB），遇 >30 ms 排队或限速丢包（含等重传时间）降码 15%，丢包 >2% 停增、>10% 再降，20 秒无 ACK 断开重连。控制端 Worker 用 WebCodecs（`optimizeForLatency`）渲染到 `desynchronized` Canvas，可选 WebGL2 Catmull-Rom + 亮度锐化（`enhance.ts`）并每 8 ms 发 10 字节二进制 ACK。不在当前视图且无可见弹窗的后台标签限制到最多 5 fps 并同比降低码率上限（最低 100 kbps），切回可见后恢复原画质；控制台最小化或网页隐藏时，无可见弹窗的会话在 `QualitySettings` 末尾附加 `video_paused`，桌面被控端释放采集与编码器、手机被控端移出共享分发，保留选屏和声音并在恢复时补关键帧。
 
 ## 声音
 

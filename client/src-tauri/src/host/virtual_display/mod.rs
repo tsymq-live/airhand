@@ -30,6 +30,8 @@ use tokio::sync::watch;
 
 use crate::config::PrivacyPolicy;
 use crate::host::ending;
+#[cfg(windows)]
+use plan::Capture;
 
 const HAS_PRIVACY: bool = cfg!(any(windows, target_os = "macos"));
 const HAS_VIRTUAL_DISPLAY: bool = cfg!(any(windows, target_os = "macos"));
@@ -38,6 +40,12 @@ const PRIVACY_HOLD_MAX: Duration = Duration::from_secs(90);
 #[cfg(any(windows, target_os = "macos"))]
 const SESSION_LINGER: Duration = Duration::from_secs(30);
 pub const APPEAR_WAIT: Duration = Duration::from_secs(15);
+/// 会话启动时每 300ms、之后每 2s 列一次屏。一次空列表可能只是切换显示模式；
+/// 会话不再报告时也不能一直拿旧的空列表重启设备。
+#[cfg(windows)]
+const EMPTY_SETTLE: Duration = Duration::from_secs(1);
+#[cfg(windows)]
+const REPORT_EXPIRY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mode {
@@ -101,10 +109,21 @@ struct Hub {
     virtual_changes: watch::Sender<u64>,
 }
 
+/// 各会话枚举的是同一个桌面，只保留最近的报告。报告者退出、停止报告或看到本机屏就不再干预补屏。
+#[cfg(windows)]
+struct CaptureReport {
+    session_id: u64,
+    capture: Capture,
+    since: Instant,
+    last: Instant,
+}
+
 #[derive(Default)]
 struct Wanted {
     policy: PrivacyPolicy,
     sessions: HashSet<u64>,
+    #[cfg(windows)]
+    report: Option<CaptureReport>,
     holders: HashSet<u64>,
     linger: Option<Instant>,
     linger_virtual: Option<SessionVirtual>,
@@ -404,6 +423,10 @@ impl Wanted {
 
     fn leave(&mut self, sid: u64, now: Instant) {
         self.sessions.remove(&sid);
+        #[cfg(windows)]
+        if self.report.as_ref().is_some_and(|r| r.session_id == sid) {
+            self.report = None;
+        }
         self.privacy_auto_virtuals.remove(&sid);
         self.virtual_failed.remove(&sid);
         let had_virtual = self.virtuals.remove(&sid);
@@ -413,6 +436,53 @@ impl Wanted {
         }
         if self.sessions.is_empty() {
             self.idle_since = Some(now);
+        }
+    }
+
+    #[cfg(windows)]
+    fn capture(&self, now: Instant) -> Capture {
+        let Some(r) = &self.report else {
+            return Capture::Other;
+        };
+        if self.stopping
+            || !self.usable
+            || self.privacy(now)
+            || self.has_custom_virtual(now)
+            || now.saturating_duration_since(r.last) >= REPORT_EXPIRY
+            || (r.capture == Capture::Empty && r.last.duration_since(r.since) < EMPTY_SETTLE)
+        {
+            return Capture::Other;
+        }
+        r.capture
+    }
+
+    #[cfg(windows)]
+    fn report_displays(&mut self, id: u64, capture: Capture, now: Instant) {
+        let before = self.capture(now);
+        if capture == Capture::Other
+            || !self.usable
+            || self.privacy(now)
+            || self.has_custom_virtual(now)
+        {
+            self.report = None;
+        } else if let Some(r) = &mut self.report
+            && r.capture == capture
+            && now.duration_since(r.last) < REPORT_EXPIRY
+        {
+            r.last = now;
+            r.session_id = id;
+        } else {
+            self.report = Some(CaptureReport {
+                session_id: id,
+                capture,
+                since: now,
+                last: now,
+            });
+        }
+        let after = self.capture(now);
+        if before != after {
+            tracing::info!(session_id = id, capture = ?after, "desktop capture availability changed");
+            self.poke();
         }
     }
 
@@ -807,6 +877,26 @@ impl Lease {
     pub fn can_fill_in(&self) -> bool {
         HUB.wants.lock().unwrap().usable
     }
+
+    /// 只报告实际枚举结果；驱动设置、启用和停用始终由管理线程串行处理。
+    pub(super) fn report_displays(
+        &self,
+        _displays: Option<&[DisplayInfo]>,
+        _fill_in: Option<&str>,
+    ) {
+        #[cfg(windows)]
+        {
+            let capture = match _displays {
+                Some([]) => Capture::Empty,
+                Some([d]) if Some(d.name.as_str()) == _fill_in => Capture::VirtualOnly,
+                _ => Capture::Other,
+            };
+            HUB.wants
+                .lock()
+                .unwrap()
+                .report_displays(self.session_id, capture, Instant::now());
+        }
+    }
 }
 
 impl Drop for Lease {
@@ -1009,6 +1099,42 @@ mod tests {
             w.sessions.insert(sid);
         }
         w
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fill_recovery_requires_repeated_fresh_reports_from_live_sessions() {
+        let mut w = usable_wanted(&[1, 2, 3, 4]);
+        let t = Instant::now();
+        w.report_displays(1, Capture::Empty, t);
+        // 一次空列表再等多久也不算；另一个会话看到画面时撤回。
+        assert_eq!(w.capture(t + EMPTY_SETTLE), Capture::Other);
+        w.report_displays(1, Capture::Empty, t + EMPTY_SETTLE);
+        assert!(w.poked);
+        assert_eq!(w.capture(t + EMPTY_SETTLE), Capture::Empty);
+        w.stopping = true;
+        assert_eq!(w.capture(t + EMPTY_SETTLE), Capture::Other);
+        w.stopping = false;
+        w.holders.insert(2);
+        assert_eq!(w.capture(t + EMPTY_SETTLE), Capture::Other);
+        w.holders.clear();
+        w.report_displays(2, Capture::Other, t + EMPTY_SETTLE);
+        assert_eq!(w.capture(t + EMPTY_SETTLE), Capture::Other);
+        let t = t + EMPTY_SETTLE;
+        w.report_displays(1, Capture::Empty, t);
+        w.report_displays(1, Capture::Empty, t + EMPTY_SETTLE);
+        let t = t + EMPTY_SETTLE + REPORT_EXPIRY;
+        assert_eq!(w.capture(t), Capture::Other);
+        w.report_displays(1, Capture::Empty, t);
+        assert_eq!(w.capture(t), Capture::Other);
+        w.report_displays(1, Capture::Empty, t + EMPTY_SETTLE);
+        let t = t + EMPTY_SETTLE;
+        for id in 1..=4 {
+            w.leave(id, t);
+        }
+        assert_eq!(w.capture(t), Capture::Other);
+        assert!(w.sessions(t));
+        assert!(!w.sessions(t + SESSION_LINGER));
     }
 
     #[cfg(windows)]

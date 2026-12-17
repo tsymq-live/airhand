@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWindow, Window as TauriWindow } from "@tauri-apps/api/window";
 import type {
   AccountBackend,
   AccountState,
@@ -69,6 +69,7 @@ function unlistenLater(p: Promise<UnlistenFn>): () => void {
 function windowFrame(): WindowFrame {
   const w = getCurrentWindow();
   return {
+    visibilityWindow: async (label) => (label ? TauriWindow.getByLabel(label) : w),
     minimize: () => w.minimize(),
     toggleMaximize: () => w.toggleMaximize(),
     isMaximized: () => w.isMaximized(),

@@ -5,22 +5,13 @@ use std::time::Duration;
 
 use airhand_link::host::{Pty, PtyControl, SpawnError};
 use airhand_proto::terminal::{TermError, TermSize};
-use tracing::{info, warn};
-use windows::Win32::Foundation::{
-    ERROR_NO_TOKEN, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0,
-};
-use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
-use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSQueryUserToken};
+use tracing::warn;
+use windows::Win32::Foundation::{ERROR_NO_TOKEN, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
-    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcessId, GetExitCodeProcess, INFINITE,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    GetExitCodeProcess, INFINITE, TerminateProcess, WaitForSingleObject,
 };
-use windows::Win32::UI::Shell::GetUserProfileDirectoryW;
-use windows::core::{PCWSTR, PWSTR};
 
-use super::conpty::{AttrList, Owned, pipe, wide};
+use crate::host::user_process::{self, Owned};
 
 const DATA: u8 = 1;
 const RESIZE: u8 = 2;
@@ -103,132 +94,36 @@ impl PtyControl for HelperControl {
     }
 }
 
-fn inherit(h: &Owned, on: bool) -> windows::core::Result<()> {
-    let flags = if on {
-        HANDLE_FLAG_INHERIT
-    } else {
-        Default::default()
-    };
-    unsafe { SetHandleInformation(h.0, HANDLE_FLAG_INHERIT.0, flags) }
-}
-
-struct EnvBlock(*mut core::ffi::c_void);
-
-impl Drop for EnvBlock {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let _ = DestroyEnvironmentBlock(self.0);
-            }
-        }
-    }
-}
-
 pub fn spawn_as_user(size: TermSize, configured: Option<&str>) -> Result<Pty, SpawnError> {
-    let mut session = 0u32;
-    unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }
-        .map_err(|e| SpawnError::failed(format!("ProcessIdToSessionId: {e}")))?;
-    let mut token = HANDLE::default();
-    if let Err(e) = unsafe { WTSQueryUserToken(session, &mut token) } {
+    let token = user_process::user_token().map_err(|e| {
         if e.code() == ERROR_NO_TOKEN.to_hresult() {
-            return Err(SpawnError::new(TermError::NoUser));
+            return SpawnError::new(TermError::NoUser);
         }
-        return Err(SpawnError {
+        SpawnError {
             error: TermError::NoUser,
             detail: Some(format!("WTSQueryUserToken: {e}")),
-        });
-    }
-    let token = Owned(token);
-    launch(&token, size, configured).map_err(|e| SpawnError::failed(format!("{e:#}")))
-}
-
-fn launch(token: &Owned, size: TermSize, configured: Option<&str>) -> anyhow::Result<Pty> {
-    use anyhow::Context;
-    let (child_in, to_child) = pipe().context("CreatePipe")?;
-    let (from_child, child_out) = pipe().context("CreatePipe")?;
-    inherit(&child_in, true).context("SetHandleInformation")?;
-    inherit(&child_out, true).context("SetHandleInformation")?;
-
-    let mut env = EnvBlock(std::ptr::null_mut());
-    unsafe { CreateEnvironmentBlock(&mut env.0, Some(token.0), false) }
-        .context("CreateEnvironmentBlock")?;
-    let mut profile = vec![0u16; 1024];
-    let mut len = profile.len() as u32;
-    let home =
-        unsafe { GetUserProfileDirectoryW(token.0, Some(PWSTR(profile.as_mut_ptr())), &mut len) }
-            .is_ok()
-            .then_some(profile);
-
-    let handles = [child_in.0, child_out.0];
-    let mut attrs = AttrList::new(1).context("InitializeProcThreadAttributeList")?;
-    attrs
-        .set(
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-            handles.as_ptr().cast(),
-            size_of_val(&handles),
-        )
-        .context("UpdateProcThreadAttribute")?;
-    let mut desktop = wide("winsta0\\default");
-    let si = STARTUPINFOEXW {
-        StartupInfo: STARTUPINFOW {
-            cb: size_of::<STARTUPINFOEXW>() as u32,
-            lpDesktop: PWSTR(desktop.as_mut_ptr()),
-            dwFlags: STARTF_USESTDHANDLES,
-            hStdInput: child_in.0,
-            hStdOutput: child_out.0,
-            ..Default::default()
-        },
-        lpAttributeList: attrs.ptr(),
-    };
-    let exe = std::env::current_exe().context("current_exe")?;
+        }
+    })?;
     let size = size.sanitized();
-    let mut cmdline = format!(
-        "\"{}\" --terminal {} {}",
-        exe.display(),
-        size.cols,
-        size.rows
-    );
+    let mut cmdline = format!("--terminal {} {}", size.cols, size.rows);
     if let Some(shell) = configured.map(str::trim).filter(|s| !s.is_empty()) {
-        anyhow::ensure!(
-            !shell.contains(['\0', '\r', '\n']),
-            "configured shell contains invalid control characters"
-        );
+        if shell.contains(['\0', '\r', '\n']) {
+            return Err(SpawnError::failed(
+                "configured shell contains invalid control characters".into(),
+            ));
+        }
         cmdline.push_str(" -- ");
         cmdline.push_str(shell);
     }
-    let mut cmdline = wide(&cmdline);
-    let exe = wide(&exe);
-    let mut pi = PROCESS_INFORMATION::default();
-    unsafe {
-        CreateProcessAsUserW(
-            Some(token.0),
-            PCWSTR(exe.as_ptr()),
-            Some(PWSTR(cmdline.as_mut_ptr())),
-            None,
-            None,
-            true,
-            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-            Some(env.0),
-            home.as_ref().map_or(PCWSTR::null(), |h| PCWSTR(h.as_ptr())),
-            &si.StartupInfo,
-            &mut pi,
-        )
-    }
-    .context("CreateProcessAsUser")?;
-    drop(attrs);
-    drop((child_in, child_out));
-    drop(Owned(pi.hThread));
-    info!(
-        pid = pi.dwProcessId,
-        "started a terminal helper as the signed-in user"
-    );
-    let input: Input = Arc::new(Mutex::new(to_child.into_file()));
+    let child =
+        user_process::launch(&token, &cmdline).map_err(|e| SpawnError::failed(format!("{e:#}")))?;
+    let input: Input = Arc::new(Mutex::new(child.input));
     Ok(Pty {
-        reader: Box::new(from_child.into_file()),
+        reader: Box::new(child.output),
         writer: Box::new(HelperWriter(input.clone())),
         control: Arc::new(HelperControl {
             input,
-            process: Arc::new(Owned(pi.hProcess)),
+            process: Arc::new(child.process),
         }),
     })
 }
@@ -405,5 +300,28 @@ mod tests {
             extract_shell_after_double_dash(r#""C:\airhand.exe" --terminal 80 25 --"#),
             ""
         );
+    }
+
+    /// 和单窗口采集共用助手启动逻辑。检查命令行、两个管道和助手退出码。
+    #[test]
+    #[ignore]
+    fn terminal_helper_runs_a_shell() {
+        let mut child = user_process::test_child("--terminal 80 25 -- cmd.exe /D /Q").unwrap();
+        child
+            .input
+            .write_all(&message(DATA, b"echo airhand-%COLORTERM%\r\nexit 7\r\n"))
+            .unwrap();
+        let mut code = 0;
+        unsafe {
+            if WaitForSingleObject(child.process.0, 5000) != WAIT_OBJECT_0 {
+                let _ = TerminateProcess(child.process.0, 1);
+                panic!("terminal helper didn't exit");
+            }
+            GetExitCodeProcess(child.process.0, &mut code).unwrap();
+        }
+        assert_eq!(code, 7);
+        let mut output = Vec::new();
+        child.output.read_to_end(&mut output).unwrap();
+        assert!(String::from_utf8_lossy(&output).contains("airhand-truecolor"));
     }
 }

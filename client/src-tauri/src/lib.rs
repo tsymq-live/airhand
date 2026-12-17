@@ -750,7 +750,7 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         "autostart" => {
             let hub = app.state::<AppState>().hub.clone();
             let on = hub.borrow().login_item != Some(login_item::State::On);
-            std::thread::spawn(move || match login_item::set(on, true) {
+            login_item::run_async(move || match login_item::set(on, true) {
                 Ok(s) => {
                     info!(state = ?s, "open at login changed");
                     record_login_item(s);
@@ -2499,9 +2499,13 @@ async fn settings_host_action(
             }
             #[cfg(target_os = "macos")]
             {
-                let res = tauri::async_runtime::spawn_blocking(move || login_item::set(on, true))
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                login_item::run_async(move || {
+                    let _ = tx.send(login_item::set(on, true));
+                });
+                let res = rx
                     .await
-                    .map_err(Problem::failed)?;
+                    .map_err(|_| Problem::failed("login item worker stopped"))?;
                 match res {
                     Ok(s) => {
                         record_login_item(s);
@@ -2510,6 +2514,10 @@ async fn settings_host_action(
                     Err(e) => return Err(Problem::failed(format!("{e:#}"))),
                 }
             }
+        }
+        "refreshAutostart" => {
+            #[cfg(target_os = "macos")]
+            refresh_login_item(state.hub.clone()).await;
         }
         "startService" => {
             #[cfg(windows)]
@@ -3068,6 +3076,7 @@ fn start_service_link(_app: &AppHandle, _hub: &StatusHub) -> Hosting {
     unreachable!("the host only runs as a service on Windows")
 }
 
+/// macOS：屏幕录制、辅助功能权限变化时刷新托盘和主页的未授权提示。
 #[cfg(target_os = "macos")]
 fn watch_permissions(hub: StatusHub) {
     tauri::async_runtime::spawn(async move {
@@ -3084,26 +3093,36 @@ fn watch_permissions(hub: StatusHub) {
                 last = now;
                 hub.send_modify(|_| {});
             }
-            let Ok(item) = tokio::task::spawn_blocking(login_item::state).await else {
-                continue;
-            };
-            let before = hub.borrow().login_item;
-            if before.is_none() || item == before {
-                continue;
-            }
-            info!(state = ?item, "open at login changed in System Settings");
-            if let Some(s) = item {
-                record_login_item(s);
-            }
-            hub.send_modify(|st| st.login_item = item);
         }
     });
+}
+
+/// 查询 SMAppService.status 可能让 backgroundtaskmanagementd 重读整个可执行文件（#194）。
+/// 不跟着权限轮询，只在用户查看“设置 → 本机”时同步系统里的改动，不重新登记。
+#[cfg(target_os = "macos")]
+async fn refresh_login_item(hub: StatusHub) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    login_item::run_async(move || {
+        let before = hub.borrow().login_item;
+        if before.is_some() {
+            let item = login_item::state();
+            if item != before {
+                info!(state = ?item, "open at login changed in System Settings");
+                if let Some(s) = item {
+                    record_login_item(s);
+                }
+                hub.send_modify(|st| st.login_item = item);
+            }
+        }
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
 }
 
 #[cfg(target_os = "macos")]
 fn login_item_startup(hub: StatusHub) {
     use login_item::State;
-    std::thread::spawn(move || {
+    login_item::run_async(move || {
         let mut state = login_item::state();
         if config::autostart_default_pending() {
             match state {

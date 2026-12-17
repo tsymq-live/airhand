@@ -28,6 +28,7 @@ import { registerNativeDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
 import { IS_REMOTE_WINDOW, markPlatform } from "./lib/platform";
 import { isDesktop, store, useStore } from "./lib/store";
+import { watchVisibility } from "./lib/visibility";
 
 markPlatform();
 
@@ -62,6 +63,7 @@ function Console() {
   const showLogViewer = logViewerOpen && !appLocked && Boolean(api.logs);
 
   useEffect(() => {
+    const unVisibility = watchVisibility(document, store.setConsoleHidden, api.frame?.visibilityWindow());
     const unLang = api.onLangChanged(setLang);
     void api.appInfo().then((info) => {
       store.setApp(info);
@@ -186,6 +188,7 @@ function Console() {
       unMainNav?.();
       unMainVis?.();
       unWinFs();
+      unVisibility();
       window.removeEventListener("focus", onFocusRefresh);
       document.removeEventListener("visibilitychange", onVisibilityRefresh);
       window.removeEventListener("keydown", onKey);

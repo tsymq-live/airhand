@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
 use super::block::Blocker;
-use super::plan::{Plan, Step, Wants};
+use super::plan::{Capture, Plan, Step, Wants};
 use super::{
     ActiveVirtual, HUB, Mode, device, fail, fail_all_pending_virtual, publish_virtual, saver,
     topology, vdd_path,
@@ -52,7 +52,7 @@ fn run() {
     let mut vdd_path_leased = false;
     loop {
         let now = Instant::now();
-        let (privacy, sessions, stopping, slot_reqs, slot_gens, screen, usable) = {
+        let (privacy, sessions, capture, stopping, slot_reqs, slot_gens, screen, usable, live) = {
             let w = HUB.wants.lock().unwrap();
             let (slot_reqs, slot_gens) = if w.stopping {
                 (BTreeMap::new(), BTreeMap::new())
@@ -65,17 +65,19 @@ fn run() {
             (
                 w.privacy(now) && !w.active_saver,
                 w.sessions(now),
+                w.capture(now),
                 w.stopping,
                 slot_reqs,
                 slot_gens,
                 w.wants_saver(now),
                 w.usable,
+                !w.sessions.is_empty(),
             )
         };
-        let (privacy, sessions) = if stopping {
-            (false, false)
+        let (privacy, mut sessions, capture) = if stopping {
+            (false, false, Capture::Other)
         } else {
-            (privacy, sessions)
+            (privacy, sessions, capture)
         };
         if !privacy || !usable {
             blocker = None;
@@ -116,11 +118,17 @@ fn run() {
             continue;
         }
         desktop::follow();
-        let facts = device::enabled().and_then(topology::facts);
-        let facts = match facts {
+        // Code 22 是设备状态，不依赖 CCD。无屏时即使 QueryDisplayConfig 一直失败也可以重新启用。
+        let state = device::enabled();
+        let enabled = state.as_ref().ok().copied();
+        // 断线重连只保留已有的补屏。恢复过程中最后一个会话走了就不用再启用。
+        if !live && enabled == Some(false) {
+            sessions = false;
+        }
+        let facts = match state.and_then(topology::facts) {
             Ok(f) => {
                 look_failures = 0;
-                f
+                Some(f)
             }
             Err(e) => {
                 look_failures += 1;
@@ -129,7 +137,7 @@ fn run() {
                     vdd_path_leased = false;
                 }
                 if look_failures == 1 {
-                    tracing::warn!("can't look at the displays: {e:#}");
+                    tracing::warn!(?enabled, ?capture, "can't look at the displays: {e:#}");
                     let detail = crate::host::capture::wire_detail(&e);
                     {
                         let mut w = HUB.wants.lock().unwrap();
@@ -137,42 +145,41 @@ fn run() {
                     }
                     crate::host::drivers::schedule_refresh();
                 } else if look_failures.is_multiple_of(LOOK_TRIES) {
-                    warn!("can't look at the displays: {e:#}");
+                    warn!(?enabled, ?capture, "can't look at the displays: {e:#}");
                 }
-                if stopping {
-                    break;
-                }
-                if !device::usable() {
+                if enabled.is_none() && !device::usable() {
                     let mut w = HUB.wants.lock().unwrap();
                     w.set_usable(false);
                     super::publish(&w);
                     continue;
                 }
-                wait(if look_failures < LOOK_TRIES {
-                    BUSY
-                } else {
-                    Duration::from_secs(5)
-                });
-                continue;
+                None
             }
         };
-        if facts.physical_active
+        // 查询显示设置、探测 GPU 都可能耗时。不能凭过期的无屏报告去改设备。
+        if capture == Capture::Empty && !still_empty() {
+            continue;
+        }
+        let virtual_count = slot_reqs.len();
+        let wanted_count = virtual_count.max(usize::from(privacy)).max(1);
+        let physical = facts.as_ref().is_some_and(|f| f.physical_active);
+        if physical
             && !plan.isolated
             && let Some(m) = topology::primary_mode()
         {
             mode = m;
         }
-        let virtual_count = slot_reqs.len();
-        let wanted_count = virtual_count.max(usize::from(privacy)).max(1);
         if vdd_path_leased {
-            let ready = facts.enabled && facts.virtual_connected >= wanted_count;
+            let ready = facts
+                .as_ref()
+                .is_some_and(|f| f.enabled && f.virtual_connected >= wanted_count);
             let timed_out = enabled_at.is_some_and(|t| now.duration_since(t) >= APPEAR);
-            if ready || !facts.enabled || timed_out {
+            if ready || enabled == Some(false) || timed_out {
                 device::release_vdd_path();
                 vdd_path_leased = false;
             }
         }
-        let need_reload = facts.enabled
+        let need_reload = enabled == Some(true)
             && (virtual_count > 0 || privacy)
             && (written_count != wanted_count
                 || !vdd_path::resolutions_covered(
@@ -193,8 +200,23 @@ fn run() {
             sessions,
             virtual_count,
             need_reload,
+            capture,
         };
-        let step = plan.step(wants, &facts, now);
+        let step = if let Some(f) = &facts {
+            plan.step(wants, f, now)
+        } else if let Some(step) = enabled.and_then(|on| plan.without_topology(wants, on, now)) {
+            step
+        } else {
+            if stopping {
+                break;
+            }
+            wait(if look_failures < LOOK_TRIES {
+                BUSY
+            } else {
+                Duration::from_secs(5)
+            });
+            continue;
+        };
         let mut busy = true;
         match step {
             Step::Idle => {
@@ -202,7 +224,7 @@ fn run() {
                 failures = 0;
                 extend_failures = 0;
                 let mut next_active = BTreeMap::new();
-                if facts.virtual_active > 0 {
+                if facts.as_ref().is_some_and(|f| f.virtual_active > 0) {
                     if slot_reqs.is_empty() {
                         if !mode_set {
                             match topology::apply_mode(mode) {
@@ -311,10 +333,15 @@ fn run() {
                     .collect();
                 modes.push(mode);
                 let gpu_name = crate::host::gpu::resolve_vdd_gpu_name();
+                if capture == Capture::Empty && !still_empty() {
+                    continue;
+                }
                 info!(
                     wanted_count,
                     ?modes,
                     gpu = gpu_name.as_deref().unwrap_or("default"),
+                    ?capture,
+                    ?facts,
                     "enabling the virtual display"
                 );
                 match device::write_settings(wanted_count, &modes, gpu_name.as_deref()) {
@@ -342,10 +369,14 @@ fn run() {
                         fail_all_pending_virtual(detail);
                     }
                 } else {
-                    match device::set_enabled(true) {
+                    let result = device::set_enabled(true);
+                    if !wants.privacy && wants.virtual_count == 0 {
+                        plan.fill_attempted(Instant::now());
+                    }
+                    match result {
                         Ok(()) => {
                             vdd_path_leased = true;
-                            enabled_at = Some(now);
+                            enabled_at = Some(Instant::now());
                             mode_set = false;
                             bump();
                         }
@@ -368,7 +399,7 @@ fn run() {
                     device::release_vdd_path();
                     vdd_path_leased = false;
                 }
-                info!("disabling the virtual display");
+                info!(capture = ?wants.capture, ?facts, "disabling the virtual display");
                 match device::set_enabled(false) {
                     Ok(()) => {
                         enabled_at = None;
@@ -454,11 +485,17 @@ fn run() {
                     });
                 }
             }
-            Step::Prune => {
-                info!(
-                    "the local display was unplugged but is still on the desktop, leaving only the virtual display"
-                );
-                match topology::isolate() {
+            Step::Attach | Step::Prune => {
+                let result = if step == Step::Attach {
+                    info!("attaching the virtual display to the empty desktop");
+                    topology::attach()
+                } else {
+                    info!(
+                        "the local display was unplugged but is still on the desktop, leaving only the virtual display"
+                    );
+                    topology::isolate()
+                };
+                match result {
                     Ok(()) => {
                         mode_set = false;
                         mode_failed.clear();
@@ -520,7 +557,8 @@ fn run() {
         }
         let period = if busy || vdd_path_leased {
             BUSY
-        } else if wants.privacy || wants.sessions || wants.virtual_count > 0 || facts.enabled {
+        } else if wants.privacy || wants.sessions || wants.virtual_count > 0 || enabled == Some(true)
+        {
             WATCH
         } else {
             IDLE
@@ -538,6 +576,10 @@ fn run() {
     super::publish(&w);
     HUB.wake.notify_all();
     info!("virtual display manager stopped");
+}
+
+fn still_empty() -> bool {
+    HUB.wants.lock().unwrap().capture(Instant::now()) == Capture::Empty
 }
 
 pub(super) fn wait(period: Duration) {

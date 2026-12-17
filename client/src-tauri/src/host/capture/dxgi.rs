@@ -26,7 +26,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_WAIT_TIMEOUT,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT,
     DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
     DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
     DXGI_OUTPUT_DESC, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput1,
@@ -145,6 +145,21 @@ unsafe impl Sync for GpuFrame {}
 
 impl GpuFrame {
     pub(crate) fn new(source: Arc<D3dSource>, w: u32, h: u32, rotation: Rotation) -> Result<Self> {
+        Ok(Self {
+            texture: Self::allocate(&source, w, h, 0)?,
+            source,
+            width: w,
+            height: h,
+            rotation,
+        })
+    }
+
+    pub(super) fn allocate(
+        source: &D3dSource,
+        w: u32,
+        h: u32,
+        misc: u32,
+    ) -> Result<ID3D11Texture2D> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: w,
             Height: h,
@@ -158,18 +173,12 @@ impl GpuFrame {
             Usage: D3D11_USAGE_DEFAULT,
             BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
             CPUAccessFlags: 0,
-            MiscFlags: 0,
+            MiscFlags: misc,
         };
         let mut tex = None;
         unsafe { source.device.CreateTexture2D(&desc, None, Some(&mut tex)) }
             .context("CreateTexture2D")?;
-        Ok(Self {
-            texture: tex.ok_or_else(|| anyhow!("the texture is null"))?,
-            source,
-            width: w,
-            height: h,
-            rotation,
-        })
+        tex.ok_or_else(|| anyhow!("the texture is null"))
     }
 
     pub fn source(&self) -> u64 {
@@ -356,19 +365,28 @@ struct Output {
 fn outputs() -> Result<Vec<Output>> {
     ignore_gpu_preference();
     let mut list = Vec::new();
+    // 枚举到末尾才是 NOT_FOUND。其它错误不影响已经找到的显示器，但不能把失败当成确定的无屏。
+    let mut failure = None;
+    let mut remember = |e: &windows::core::Error| {
+        if e.code() != DXGI_ERROR_NOT_FOUND {
+            failure = Some(e.clone());
+        }
+    };
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().context("CreateDXGIFactory1")?;
         let mut ai = 0;
-        while let Ok(adapter) = factory.EnumAdapters1(ai) {
+        while let Ok(adapter) = factory.EnumAdapters1(ai).inspect_err(&mut remember) {
             ai += 1;
             let mut oi = 0;
-            while let Ok(output) = adapter.EnumOutputs(oi) {
+            while let Ok(output) = adapter.EnumOutputs(oi).inspect_err(&mut remember) {
                 oi += 1;
-                let Ok(desc) = output.GetDesc() else { continue };
+                let Ok(desc) = output.GetDesc().inspect_err(&mut remember) else {
+                    continue;
+                };
                 if !desc.AttachedToDesktop.as_bool() {
                     continue;
                 }
-                let Ok(output) = output.cast::<IDXGIOutput1>() else {
+                let Ok(output) = output.cast::<IDXGIOutput1>().inspect_err(&mut remember) else {
                     continue;
                 };
                 list.push(Output {
@@ -378,6 +396,11 @@ fn outputs() -> Result<Vec<Output>> {
                 });
             }
         }
+    }
+    if list.is_empty()
+        && let Some(e) = failure
+    {
+        return Err(e).context("enumerating DXGI outputs");
     }
     list.sort_by_key(|o| {
         let r = o.desc.DesktopCoordinates;

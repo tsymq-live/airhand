@@ -30,11 +30,27 @@ node scripts/measure-avsync.mjs <code> [pairing]               # A/V sync measur
 cargo run --release --example headless_host                    # local test host (mute controller; in client/src-tauri/)
 cargo run --release --example encode_bench                     # encoder benchmark (in client/src-tauri/)
 log stream --predicate 'subsystem == "app.airhandplus.awdl"' --level debug   # macOS AWDL helper log
+
+# macOS login item (#194): run the packaged Airhand Plus.app from Applications, then leave only the menu bar icon.
+# Look for bursts of reads every ~2 seconds: there should be none. Repeat with Settings -> This device open and idle.
+sudo fs_usage -w -f filesys -t 30 backgroundtaskmanagementd | grep -F 'Contents/MacOS/airhand-plus'
 ```
+
+Turn off Airhand Plus under Open at Login in macOS System Settings. Switch back to Settings -> This device and check that the switch turns off and stays off after restarting. `npm run tauri dev` doesn't run from an app bundle, so it can't exercise login items.
 
 Judge smoothness/A/V sync in `--release` (debug CPU scaling can take ~0.5 s/frame).
 
 ## Debugging the Windows service
+
+Test both window capture paths and the terminal helper from an unlocked desktop (PowerShell, `client/src-tauri/`). These tests launch the actual helpers with the current user's token without registering or stopping a service. The capture tests use only their own windows and cover occlusion, same-size updates, resizing, mismatched window identity and exit:
+
+```powershell
+cargo build --bin airhand-plus
+$env:AIRHAND_TEST_EXE = (Resolve-Path .\target\debug\airhand-plus.exe).Path
+cargo test --lib -- window_capture_ terminal_helper_runs_a_shell --ignored --test-threads=1
+```
+
+To verify the service itself, sign in on an all-users installation and open two test windows. Start a remote app session, switch windows, lock and unlock, select again and disconnect. `--agent` should run as SYSTEM, `--capture-window` as the signed-in user and exit when capture stops. A desktop session should still show the lock screen.
 
 ```powershell
 # client/src-tauri/ (admin terminal)

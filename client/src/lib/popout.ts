@@ -1,6 +1,7 @@
 import { api } from "./api";
 import { pageFullscreen } from "./keyboard-lock";
 import { OS } from "./platform";
+import { watchVisibility } from "./visibility";
 
 const READY_TIMEOUT_MS = 5000;
 const READY_POLL_MS = 20;
@@ -32,10 +33,12 @@ export class Popout {
   ready = false;
   closed = false;
   fullscreen = false;
+  hidden = false;
 
   onReady: (() => void) | null = null;
   onClosed: (() => void) | null = null;
   onResize: (() => void) | null = null;
+  onVisibilityChange: (() => void) | null = null;
   onChange: (() => void) | null = null;
 
   private readonly abort = new AbortController();
@@ -125,6 +128,11 @@ export class Popout {
     doc.body.appendChild(this.root);
 
     const signal = this.abort.signal;
+    const unVisibility = watchVisibility(doc, (hidden) => {
+      this.hidden = hidden;
+      this.onVisibilityChange?.();
+    }, api.frame?.visibilityWindow(this.label));
+    signal.addEventListener("abort", unVisibility, { once: true });
     const Observer = (win as unknown as typeof globalThis).ResizeObserver;
     const observer = new Observer(() => this.onResize?.());
     observer.observe(this.host);

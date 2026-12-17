@@ -11,6 +11,7 @@ import type { GpuInfo, GpuPreference, GpuStatus } from "./gpu";
 import type { Lang } from "./i18n";
 import type { KeyboardSettings } from "./keyboard-settings";
 import type { ScrollStyle } from "./scroll-style";
+import type { VisibilityWindow } from "./visibility";
 
 export type { GamepadSettings, GpuInfo, GpuPreference, GpuStatus };
 export type Codec = "h264" | "h265" | "av1";
@@ -22,6 +23,8 @@ export interface QualitySettings {
   adaptive: boolean;
   codec: Codec;
   drawCursor?: boolean;
+  /** 仅本次视频订阅；旧被控端忽略，按同一条设置里的低帧率和低码率发送。 */
+  videoPaused?: boolean;
 }
 
 export type MouseMode = "auto" | "desktop" | "game";
@@ -677,6 +680,7 @@ export type HostSettingsAction =
   | "forgetPaired"
   | "startService"
   | "setAutostart"
+  | "refreshAutostart"
   | "setPreventSleep"
   | "setPauseAwdl"
   | "repairAwdl"
@@ -1086,6 +1090,8 @@ export interface RemoteWindowBridge {
 }
 
 export interface WindowFrame {
+  /** 不传 label 是控制台，传了是对应的弹出窗口。 */
+  visibilityWindow(label?: string): Promise<VisibilityWindow | null>;
   minimize(): Promise<void>;
   toggleMaximize(): Promise<void>;
   isMaximized(): Promise<boolean>;

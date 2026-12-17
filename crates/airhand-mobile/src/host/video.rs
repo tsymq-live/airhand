@@ -89,47 +89,59 @@ impl VideoHub {
             .push(json!({ "type": "video", "active": active }).to_string());
     }
 
-    pub fn subscribe(&self, id: u64, tx: mpsc::Sender<Bytes>, settings: QualitySettings) {
+    /// 握手和后续更新走同一路径。暂停的会话保留自己的发送端，但退出共享编码和分发；
+    /// 最后一个观看者暂停时通知平台停采集，恢复时和新加入一样等关键帧。
+    pub fn set_settings(&self, id: u64, tx: &mpsc::Sender<Bytes>, settings: QualitySettings) {
+        if settings.video_paused {
+            return self.remove(id);
+        }
+        let settings = settings.sanitized();
         let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         let first = st.sessions.is_empty();
-        st.sessions.insert(
-            id,
-            Out {
-                tx,
-                flow: Flow::default(),
-                settings: settings.sanitized(),
-                need_key: true,
-                last_key: 0,
-                last_key_at: None,
-                key_gate: KeyframeGate::default(),
-                frame_times: VecDeque::new(),
-                last_frame_bytes: 0,
-                avg_frame_bytes: None,
-            },
-        );
+        if let Some(o) = st.sessions.get_mut(&id) {
+            o.settings = settings;
+        } else {
+            st.sessions.insert(
+                id,
+                Out {
+                    tx: tx.clone(),
+                    flow: Flow::default(),
+                    settings,
+                    need_key: true,
+                    last_key: 0,
+                    last_key_at: None,
+                    key_gate: KeyframeGate::default(),
+                    frame_times: VecDeque::new(),
+                    last_frame_bytes: 0,
+                    avg_frame_bytes: None,
+                },
+            );
+            st.force_key = true;
+        }
         st.merge_settings();
-        st.force_key = true;
-        drop(st);
+        // 和 remove 在同一把锁下发状态，避免不同会话同时暂停、恢复时通知颠倒。
         if first {
             self.report_active(true);
         }
+        drop(st);
         self.cv.notify_all();
     }
 
     #[cfg(test)]
     fn add(&self, id: u64, tx: mpsc::Sender<Bytes>) {
-        self.subscribe(id, tx, QualitySettings::default());
+        self.set_settings(id, &tx, QualitySettings::default());
     }
 
     pub fn remove(&self, id: u64) {
         let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
-        let removed = st.sessions.remove(&id).is_some();
+        if st.sessions.remove(&id).is_none() {
+            return;
+        }
         st.merge_settings();
-        let empty = st.sessions.is_empty();
-        drop(st);
-        if removed && empty {
+        if st.sessions.is_empty() {
             self.report_active(false);
         }
+        drop(st);
         self.cv.notify_all();
     }
 
@@ -168,19 +180,12 @@ impl VideoHub {
             .is_some_and(|o| o.flow.ack_stalled())
     }
 
-    pub fn set_settings(&self, id: u64, s: QualitySettings) {
-        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(o) = st.sessions.get_mut(&id) {
-            o.settings = s.sanitized();
-            st.merge_settings();
-        }
-        drop(st);
-        self.cv.notify_all();
-    }
-
     pub fn request_keyframe(&self, id: u64, after: Option<u32>) {
         let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
-        let sent = st.sessions.get(&id).map_or(0, |o| o.last_key);
+        let Some(o) = st.sessions.get(&id) else {
+            return;
+        };
+        let sent = o.last_key;
         if let Some(after) = after
             && sent != 0
             && sent.wrapping_sub(after) as i32 > 0
@@ -765,12 +770,13 @@ mod tests {
     fn settings_changes_are_reported_once() {
         let (hub, _) = hub();
         let (tx, _rx) = mpsc::channel(QUEUE);
-        hub.add(1, tx);
+        hub.add(1, tx.clone());
         let first = hub.tick().unwrap();
         assert_eq!(first.kbps, 4000);
         assert!(hub.tick().is_none());
         hub.set_settings(
             1,
+            &tx,
             QualitySettings {
                 fps: 60,
                 bitrate_kbps: 8000,
@@ -836,10 +842,10 @@ mod tests {
             max_short: 1080,
             ..Default::default()
         };
-        hub.subscribe(1, a, foreground);
-        hub.subscribe(
+        hub.set_settings(1, &a, foreground);
+        hub.set_settings(
             2,
-            b,
+            &b,
             QualitySettings {
                 fps: 5,
                 codec: Codec::H264,
@@ -854,6 +860,7 @@ mod tests {
         );
         hub.set_settings(
             2,
+            &b,
             QualitySettings {
                 fps: 5,
                 codec: Codec::H265,
@@ -864,6 +871,54 @@ mod tests {
         assert_eq!(hub.st.lock().unwrap().settings.codec, Codec::H264);
         hub.remove(2);
         assert_eq!(hub.st.lock().unwrap().settings, foreground);
+    }
+
+    #[test]
+    fn paused_viewers_leave_the_shared_encoder_and_resume_on_a_keyframe() {
+        let (hub, events) = hub();
+        let (a, mut ar) = mpsc::channel(QUEUE);
+        let (b, mut br) = mpsc::channel(QUEUE);
+        let active = QualitySettings::default();
+        let paused = QualitySettings {
+            video_paused: true,
+            fps: 5,
+            bitrate_kbps: 417,
+            max_short: 360,
+            codec: Codec::H265,
+            ..active
+        };
+        let event = || events.pop(Duration::ZERO);
+        // 重连时已经暂停，不要先启动采集。
+        hub.set_settings(1, &a, paused);
+        assert!(event().is_none());
+        hub.set_settings(2, &b, active);
+        assert_eq!(event().unwrap(), r#"{"active":true,"type":"video"}"#);
+        hub.set_settings(1, &a, active);
+        assert!(hub.tick().unwrap().key);
+        hub.push(&[1], true, false, 0, Codec::H264, 8, 8);
+        let first = decode(&ar.try_recv().unwrap()).seq;
+        br.try_recv().unwrap();
+        hub.set_settings(1, &a, paused);
+        hub.request_keyframe(1, None);
+        assert!(
+            hub.tick().is_none(),
+            "暂停不改变另一观看者的画质或请求关键帧"
+        );
+        assert!(event().is_none());
+        hub.push(&[2], false, false, 1, Codec::H264, 8, 8);
+        assert!(ar.try_recv().is_err());
+        assert_eq!(decode(&br.try_recv().unwrap()).data, [2]);
+        hub.set_settings(2, &b, paused);
+        assert_eq!(event().unwrap(), r#"{"active":false,"type":"video"}"#);
+        hub.set_settings(1, &a, active);
+        assert_eq!(event().unwrap(), r#"{"active":true,"type":"video"}"#);
+        assert!(hub.tick().unwrap().key);
+        hub.push(&[3], false, false, 2, Codec::H264, 8, 8);
+        assert!(ar.try_recv().is_err());
+        hub.push(&[4], true, false, 3, Codec::H264, 8, 8);
+        let resumed = decode(&ar.try_recv().unwrap());
+        assert!(resumed.key && resumed.seq > first);
+        assert!(br.try_recv().is_err());
     }
 
     #[test]
@@ -894,14 +949,14 @@ mod tests {
         let events = Arc::new(Queue::new(16));
         let hub = VideoHub::new(events.clone());
         let (tx1, _rx1) = mpsc::channel(4);
-        hub.subscribe(1, tx1, QualitySettings::default());
+        hub.set_settings(1, &tx1, QualitySettings::default());
         assert_eq!(
             events.pop(Duration::ZERO).unwrap(),
             r#"{"active":true,"type":"video"}"#
         );
 
         let (tx2, _rx2) = mpsc::channel(4);
-        hub.subscribe(1, tx2, QualitySettings::default());
+        hub.set_settings(1, &tx2, QualitySettings::default());
         assert!(events.pop(Duration::ZERO).is_none());
     }
 
@@ -911,9 +966,9 @@ mod tests {
         let hub = VideoHub::new(events.clone());
         let (tx1, rx1) = mpsc::channel(4);
         let (tx2, rx2) = mpsc::channel(4);
-        hub.subscribe(
+        hub.set_settings(
             1,
-            tx1,
+            &tx1,
             QualitySettings {
                 fps: 15,
                 codec: Codec::H264,
@@ -921,9 +976,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        hub.subscribe(
+        hub.set_settings(
             2,
-            tx2,
+            &tx2,
             QualitySettings {
                 fps: 60,
                 codec: Codec::H265,

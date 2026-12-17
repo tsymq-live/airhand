@@ -1,104 +1,23 @@
 use std::ffi::OsString;
-use std::fs::File;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{FromRawHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use airhand_link::host::{Pty, PtyControl, SpawnError};
 use airhand_proto::terminal::TermSize;
 use tracing::info;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::System::Console::{
     COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
 };
-use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::Threading::{
-    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
+    INFINITE, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR};
 
-pub(super) struct Owned(pub HANDLE);
-
-impl Owned {
-    pub fn into_raw(self) -> HANDLE {
-        let h = self.0;
-        std::mem::forget(self);
-        h
-    }
-
-    pub fn into_file(self) -> File {
-        unsafe { File::from_raw_handle(self.into_raw().0 as RawHandle) }
-    }
-}
-
-impl Drop for Owned {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() && self.0 != INVALID_HANDLE_VALUE {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-}
-
-unsafe impl Send for Owned {}
-unsafe impl Sync for Owned {}
-
-pub(super) fn pipe() -> windows::core::Result<(Owned, Owned)> {
-    let (mut r, mut w) = (HANDLE::default(), HANDLE::default());
-    unsafe { CreatePipe(&mut r, &mut w, None, 0)? };
-    Ok((Owned(r), Owned(w)))
-}
-
-pub(super) struct AttrList(Vec<usize>);
-
-impl AttrList {
-    pub fn new(count: u32) -> windows::core::Result<Self> {
-        let mut size = 0usize;
-        let _ = unsafe { InitializeProcThreadAttributeList(None, count, None, &mut size) };
-        let mut list = Self(vec![0usize; size.div_ceil(size_of::<usize>()).max(1)]);
-        unsafe { InitializeProcThreadAttributeList(Some(list.ptr()), count, None, &mut size)? };
-        Ok(list)
-    }
-
-    pub fn ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
-        LPPROC_THREAD_ATTRIBUTE_LIST(self.0.as_mut_ptr().cast())
-    }
-
-    pub fn set(
-        &mut self,
-        attribute: u32,
-        value: *const core::ffi::c_void,
-        size: usize,
-    ) -> windows::core::Result<()> {
-        unsafe {
-            UpdateProcThreadAttribute(
-                self.ptr(),
-                0,
-                attribute as usize,
-                Some(value),
-                size,
-                None,
-                None,
-            )
-        }
-    }
-}
-
-impl Drop for AttrList {
-    fn drop(&mut self) {
-        unsafe { DeleteProcThreadAttributeList(self.ptr()) };
-    }
-}
-
-pub(super) fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
-    s.as_ref().encode_wide().chain([0]).collect()
-}
+use crate::host::user_process::{AttrList, Owned, pipe, wide};
 
 fn coord(size: TermSize) -> COORD {
     let size = size.sanitized();

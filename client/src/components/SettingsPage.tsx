@@ -153,6 +153,17 @@ function GeneralSettingsTab() {
     try { await runHostSettingsAction(action, value); } finally { setHostBusy(false); }
   };
 
+  // macOS 的登录项也能在系统设置里改。只在进入本页、切回本页时查，不在后台轮询。
+  useEffect(() => {
+    if (OS !== "mac") return;
+    const refresh = () => {
+      void runHostSettingsAction("refreshAutostart").catch(() => {});
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
+
   return (
     <>
       {api.account && (

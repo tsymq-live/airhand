@@ -29,6 +29,8 @@ pub(crate) mod terminal;
 pub(crate) mod unlock;
 #[cfg(any(windows, test))]
 pub mod usbip;
+#[cfg(windows)]
+mod user_process;
 pub mod virtual_display;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;

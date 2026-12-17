@@ -614,8 +614,7 @@ export class TerminalSession {
     this.emit();
   }
 
-  setVisible(_visible: boolean) {}
-
+  /** 切到这个标签时重新计算终端尺寸。 */
   setForeground(foreground: boolean) {
     if (foreground) queueMicrotask(() => this.refit());
   }
