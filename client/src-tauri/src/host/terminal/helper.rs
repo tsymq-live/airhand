@@ -109,7 +109,7 @@ pub fn spawn_as_user(size: TermSize, configured: Option<&str>) -> Result<Pty, Sp
     if let Some(shell) = configured.map(str::trim).filter(|s| !s.is_empty()) {
         if shell.contains(['\0', '\r', '\n']) {
             return Err(SpawnError::failed(
-                "configured shell contains invalid control characters".into(),
+                "configured shell contains invalid control characters",
             ));
         }
         cmdline.push_str(" -- ");
