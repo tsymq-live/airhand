@@ -658,10 +658,18 @@ function VirtualPrivacyMenu({ s, onClose }: { s: RemoteSession; onClose: () => v
   const vOn = virtualActive(s), vOk = virtualUsable(s), pOn = privacyActive(s), pOk = privacyUsable(s);
   const atLimit = hostSessions >= MAX_VIRTUAL_SESSIONS_PER_HOST;
 
+  const width = s.virtualWidth || s.virtualDisplayWidth;
+  const height = s.virtualHeight || s.virtualDisplayHeight;
+  const portrait = height > width;
+  const canRotate = height >= 640 && height <= 7680 && width >= 480 && width <= 4320
+    && width !== height && width % 2 === 0 && height % 2 === 0;
+  const presets = portrait ? VIRTUAL_RES_PRESETS.map(({ w, h }) => ({ w: h, h: w })) : VIRTUAL_RES_PRESETS;
+
   const applyManual = (e?: React.FormEvent) => {
     e?.preventDefault();
     const w = Number(wInput), h = Number(hInput);
-    s.setVirtualDisplay(true, Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 ? w : 0, Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 ? h : 0);
+    if (!w || !h) return;
+    s.setVirtualDisplay(true, w, h);
   };
 
   return (
@@ -674,7 +682,11 @@ function VirtualPrivacyMenu({ s, onClose }: { s: RemoteSession; onClose: () => v
             <div className="vp-res-box">
               <div className="vp-res-head"><span className="muted small">{t("virtual.resolution")}</span><span className="muted small">{t("virtual.resHint")}</span></div>
               <div className="vp-presets">
-                {VIRTUAL_RES_PRESETS.map((p) => (
+                <button type="button" className="vp-chip" disabled={!canRotate}
+                  onClick={() => s.setVirtualResolution(height, width)}>
+                  {t("virtual.rotate")}
+                </button>
+                {presets.map((p) => (
                   <button
                     key={`${p.w}x${p.h}`} type="button" className={`vp-chip ${s.virtualWidth === p.w && s.virtualHeight === p.h ? "active" : ""}`}
                     onClick={() => {
@@ -685,9 +697,9 @@ function VirtualPrivacyMenu({ s, onClose }: { s: RemoteSession; onClose: () => v
                 ))}
               </div>
               <form className="vp-custom-res" onSubmit={applyManual}>
-                <input type="number" min={640} max={7680} step={2} placeholder={t("virtual.width")} value={wInput} onChange={(e) => setWInput(e.target.value)} onKeyDown={(e) => e.stopPropagation()} aria-label={t("virtual.width")} />
+                <input type="number" required min={640} max={7680} step={2} placeholder={t("virtual.width")} value={wInput} onChange={(e) => setWInput(e.target.value)} onKeyDown={(e) => e.stopPropagation()} aria-label={t("virtual.width")} />
                 <span className="muted">×</span>
-                <input type="number" min={480} max={4320} step={2} placeholder={t("virtual.height")} value={hInput} onChange={(e) => setHInput(e.target.value)} onKeyDown={(e) => e.stopPropagation()} aria-label={t("virtual.height")} />
+                <input type="number" required min={480} max={4320} step={2} placeholder={t("virtual.height")} value={hInput} onChange={(e) => setHInput(e.target.value)} onKeyDown={(e) => e.stopPropagation()} aria-label={t("virtual.height")} />
                 <button type="submit" className="vp-apply">{t("virtual.apply")}</button>
               </form>
             </div>

@@ -3411,7 +3411,8 @@ input[type="range"]:disabled::-moz-range-thumb { cursor: not-allowed; }
   border: 1px solid transparent;
   transition: background 0.14s var(--ease-std), color 0.14s var(--ease-std), border-color 0.14s var(--ease-std);
 }
-.vp-chip:hover { background: var(--md-surface-high); color: var(--md-on-surface); }
+.vp-chip:disabled { opacity: .45; cursor: not-allowed; }
+.vp-chip:hover:not(:disabled) { background: var(--md-surface-high); color: var(--md-on-surface); }
 .vp-chip.active {
   background: var(--md-primary-container);
   color: var(--md-on-primary-container);

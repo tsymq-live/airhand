@@ -27,6 +27,8 @@ Tray controls the `AirhandPlus` service; **Quit** stops the service. `config.tom
 
 ### Virtual display
 
+In a desktop or web session, choose a virtual display resolution and use **Rotate display** to swap width and height. When using Auto, wait for the host to report its resolution. Rotation is available when the swapped dimensions fit the supported range. Windows tries to inherit the primary monitor’s scale for each independent virtual display. If Windows does not support per-display scaling, the existing scale is retained.
+
 Bundled **MttVDD** driver (x64; installed by default during interactive setup, or later via `airhand-plus.exe --install-vdd` as admin; when another `Root\MttVDD` device such as Sunshine is present, creates an isolated device instance that reuses/coexists with it and temporarily leases `VDDPATH` on enable):
 - **Monitor-off fallback**: enables virtual display when no physical monitor is connected and disables it 2 s after a monitor returns or 30 s after disconnect.
 - **Physical display isolation**: optional [Privacy mode](#privacy-mode) method that blanks physical monitors and blocks local input (the privacy screen needs no virtual display driver).

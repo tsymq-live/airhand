@@ -376,6 +376,7 @@ export default {
   "virtual.failed": "打开虚拟屏幕失败（{detail}）",
   "virtual.unavailable": "对方未为所有用户安装 Airhand Plus 或未安装虚拟显示器驱动",
   "virtual.resolution": "自定义分辨率",
+  "virtual.rotate": "切换横竖屏",
   "virtual.auto": "自动",
   "virtual.width": "宽",
   "virtual.height": "高",

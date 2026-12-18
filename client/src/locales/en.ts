@@ -380,6 +380,7 @@ const en: Record<MsgKey, Msg> = {
   "virtual.failed": "Couldn't start virtual display ({detail})",
   "virtual.unavailable": "Remote requires all-users install with the virtual display driver",
   "virtual.resolution": "Resolution",
+  "virtual.rotate": "Rotate display",
   "virtual.auto": "Auto",
   "virtual.width": "Width",
   "virtual.height": "Height",

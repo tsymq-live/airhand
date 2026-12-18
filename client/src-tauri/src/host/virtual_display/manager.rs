@@ -43,6 +43,7 @@ fn run() {
     let mut look_failures = 0u32;
     let mut restore_failures = 0u32;
     let mut mode = Mode::default();
+    let mut primary_scale = None;
     let mut mode_set = false;
     let mut written_count: usize = 0;
     let mut written_resolutions: Vec<(u32, u32)> = Vec::new();
@@ -165,9 +166,10 @@ fn run() {
         let physical = facts.as_ref().is_some_and(|f| f.physical_active);
         if physical
             && !plan.isolated
-            && let Some(m) = topology::primary_mode()
+            && let Some((m, scale)) = topology::primary_mode()
         {
             mode = m;
+            primary_scale = scale;
         }
         if vdd_path_leased {
             let ready = facts
@@ -271,6 +273,12 @@ fn run() {
                                         slot_errors.insert(slot, detail);
                                     }
                                 }
+                            }
+                            if last_slot_gen.get(&slot) != Some(&req_gen)
+                                && let Some(scale) = primary_scale
+                                && let Err(e) = topology::inherit_scale(gdi_name, scale)
+                            {
+                                info!(slot, "keeping Windows display scale: {e:#}");
                             }
                             last_slot_gen.insert(slot, req_gen);
                             next_active.insert(

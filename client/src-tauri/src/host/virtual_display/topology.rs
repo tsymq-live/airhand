@@ -17,6 +17,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::core::HSTRING;
 
+mod dpi;
+
 use super::Mode;
 use super::device::INSTANCE;
 use super::plan::{Facts, Target};
@@ -252,7 +254,7 @@ fn current_devmode(gdi_name: &str) -> Option<DEVMODEW> {
     (ok && dm.dmPelsWidth > 0 && dm.dmPelsHeight > 0).then_some(dm)
 }
 
-pub(super) fn primary_mode() -> Option<Mode> {
+pub(super) fn primary_mode() -> Option<(Mode, Option<u16>)> {
     let cfg = query(QDC_ONLY_ACTIVE_PATHS).ok()?;
     let mut displays = Displays::new();
     cfg.paths.iter().find_map(|p| {
@@ -273,7 +275,7 @@ pub(super) fn primary_mode() -> Option<Mode> {
         } else {
             60
         };
-        Some(Mode { width, height, hz })
+        Some((Mode { width, height, hz }, dpi::current(&p.sourceInfo)))
     })
 }
 
@@ -462,6 +464,27 @@ pub(super) fn extend_virtual() -> Result<()> {
     };
     ensure!(again == 0, "extend SetDisplayConfig failed ({r}, then {again})");
     Ok(())
+}
+
+// Revalidate the source after a mode change. A mirrored source shares its DPI
+// with the physical monitor, even if it also has a virtual target.
+pub(super) fn inherit_scale(name: &str, percent: u16) -> Result<()> {
+    let cfg = query(QDC_ONLY_ACTIVE_PATHS)?;
+    let mut displays = Displays::new();
+    let vd = cfg.paths.iter().find(|p| {
+        active(p) && displays.is_virtual(p)
+            && source_name(p.sourceInfo.adapterId, p.sourceInfo.id)
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    }).context("virtual display is no longer active")?;
+    let pos = source_mode(&cfg, vd).context("missing virtual display mode")?.position;
+    for other in cfg.paths.iter().filter(|p| active(p) && target(p) != target(vd)) {
+        let local = source_mode(&cfg, other).context("missing display mode")?.position;
+        ensure!(
+            source(other) != source(vd) && (local.x, local.y) != (pos.x, pos.y),
+            "virtual display is mirrored"
+        );
+    }
+    dpi::apply(&vd.sourceInfo, Some(percent), true)
 }
 
 pub(super) fn virtual_sources() -> Vec<(String, u32, u32)> {
