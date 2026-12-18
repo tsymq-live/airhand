@@ -1,6 +1,6 @@
 import type { Codec, MouseMode, QualitySettings, SavedDevice } from "./api";
 
-export type ScaleModePref = "fit" | "native";
+export type ScaleModePref = "fit" | "localFit" | "native";
 
 export const MUTABLE_NOTICE_KINDS = [
   "audioFailed",
@@ -70,7 +70,7 @@ export const DEVICE_PREFS_STORAGE_KEY = "airhand.devicePrefs";
 
 const VALID_CODECS = new Set<Codec>(["h264", "h265", "av1"]);
 const VALID_MOUSE = new Set<MouseMode>(["auto", "desktop", "game"]);
-const VALID_SCALE = new Set<ScaleModePref>(["fit", "native"]);
+const VALID_SCALE = new Set<ScaleModePref>(["fit", "localFit", "native"]);
 const VALID_CODE = /^[1-9]\d{5}$/;
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -120,7 +120,7 @@ export function sanitizeDevicePrefs(raw: unknown): DevicePrefs {
   if (typeof raw.scaleMode === "string" && VALID_SCALE.has(raw.scaleMode as ScaleModePref)) {
     out.scaleMode = raw.scaleMode as ScaleModePref;
   }
-  if (typeof raw.zoom === "number" && Number.isFinite(raw.zoom) && raw.zoom >= 1 && raw.zoom <= 4) {
+  if (typeof raw.zoom === "number" && Number.isFinite(raw.zoom) && raw.zoom >= 0.5 && raw.zoom <= 4) {
     out.zoom = raw.zoom;
   }
   if (typeof raw.allDisplays === "boolean") out.allDisplays = raw.allDisplays;

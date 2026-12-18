@@ -181,13 +181,16 @@ fn run() {
                 vdd_path_leased = false;
             }
         }
+        // 隔离中不为新增分辨率重启驱动。屏幕数量变化仍走原有的拓扑处理。
+        let defer_modes = privacy && plan.isolated;
         let need_reload = enabled == Some(true)
             && (virtual_count > 0 || privacy)
             && (written_count != wanted_count
-                || !vdd_path::resolutions_covered(
-                    &written_resolutions,
-                    slot_reqs.values().flatten().copied(),
-                ));
+                || (!defer_modes
+                    && !vdd_path::resolutions_covered(
+                        &written_resolutions,
+                        slot_reqs.values().flatten().copied(),
+                    )));
         last_slot_gen.retain(|slot, _| slot_gens.contains_key(slot));
         mode_failed.retain(|slot, _| slot_gens.contains_key(slot));
         slot_errors.retain(|slot, _| slot_gens.contains_key(slot));
@@ -256,6 +259,13 @@ fn run() {
                             if (*cur_w, *cur_h) == (desired.width, desired.height) {
                                 mode_failed.remove(&slot);
                                 slot_errors.remove(&slot);
+                            } else if defer_modes
+                                && req_res.is_some_and(|res| !written_resolutions.contains(&res))
+                            {
+                                slot_errors.insert(
+                                    slot,
+                                    "resolutionDeferredDuringIsolation".into(),
+                                );
                             } else if mode_failed.get(&slot) != Some(&(desired.width, desired.height))
                             {
                                 match topology::apply_mode_to(gdi_name, *cur_w, *cur_h, desired) {

@@ -481,7 +481,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
           {(!s.application || (s.appWindow && !detachedApp)) && (
             <div className="menu-anchor">
-              <button className={`tb-btn ${menu === "scale" || s.scaleMode === "native" ? "on" : ""}`} title={t("scale.title")} onClick={() => toggleMenu("scale")}>
+              <button className={`tb-btn ${menu === "scale" || s.scaleMode !== "fit" ? "on" : ""}`} title={t("scale.title")} onClick={() => toggleMenu("scale")}>
                 <IconFit size={16} /><span>{t("scale.short")}</span>
               </button>
               {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
@@ -604,16 +604,16 @@ function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   return (
     <Dropdown onClose={onClose} className="scale-menu">
       {SCALE_MODES.map((m) => (
-        <button key={m} className={`dd-item ${s.scaleMode === m && (m === "fit" || s.zoom === 1) ? "active" : ""}`} aria-pressed={s.scaleMode === m && (m === "fit" || s.zoom === 1)} onClick={() => { s.setScaleMode(m); onClose(); }}>
+        <button key={m} className={`dd-item ${s.scaleMode === m && s.zoom === 1 ? "active" : ""}`} aria-pressed={s.scaleMode === m && s.zoom === 1} onClick={() => { s.setScaleMode(m); onClose(); }}>
           {t(`scale.${m}`)}
         </button>
       ))}
       <div className="dd-sep" />
-      {ZOOM_LEVELS.map((zoom) => (
+      <div className="scale-levels">{ZOOM_LEVELS.map((zoom) => (
         <button key={zoom} className={`dd-item ${s.scaleMode === "native" && s.zoom === zoom ? "active" : ""}`} aria-pressed={s.scaleMode === "native" && s.zoom === zoom} onClick={() => { s.setScaleMode("native", zoom); onClose(); }}>
           {t("scale.zoomPercent", { percent: zoom * 100 })}
         </button>
-      ))}
+      ))}</div>
       <div className="dd-sep" />
       <div className="dd-title pop-title">{t("scale.scrollStyle")}</div>
       {SCROLL_STYLES.map((m) => (
@@ -661,7 +661,9 @@ function virtualHint(s: RemoteSession): string {
   switch (s.virtualDisplayState) {
     case "unavailable": return t("virtual.unavailable");
     case "starting": return t("virtual.starting");
-    case "on": return s.virtualDisplayWidth > 0 && s.virtualDisplayHeight > 0 ? t("virtual.on", { w: s.virtualDisplayWidth, h: s.virtualDisplayHeight }) : t("virtual.onAuto");
+    case "on":
+      if (s.virtualDisplayDetail === "resolutionDeferredDuringIsolation") return t("virtual.deferred");
+      return s.virtualDisplayWidth > 0 && s.virtualDisplayHeight > 0 ? t("virtual.on", { w: s.virtualDisplayWidth, h: s.virtualDisplayHeight }) : t("virtual.onAuto");
     case "failed": return t("virtual.failed", { detail: s.virtualDisplayDetail ?? "—" });
     default: return t("virtual.off");
   }

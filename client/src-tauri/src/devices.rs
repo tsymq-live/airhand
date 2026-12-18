@@ -126,7 +126,7 @@ impl DevicePrefs {
             .map(Into::into);
         self.zoom = self
             .zoom
-            .filter(|z| z.is_finite() && (1.0..=4.0).contains(z));
+            .filter(|z| z.is_finite() && (0.5..=4.0).contains(z));
         self.display_name = self
             .display_name
             .as_deref()
@@ -205,6 +205,7 @@ fn mouse_mode(s: &str) -> Option<&'static str> {
 fn scale_mode(s: &str) -> Option<&'static str> {
     match s.trim() {
         "fit" => Some("fit"),
+        "localFit" => Some("localFit"),
         "native" => Some("native"),
         _ => None,
     }

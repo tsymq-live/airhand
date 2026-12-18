@@ -378,12 +378,15 @@ test("多屏本地放大：每一路按放大后的位置摆、相邻的正好�
   assert.deepEqual(b, { left: 2880, top: 84, width: 1920, height: 1536 });
   assert.deepEqual(plain(s.wantedView()), [{ display: 0, maxShort: 0 }, { display: 1, maxShort: 0 }]);
 
+  s.setScaleMode("localFit");
+  assert.equal(s.screen.style.width, "2880px");
+  assert.ok(s.wantedView().every((v: any) => v.maxShort === 0));
   s.setScaleMode("fit");
   assert.equal(s.screen.style.width, "2880px");
   assert.ok(s.wantedView().every((v: any) => v.maxShort > 0));
 });
 
-test("本地放大的倍率夹在 1 和最大一档之间，不是数的当 1，适应窗口时不放大", () => {
+test("本地缩放的倍率夹在 0.5 和最大一档之间，不是数的当 1，适应窗口时不放大", () => {
   const s = sessionHarness().session;
   Object.assign(s, { scaleMode: "fit", zoom: 1, interactive: true, hostEl: null });
   const state = () => [s.scaleMode, s.zoom];
@@ -393,7 +396,9 @@ test("本地放大的倍率夹在 1 和最大一档之间，不是数的当 1，
   assert.deepEqual(state(), ["native", 1]);
   s.setScaleMode("native", 2);
   s.setScaleMode("native", 0.2);
-  assert.deepEqual(state(), ["native", 1]);
+  assert.deepEqual(state(), ["native", 0.5]);
+  s.setScaleMode("native", 0.75);
+  assert.deepEqual(state(), ["native", 0.75]);
   s.setScaleMode("native", 3);
   s.setScaleMode("fit", 3);
   assert.deepEqual(state(), ["fit", 1]);

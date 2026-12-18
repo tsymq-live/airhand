@@ -67,9 +67,9 @@ import { ViewScroll } from "./scroll-style";
 
 export type SessionState = "connecting" | "live" | "reconnecting" | "waiting" | "closed";
 type VideoMode = "active" | "background" | "paused";
-export type ScaleMode = "fit" | "native";
-export const SCALE_MODES: ScaleMode[] = ["fit", "native"];
-export const ZOOM_LEVELS = [1.5, 2, 2.5, 3, 3.5, 4] as const;
+export const SCALE_MODES = ["fit", "localFit", "native"] as const;
+export type ScaleMode = (typeof SCALE_MODES)[number];
+export const ZOOM_LEVELS = [0.5, 0.75, 1.5, 2, 2.5, 3, 3.5, 4] as const;
 const MAX_ZOOM = ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
 
 export interface ToastNotice {
@@ -406,10 +406,10 @@ export class RemoteSession implements GamepadTarget {
     this.savedGamepadEnabled = p?.gamepad ?? true;
     this.gamepadEnabled = !locked && this.savedGamepadEnabled;
     this.savedMouseMode = p?.mouse ?? saved?.mouse ?? "auto";
-    this.scaleMode = p?.scaleMode === "native" ? "native" : "fit";
+    this.scaleMode = p?.scaleMode === "native" || p?.scaleMode === "localFit" ? p.scaleMode : "fit";
     this.zoom =
       this.scaleMode === "native" && typeof p?.zoom === "number" && Number.isFinite(p.zoom)
-        ? Math.max(1, Math.min(MAX_ZOOM, p.zoom))
+        ? Math.max(ZOOM_LEVELS[0], Math.min(MAX_ZOOM, p.zoom))
         : 1;
     this.allDisplays = p?.allDisplays ?? false;
     this.displayPref = typeof p?.displayName === "string" && p.displayName.trim() ? p.displayName.trim() : null;
@@ -1351,7 +1351,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setScaleMode(m: ScaleMode, zoom = 1) {
-    const nextZoom = m === "native" && Number.isFinite(zoom) ? Math.max(1, Math.min(MAX_ZOOM, zoom)) : 1;
+    const nextZoom = m === "native" && Number.isFinite(zoom) ? Math.max(ZOOM_LEVELS[0], Math.min(MAX_ZOOM, zoom)) : 1;
     if (this.scaleMode === m && this.zoom === nextZoom) return;
     const host = this.hostEl;
     const beforeHost = host?.getBoundingClientRect();
@@ -1366,8 +1366,8 @@ export class RemoteSession implements GamepadTarget {
     this.scaleMode = m;
     this.zoom = nextZoom;
     host?.classList.toggle("native", this.nativeScale);
-    this.layout();
-    if (host && m === "fit") {
+    this.layout(true);
+    if (host && m !== "native") {
       host.scrollLeft = host.scrollTop = 0;
     } else if (host && beforeHost && focus) {
       const after = this.screen.getBoundingClientRect();
@@ -1390,12 +1390,12 @@ export class RemoteSession implements GamepadTarget {
     return this.interactive ? store.get().enhance : "off";
   }
 
-  private layout() {
+  private layout(now = false) {
     const main = this.layoutMain();
     for (const d of this.popouts.values()) this.layoutPopout(d);
     if (!main && !this.popouts.size) return;
     this.applyCursor();
-    this.updateView();
+    this.updateView(now);
   }
 
   private layoutMain(): boolean {
@@ -1603,12 +1603,13 @@ export class RemoteSession implements GamepadTarget {
   private wantedView(): StreamView[] {
     const ds = this.wanted();
     const limits = ds.map(() => 0);
-    const vp = this.viewport;
+    // 总览和弹出窗口仍按各自的显示区域限制分辨率。
+    const vp = this.interactive && this.scaleMode !== "fit" ? null : this.viewport;
     const main = ds.map((_, k) => k).filter((k) => !this.homeOf(ds[k]));
     const infos = main.map((k) => this.displays[ds[k]]);
-    if (vp && !this.nativeScale && infos.length === 1) {
+    if (vp && infos.length === 1) {
       limits[main[0]] = viewMaxShort(infos[0].width, infos[0].height, vp.w, vp.h);
-    } else if (vp && !this.nativeScale && infos.length > 1) {
+    } else if (vp && infos.length > 1) {
       const { tiles } = layoutTiles(placeDisplays(infos), vp);
       infos.forEach((d, j) => (limits[main[j]] = viewMaxShort(d.width, d.height, tiles[j].w, tiles[j].h)));
     }

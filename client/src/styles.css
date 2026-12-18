@@ -1941,6 +1941,8 @@ kbd {
 .audio-menu { width: 356px; }
 .mouse-menu { width: 364px; }
 .scale-menu { width: 248px; max-height: var(--pop-max-h, calc(100vh - 120px)); overflow-y: auto; }
+.scale-levels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.scale-levels .dd-item { justify-content: center; }
 .scale-menu .dd-item:disabled { opacity: 0.45; cursor: default; }
 .mouse-menu .dd-title, .scale-menu .dd-title, .notice-menu .dd-title { padding: 8px 12px 6px; }
 .dd-item.mode { justify-content: flex-start; align-items: flex-start; }
