@@ -1,3 +1,5 @@
+mod lid;
+
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fmt;
@@ -9,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use objc2_core_graphics::{
-    CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsBuiltin,
+    CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsAsleep, CGDisplayIsBuiltin,
     CGDisplayIsMain, CGDisplayMirrorsDisplay, CGDisplayMode, CGDisplayScreenSize, CGMainDisplayID,
 };
 use tracing::{info, warn};
@@ -555,12 +557,18 @@ fn run() {
     let mut last_layout: Option<(bool, CGDirectDisplayID)> = None;
     let mut ac = (true, None::<Instant>);
     let mut unmirrored_since: Option<Instant> = None;
+    let mut lid_watch = None;
     let mut mode_watch: Option<ModeWatch> = None;
     loop {
         let now = Instant::now();
-        let (sessions, ready, stopping, privacy, slot_reqs, slot_gens) = {
+        let lid_state = macos::lid_state();
+        let lid = lid_state == Some(true);
+        if lid && lid_watch.is_some() {
+            lid::closed();
+        }
+        let can = curtain::usable();
+        let (sessions, connected, ready, stopping, privacy, slot_reqs, slot_gens) = {
             let mut w = HUB.wants.lock().unwrap();
-            let can = curtain::usable();
             if w.curtain != can {
                 w.curtain = can;
                 super::publish(&w);
@@ -576,6 +584,7 @@ fn run() {
             let privacy = w.privacy(now) && !w.stopping;
             (
                 w.sessions(now),
+                !w.sessions.is_empty(),
                 w.ready,
                 w.stopping,
                 privacy,
@@ -583,8 +592,6 @@ fn run() {
                 slot_gens,
             )
         };
-        let lid_state = macos::lid_state();
-        let lid = lid_state == Some(true);
         let layout = (lid, CGMainDisplayID());
         if last_layout.is_some_and(|l| l != layout) {
             bump();
@@ -795,6 +802,15 @@ fn run() {
             },
             _ => {}
         }
+        if ready && !stopping
+            && let (Some(b), Some(f)) = (standby, &filling)
+            && CGDisplayMirrorsDisplay(f.display.id) == b
+        {
+            lid_watch.get_or_insert_with(lid::Watch::new).sample(b);
+        } else {
+            lid_watch = None;
+        }
+        let mut mode_next = None;
         let alone = filling
             .as_ref()
             .filter(|f| standby.is_none() && CGDisplayMirrorsDisplay(f.display.id) == 0);
@@ -805,9 +821,12 @@ fn run() {
                     mode_watch = Some(ModeWatch::new(f.display.id, now));
                 }
                 if let Some(w) = mode_watch.as_mut()
-                    && w.due(now)
+                    && (connected || !CGDisplayIsAsleep(w.id))
                 {
-                    follow_mode(&f.display, w);
+                    if w.due(now) {
+                        follow_mode(&f.display, w);
+                    }
+                    mode_next = w.next;
                 }
             }
         }
@@ -838,9 +857,7 @@ fn run() {
         } else {
             WATCH_READY
         };
-        let mode_due = mode_watch
-            .as_ref()
-            .and_then(|w| w.next)
+        let mode_due = mode_next
             .map(|t| t.saturating_duration_since(Instant::now()));
         wait(mode_due.map_or(period, |d| d.min(period)));
     }

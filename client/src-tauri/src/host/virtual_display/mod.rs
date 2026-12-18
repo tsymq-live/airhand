@@ -136,6 +136,8 @@ struct Wanted {
     idle_since: Option<Instant>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ready: bool,
+    #[cfg(any(target_os = "macos", test))]
+    standby_asleep: Option<bool>,
     failed: Option<String>,
     on: bool,
     usable: bool,
@@ -159,6 +161,14 @@ struct Wanted {
 }
 
 impl Wanted {
+    #[cfg(any(target_os = "macos", test))]
+    fn take_standby_wake(&mut self) -> bool {
+        self.standby_asleep.take() == Some(true)
+            && self.ready
+            && !self.stopping
+            && self.sessions.is_empty()
+    }
+
     fn next_virtual_req_gen(&mut self) -> u64 {
         self.virtual_req_gen = self.virtual_req_gen.wrapping_add(1).max(1);
         self.virtual_req_gen
@@ -964,6 +974,9 @@ pub fn set_ready(on: bool) {
         return;
     }
     w.ready = on;
+    if !on {
+        w.standby_asleep = None;
+    }
     if on && !w.running && crate::host::macos::lid_state().is_some() && mac::usable() {
         w.running = true;
         w.stopping = false;
@@ -1084,6 +1097,36 @@ fn sessions() -> std::collections::HashMap<u64, bool> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wakes_only_a_sleeping_standby_mirror_once_per_close() {
+        let mut w = Wanted {
+            ready: true,
+            ..Default::default()
+        };
+        assert!(!w.take_standby_wake(), "没有预备镜像");
+        w.standby_asleep = Some(false);
+        assert!(!w.take_standby_wake(), "亮着合盖");
+        assert_eq!(w.standby_asleep, None);
+        w.standby_asleep = Some(true);
+        assert!(w.take_standby_wake());
+        assert!(!w.take_standby_wake(), "重复通知、管理线程兜底不能再叫一次");
+
+        w.sessions.insert(1);
+        w.standby_asleep = Some(true);
+        assert!(!w.take_standby_wake(), "会话自己负责唤醒");
+        w.leave(1, Instant::now());
+        assert!(!w.take_standby_wake(), "断开后不能重用上次合盖的状态");
+        w.standby_asleep = Some(true);
+        assert!(w.take_standby_wake(), "重新开盖又熄屏，正在等重连");
+        w.ready = false;
+        w.standby_asleep = Some(true);
+        assert!(!w.take_standby_wake());
+        w.ready = true;
+        w.stopping = true;
+        w.standby_asleep = Some(true);
+        assert!(!w.take_standby_wake());
+    }
+
     use super::*;
 
     fn usable_wanted(sids: &[u64]) -> Wanted {

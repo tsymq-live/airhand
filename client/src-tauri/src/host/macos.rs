@@ -258,11 +258,15 @@ pub fn display_infos() -> Vec<DisplayInfo> {
         .collect()
 }
 
-pub fn lid_state() -> Option<bool> {
+pub(super) fn power_root() -> u32 {
     static ROOT: OnceLock<IoObject> = OnceLock::new();
-    let root = *ROOT.get_or_init(|| unsafe {
+    *ROOT.get_or_init(|| unsafe {
         IOServiceGetMatchingService(0, IOServiceMatching(c"IOPMrootDomain".as_ptr()))
-    });
+    })
+}
+
+pub fn lid_state() -> Option<bool> {
+    let root = power_root();
     if root == 0 {
         return None;
     }

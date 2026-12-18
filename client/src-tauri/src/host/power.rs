@@ -205,17 +205,42 @@ mod imp {
             debug!("the lid is closed and there's no other display: not waking the built-in one");
             return;
         }
-        let mut st = WOKEN.lock().unwrap();
-        if st.0.is_some_and(|t| t.elapsed() < WAKE_EVERY) {
-            return;
+        declare_activity(Wake::Session);
+    }
+
+    /// 合盖前已确认有预备屏。这里不能再经 `lid_hides_everything` 同步问 WindowServer（#102）。
+    pub fn wake_standby_display() {
+        // 管理线程缓存的电源状态可能已过时。拔掉电源或读不到时不代替用户叫醒显示器。
+        if ac_power() == Some(true) {
+            declare_activity(Wake::LidClose);
         }
-        st.0 = Some(Instant::now());
-        let name = CFString::from_static_str("Airhand Plus: a controller is connected");
+    }
+
+    enum Wake {
+        Session,
+        LidClose,
+    }
+
+    fn declare_activity(reason: Wake) {
+        let mut st = WOKEN.lock().unwrap();
+        let name = CFString::from_static_str(match reason {
+            Wake::Session => {
+                if st.0.is_some_and(|t| t.elapsed() < WAKE_EVERY) {
+                    return;
+                }
+                st.0 = Some(Instant::now());
+                "Airhand Plus: a controller is connected"
+            }
+            // 每次合盖最多一次，不能被上一个会话的限频挡住，也不耽误随后的会话叫醒屏幕。
+            Wake::LidClose => "Airhand Plus: switching to the standby display on lid close",
+        });
         let r = unsafe { IOPMAssertionDeclareUserActivity(&name, USER_ACTIVE_LOCAL, &mut st.1) };
-        if r == SUCCESS {
-            debug!("declared user activity to wake the display");
-        } else {
+        if r != SUCCESS {
             warn!("can't wake the display: IOReturn {r:#x}");
+        } else if matches!(reason, Wake::LidClose) {
+            info!("requested a display wake on lid close for the sleeping standby mirror");
+        } else {
+            debug!("declared user activity to wake the display");
         }
     }
 
@@ -261,14 +286,14 @@ mod imp {
     }
 
     pub fn on_ac() -> bool {
-        let Some(snapshot) = (unsafe { IOPSCopyPowerSourcesInfo() }) else {
-            return true;
-        };
+        ac_power().unwrap_or(true)
+    }
+
+    fn ac_power() -> Option<bool> {
+        let snapshot = unsafe { IOPSCopyPowerSourcesInfo() }?;
         let snapshot = unsafe { CFRetained::from_raw(snapshot) };
-        match unsafe { IOPSGetProvidingPowerSourceType(&snapshot) } {
-            Some(kind) => unsafe { kind.as_ref() }.to_string() == AC_POWER,
-            None => true,
-        }
+        let kind = unsafe { IOPSGetProvidingPowerSourceType(&snapshot) }?;
+        Some(unsafe { kind.as_ref() }.to_string() == AC_POWER)
     }
 
     struct Idle {
@@ -390,6 +415,9 @@ pub fn stay_up() -> StayUp {
 
 #[cfg(target_os = "macos")]
 pub use imp::Running;
+
+#[cfg(target_os = "macos")]
+pub(super) use imp::wake_standby_display;
 
 #[cfg(target_os = "macos")]
 pub fn keep_running() -> Running {
