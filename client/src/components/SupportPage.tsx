@@ -209,7 +209,7 @@ export function SupportPage() {
     setAttCache((prev) => (prev[key] ? prev : { ...prev, [key]: url }));
   }, []);
 
-  const loadList = useCallback(async (opts?: { silent?: boolean; autoSelect?: boolean }) => {
+  const loadList = useCallback(async (opts?: { silent?: boolean }) => {
     if (!store.get().account?.signedIn) return;
     if (!opts?.silent) setListLoading(true);
     try {
@@ -219,9 +219,6 @@ export function SupportPage() {
         limit: 100,
       });
       setTickets(res.tickets);
-      if (opts?.autoSelect && !selectedIdRef.current && res.tickets.length > 0) {
-        setSelectedId(res.tickets[0].id);
-      }
       setError(null);
     } catch (err) {
       if (!opts?.silent) setError(accountErrorText(err));
@@ -259,7 +256,7 @@ export function SupportPage() {
       setComposing(false);
       return;
     }
-    void loadList({ autoSelect: !composing });
+    void loadList();
   }, [signedIn, loadList]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -496,6 +493,16 @@ export function SupportPage() {
           >
             <IconRefresh size={18} className={listLoading ? "spin" : undefined} />
           </button>
+          {selectedId || composing ? (
+            <button type="button" className="ghost-btn" disabled={submitting} onClick={() => {
+              setComposing(false);
+              setSelectedId(null);
+              setDetail(null);
+              setError(null);
+            }}>
+              <IconArrowLeft size={16} /> {t("support.back")}
+            </button>
+          ) : (
           <button
             type="button"
             className="primary-btn support-new-btn"
@@ -507,6 +514,7 @@ export function SupportPage() {
             <IconPlus size={16} />
             <span>{t("support.newTicket")}</span>
           </button>
+          )}
         </div>
       </div>
 
@@ -521,7 +529,7 @@ export function SupportPage() {
       )}
 
       <div className="support-layout">
-        {(!selectedId || composing) && <aside className="support-sidebar">
+        {!selectedId && !composing ? <aside className="support-sidebar">
           <label className="dl-search-pill support-search">
             <IconSearch size={16} />
             <input
@@ -561,7 +569,7 @@ export function SupportPage() {
           <div className="support-list">
             {tickets.length === 0 ? (
               <div className="support-empty-list">
-                <div className="support-empty-title">{listLoading ? t("logs.loading") : t("support.emptyList")}</div>
+                <div className="support-empty-title">{listLoading ? t("support.loading") : t("support.emptyList")}</div>
                 {!listLoading && <div className="muted small">{t("support.emptyListHint")}</div>}
               </div>
             ) : (
@@ -596,21 +604,14 @@ export function SupportPage() {
               })
             )}
           </div>
-        </aside>}
-
+        </aside> : (
         <section className="support-main">
           {composing ? (
             <div className="support-compose">
               <div className="support-detail-head">
                 <div className="support-detail-title">
-                  {tickets.length > 0 && <button type="button" className="support-back-btn" onClick={() => setComposing(false)} aria-label={t("action.back")}><IconArrowLeft size={18} /></button>}
                   <h2>{t("support.composeTitle")}</h2>
                 </div>
-                {tickets.length > 0 && (
-                  <button type="button" className="ghost-btn" onClick={() => setComposing(false)}>
-                    {t("support.cancel")}
-                  </button>
-                )}
               </div>
 
               <div className="support-field">
@@ -718,14 +719,11 @@ export function SupportPage() {
               </div>
             </div>
           ) : detailLoading && !detail ? (
-            <div className="support-placeholder muted">{t("logs.loading")}</div>
+            <div className="support-placeholder muted">{t("support.loading")}</div>
           ) : detail ? (
             <div className="support-detail">
               <div className="support-detail-head">
                 <div className="support-detail-title">
-                  <button type="button" className="support-back-btn" onClick={() => { setSelectedId(null); setDetail(null); }} aria-label={t("action.back")}>
-                    <IconArrowLeft size={18} />
-                  </button>
                   <div className="support-detail-meta">
                     <span className="mono muted">#{detail.ticketNo}</span>
                     <span className={`support-status-badge st-${detail.status}`}>{t(statusLabelKey(detail.status))}</span>
@@ -919,22 +917,10 @@ export function SupportPage() {
               )}
             </div>
           ) : (
-            <div className="support-placeholder">
-              <div className="muted">{t("support.noSelection")}</div>
-              <button
-                type="button"
-                className="primary-btn"
-                onClick={() => {
-                  setError(null);
-                  setComposing(true);
-                }}
-              >
-                <IconPlus size={16} />
-                <span>{t("support.newTicket")}</span>
-              </button>
-            </div>
+            <div className="support-placeholder muted">{!error && t("support.loading")}</div>
           )}
         </section>
+        )}
       </div>
 
       {zoomImg && (
