@@ -197,6 +197,47 @@ fn new_download_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// 已经校验过的安装包。即使校验值来自 SHA256SUMS.txt，重试时也不用再联网取一次。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Download {
+    pub(super) path: PathBuf,
+    pub(super) asset: Asset,
+    pub(super) expected: [u8; 32],
+}
+
+impl Download {
+    /// 用户上次没有授权：只复用同一个发布文件，而且要重新校验磁盘上的内容。
+    pub(super) fn reuse(self, asset: &Asset) -> Option<Self> {
+        let dir = self.path.parent()?;
+        if !dir.symlink_metadata().ok()?.is_dir() {
+            return None;
+        }
+        if self.asset == *asset && self.verify().unwrap_or(false) {
+            debug!("reusing {}", self.path.display());
+            return Some(self);
+        }
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_dir(dir);
+        None
+    }
+
+    fn verify(&self) -> std::io::Result<bool> {
+        let meta = self.path.symlink_metadata()?;
+        if !meta.is_file()
+            || meta.len() > MAX_SIZE
+            || (self.asset.size != 0 && meta.len() != self.asset.size)
+        {
+            return Ok(false);
+        }
+        let file = std::fs::File::open(&self.path)?;
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        let read = std::io::copy(&mut file.take(meta.len() + 1), &mut hasher)?;
+        let got: [u8; 32] = hasher.finalize().into();
+        Ok(read == meta.len() && got == self.expected)
+    }
+}
+
 pub(super) fn download(
     agent: &ureq::Agent,
     asset: &Asset,

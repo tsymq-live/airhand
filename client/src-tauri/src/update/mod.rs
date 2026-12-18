@@ -465,6 +465,7 @@ impl Worker {
     fn run(self, rx: mpsc::Receiver<Cmd>) {
         let mut next = Instant::now() + FIRST_CHECK;
         let mut swept = false;
+        let mut declined = None;
         loop {
             let auto = self.hub.borrow().update.auto_check;
             let wait = if auto {
@@ -483,7 +484,7 @@ impl Worker {
             }
             match cmd {
                 Some(Cmd::Check { manual }) => self.check(manual),
-                Some(Cmd::Install) => self.install(),
+                Some(Cmd::Install) => self.install(&mut declined),
                 Some(Cmd::Recheck) => {
                     let st = self.hub.borrow().update.clone();
                     if !st.state.busy() {
@@ -560,7 +561,7 @@ impl Worker {
         }
     }
 
-    fn install(&self) {
+    fn install(&self, declined: &mut Option<install::Download>) {
         let mut release = self.hub.borrow().update.state.release().cloned();
         if self.hub.borrow().update.state.busy() {
             return;
@@ -611,12 +612,14 @@ impl Worker {
             }
         }
 
-        let agent = install::agent();
-        let (file, expected) = match install::download(&agent, &release.asset, progress) {
-            Ok(res) => res,
-            Err(p) => return failed(p),
+        let (file, expected) = match declined.take().and_then(|d| d.reuse(&release.asset)) {
+            Some(saved) => (saved.path, saved.expected),
+            None => match install::download(&install::agent(), &release.asset, progress) {
+                Ok(res) => res,
+                Err(p) => return failed(p),
+            },
         };
-        let _cleanup = CleanupDir(file.parent().map(std::path::PathBuf::from));
+        let mut cleanup = CleanupDir(file.parent().map(std::path::PathBuf::from));
         info!(version = release.version, "installing the update");
         self.set(UpdateState::Installing {
             release: release.clone(),
@@ -629,6 +632,15 @@ impl Worker {
             Ok(install::Done::InstallerExited) => {
                 info!("the installer finished");
                 self.check(false);
+            }
+            Err(UpdateProblem::Declined) => {
+                cleanup.0 = None;
+                *declined = Some(install::Download {
+                    path: file,
+                    asset: release.asset.clone(),
+                    expected,
+                });
+                failed(UpdateProblem::Declined);
             }
             Err(p) => failed(p),
         }
