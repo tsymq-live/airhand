@@ -20,6 +20,7 @@ const LIMIT: Limit = Limit {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
+    Annotation,
     Input,
     Move,
     Delta,
@@ -29,7 +30,7 @@ enum Kind {
 
 impl Kind {
     fn is_input(self) -> bool {
-        self != Kind::Command
+        !matches!(self, Kind::Command | Kind::Annotation)
     }
 }
 
@@ -339,6 +340,7 @@ impl Sender {
                 [InputEvent::Gamepad { pad, buttons, .. }] => (Kind::Pad(pad, buttons), (0, 0), *t),
                 _ => (Kind::Input, (0, 0), *t),
             },
+            ControllerMsg::Annotate { .. } => (Kind::Annotation, (0, 0), 0),
             _ => (Kind::Command, (0, 0), 0),
         };
         let removed = match msg {

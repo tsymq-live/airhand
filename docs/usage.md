@@ -139,6 +139,16 @@ Toolbar shield (mobile menu switch) hides the remote desktop locally and by defa
 
 Forwards up to 4 controllers (and mobile [Game keys](android.md#game-keys)) as wired Xbox 360 pads with rumble to Windows (`usbip-win2`, installed by default; skip with `/NOUSBIP`) and Linux (`vhci-hcd` or `/dev/uinput` udev rule `KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"`). Persists 30 s across drops.
 
+### Screen annotations
+
+From the desktop app or web console, connect to a Windows, macOS or Linux (X11) desktop. Click the pencil **Annotate screen**. Choose the pen, line, arrow, rectangle or ellipse and drag on the picture. You see a local preview as you drag. Release to show the mark on the host's screen. For arrows, drag from the tail to the point you want to highlight.
+
+- Change the color or stroke width, or move the toolbar to the opposite edge. **Ctrl+Z** (**⌘Z** on Mac) undoes the last stroke. The trash button clears this session's marks.
+- Drawing won't send clicks to the host. The person at the host can still use the windows underneath. Marks stay in place when windows move and don't modify files. Each stroke stays on the display it started on, including in separate display windows.
+- Click **End annotation** or press **Esc** to clear the marks and resume control. During a drag, the first **Esc** cancels just that stroke. Switching displays, switching to view only or disconnecting also clears the marks.
+
+Annotations aren't available in view only, privacy mode, or remote apps. If the pencil is missing, check that both ends are up to date and that the host desktop is supported.
+
 ### Remote app
 
 On desktop, the separate window follows the remote app when it minimizes and restores. A window you minimized locally stays minimized.

@@ -249,6 +249,7 @@ pub enum SessionEvent {
         detail: Option<String>,
     },
     /// 本会话请求静音被控端的状态；不支持时不发
+    Annotation { generation: u32 },
     HostMute { on: bool, failed: bool },
     Privacy {
         state: PrivacyState,
@@ -910,6 +911,9 @@ pub(super) async fn run(
                     };
                     out.event(SessionEvent::Mic { state, detail })
                         .map_err(|_| ui_closed())?;
+                }
+                HostMsg::Annotation { generation } => {
+                    out.event(SessionEvent::Annotation { generation }).map_err(|_| ui_closed())?;
                 }
                 HostMsg::HostMute { on, failed } => {
                     out.event(SessionEvent::HostMute { on, failed })

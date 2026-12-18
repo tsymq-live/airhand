@@ -273,7 +273,13 @@ export type SystemAction =
   | "volumeUp"
   | "volumeDown";
 
+/** 一笔是一条完整的折线。坐标相对单块显示器，两个轴分别为 0..65535。 */
+export type Annotation =
+  | { type: "stroke"; display: number; color: number; width: number; points: [number, number][] }
+  | { type: "undo" | "clear" };
+
 export type SessionEvent =
+  | { type: "annotation"; generation: number }
   | {
       type: "hello";
       hostname: string;
@@ -371,6 +377,7 @@ export interface FrontendTelemetry {
 }
 
 export type Command =
+  | { cmd: "annotate"; sid: number; generation: number; action: Annotation }
   | { cmd: "input"; sid: number; events: InputEvent[] }
   | { cmd: "settings"; sid: number; settings: QualitySettings }
   | { cmd: "keyframe"; sid: number; stream?: number }

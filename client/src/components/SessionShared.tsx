@@ -20,7 +20,7 @@ export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: 
     return () => { s.setInteractive(false); s.detach(); };
   }, [s, active]);
   const native = active && s.scaleMode === "native";
-  return <div ref={ref} className={`canvas-host ${native ? "native" : ""} ${native && s.zoom === 1 && scrollStyle !== "bar" ? "auto-scroll" : ""}`} />;
+  return <div ref={ref} className={`canvas-host ${native ? "native" : ""} ${native && !s.annotating && s.zoom === 1 && scrollStyle !== "bar" ? "auto-scroll" : ""}`} />;
 }
 
 export function SessionStatusOverlay({ s }: {

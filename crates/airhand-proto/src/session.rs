@@ -11,6 +11,8 @@ use crate::terminal::{TermEvent, TermRequest};
 
 #[derive(Encode, Decode, Clone)]
 pub enum HostMsg {
+    #[n(27)]
+    Annotation { #[n(0)] generation: u32 },
     #[n(0)]
     Hello(#[n(0)] HostHello),
     #[n(1)]
@@ -240,6 +242,7 @@ impl std::fmt::Debug for HostMsg {
                 .field("direct", direct)
                 .finish(),
             Self::DeviceAction(s) => f.debug_tuple("DeviceAction").field(s).finish(),
+            Self::Annotation { generation } => f.debug_tuple("Annotation").field(generation).finish(),
             Self::HostMute { on, failed } => f
                 .debug_struct("HostMute")
                 .field("on", on)
@@ -458,6 +461,7 @@ impl HostMsg {
             | HostMsg::Direct(_)
             | HostMsg::MediaPath { .. }
             | HostMsg::Mic { .. }
+            | HostMsg::Annotation { .. }
             | HostMsg::HostMute { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::Gamepad { .. }
@@ -706,8 +710,51 @@ impl Codec {
     }
 }
 
+/// 屏幕标注。每次落笔提交一条完整折线（箭头、方框等由控制端生成），不靠配对的按下 / 松开。
+/// 撤销和清空只影响本次会话，绝不注入键鼠。
+#[derive(Encode, Decode, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Annotation {
+    #[n(0)]
+    Stroke {
+        /// 正在看的显示器序号，不是视频流序号。
+        #[n(0)]
+        display: u8,
+        /// 0xRRGGBB，线宽以显示器物理像素为单位。
+        #[n(1)]
+        color: u32,
+        #[n(2)]
+        width: u8,
+        /// 相对该屏的横纵坐标，0 和 65535 分别为首尾像素。
+        #[n(3)]
+        points: Vec<(u16, u16)>,
+    },
+    #[n(1)]
+    Undo,
+    #[n(2)]
+    Clear,
+}
+
+impl Annotation {
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Stroke {
+                color,
+                width,
+                points,
+                ..
+            } => {
+                *color <= 0xffffff && (1..=32).contains(width) && (2..=2048).contains(&points.len())
+            }
+            Self::Undo | Self::Clear => true,
+        }
+    }
+}
+
 #[derive(Encode, Decode, Clone)]
 pub enum ControllerMsg {
+    #[n(22)]
+    Annotate { #[n(0)] generation: u32, #[n(1)] action: Annotation },
     #[n(0)]
     Input {
         #[n(0)]
@@ -827,6 +874,7 @@ impl std::fmt::Debug for ControllerMsg {
                 .debug_struct("UnlockPin")
                 .field("pin", &"[REDACTED]")
                 .finish(),
+            Self::Annotate { generation, .. } => f.debug_tuple("Annotate").field(generation).finish(),
             Self::HostMute { on } => f.debug_struct("HostMute").field("on", on).finish(),
             Self::Application { id } => f.debug_struct("Application").field("id", id).finish(),
         }
@@ -845,6 +893,7 @@ impl ControllerMsg {
             | Self::View { .. }
             | Self::Application { .. }
             | Self::Audio { .. }
+            | Self::Annotate { .. }
             | Self::HostMute { .. }
             | Self::Direct(_)
             | Self::Mic { .. }

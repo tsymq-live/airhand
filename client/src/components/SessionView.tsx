@@ -1,3 +1,4 @@
+import { AnnotationPanel, AnnotationToggle } from "./Annotation";
 import {
   type ReactNode, useCallback, useEffect,
   useRef, useState, useSyncExternalStore,
@@ -72,6 +73,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const wasAnnotating = useRef(false);
+  useEffect(() => {
+    // 被控端锁屏或无法显示标注：提示接下来的点击会恢复为操作。
+    if (wasAnnotating.current && !s.annotationGeneration && s.state === "live" && !s.viewOnly && !s.privacyWanted) {
+      setToast(t("annotation.unavailable"));
+    }
+    wasAnnotating.current = s.annotating;
+  }, [s, s.annotating, s.annotationGeneration]);
   const [toastHovered, setToastHovered] = useState(false);
   useSyncExternalStore(gamepads.subscribe, gamepads.getVersion);
   const pads = gamepads.pads;
@@ -196,6 +205,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               <IconEye size={15} /><span>{t(s.viewOnly ? "session.requestControl" : "session.switchView")}</span>
             </button>
           )}
+          <AnnotationToggle s={s} screen={s.screen} />
           {!s.application && <SystemShortcuts s={s} screen={s.screen} fullscreen={immersive} />}
           {live && !s.application && !s.viewOnly && s.hostPlatform === "windows" && (
             <button
@@ -506,7 +516,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
           }
           return null;
         })()}
-        {live && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
+        {live && s.annotating && <AnnotationPanel s={s} screen={s.screen} />}
+        {live && !s.annotating && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
         {s.remoteFiles && (
           <div className="files-bar">
             <span className="files-bar-text">

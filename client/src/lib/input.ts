@@ -61,6 +61,7 @@ export class RemoteInput {
   private locate: Locate | null;
   private send: (events: InputEvent[]) => void;
   private connected: () => boolean;
+  private waitForPress = false;
   private _interactive = false;
   private _focused = false;
   private _capturing = false;
@@ -134,6 +135,7 @@ export class RemoteInput {
   set interactive(v: boolean) {
     this._interactive = v;
     if (!v) {
+      this.waitForPress = true;
       this._focused = false;
       this.syncCapture();
       this.cancelEscHold();
@@ -357,6 +359,8 @@ export class RemoteInput {
 
   private onLockChange() {
     this.lockPending = false;
+    // 请求发出后才进入标注或仅观看，迟到的锁定也要放开。
+    if (!this._interactive && this.locked) this.unlock();
     this.frac = { x: 0, y: 0 };
     if (!this.locked) {
       if (!this.unlocking && this._mode === "auto" && this.remoteHidden) this.userUnlocked = true;
@@ -422,6 +426,10 @@ export class RemoteInput {
   private pointer(e: PointerEvent, urgent: boolean, move = false, edge?: "down" | "up") {
     // 游戏模式没锁定：什么也不发（不发绝对坐标，对方的光标留在原处）；点画面重新锁定的那一下也不发
     if (this.gamePaused || this.swallowing) return;
+    if (this.waitForPress) {
+      if (edge !== "down" && (edge === "up" || e.buttons)) return;
+      this.waitForPress = false;
+    }
     const buttons = this.buttonEvents(this.buttonsAfter(e, move, edge));
     if (this.relative) {
       this.moveBy(e);
@@ -529,7 +537,11 @@ export class RemoteInput {
     }, { passive: false });
     on("paste", e => { if (this._interactive) this.onPaste?.(e); });
     on("keydown", e => {
-      if (!this._interactive) return;
+      if (!this._interactive) {
+        this.swallowed.add(physicalCode(e));
+        return;
+      }
+      if (!e.repeat) this.swallowed.delete(physicalCode(e));
       const paste = this.onPaste !== null && !e.repeat && isPasteKey(e);
       if (paste) {
         e.stopPropagation();
@@ -598,7 +610,10 @@ export class RemoteInput {
       this.enqueue([{ type: "key", code: out, down: true }], true);
     });
     on("keyup", e => {
-      if (!this._interactive) return;
+      if (!this._interactive) {
+        this.swallowed.delete(physicalCode(e));
+        return;
+      }
       const code = physicalCode(e);
       if (!code) return;
       if (this.swallowed.delete(code)) return;

@@ -27,6 +27,8 @@ fn main() {
                 .flag("-fblocks")
                 .file(vd)
                 .compile("airhand_vd");
+            let annotation = "src/host/annotation/macos.m";
+            println!("cargo:rerun-if-changed={annotation}");
             let curtain = "src/host/virtual_display/curtain.m";
             println!("cargo:rerun-if-changed={curtain}");
             cc::Build::new()
@@ -34,6 +36,7 @@ fn main() {
                 .flag("-fobjc-arc")
                 .flag("-fblocks")
                 .file(curtain)
+                .file(annotation)
                 .compile("airhand_curtain");
             awdl_helper();
             for framework in [

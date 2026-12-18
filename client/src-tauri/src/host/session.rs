@@ -322,6 +322,7 @@ struct Desktop {
     flows: Arc<Flows>,
     cursor: Arc<Mutex<SharedCursor>>,
     pipelines: Vec<Option<Pipeline>>,
+    annotations: super::annotation::Annotations,
     injector: Option<InjectorThread>,
     /// Wayland：握手确认之后才向本机用户请求授权，等待时照常处理 Ping 和断开。
     #[cfg(target_os = "linux")]
@@ -433,6 +434,7 @@ impl Desktop {
             flows: Arc::default(),
             cursor: Arc::default(),
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
+            annotations: Default::default(),
             injector: None,
             #[cfg(target_os = "linux")]
             portal: None,
@@ -491,6 +493,30 @@ impl Desktop {
                 }))
             },
         }
+    }
+
+    /// 只有普通桌面允许标注。锁屏、防窥和仅观看期间不能把笔迹盖到本机屏幕上。
+    fn sync_annotations(&mut self, reset: bool) -> Result<()> {
+        let allowed = self.identity.is_none()
+            && !self.view_only
+            && self.injector.is_some()
+            && !self.view.is_empty()
+            && !self.screens.privacy().is_some_and(|p| {
+                matches!(
+                    p.state,
+                    PrivacyState::Starting | PrivacyState::On | PrivacyState::ScreenOnly
+                )
+            });
+        #[cfg(windows)]
+        let allowed = allowed && super::desktop::user_desktop();
+        #[cfg(target_os = "macos")]
+        let allowed = allowed && !self.missing.0 && super::macos::screen_locked() != Some(true);
+        #[cfg(target_os = "linux")]
+        let allowed = allowed && self.portal.is_none();
+        if let Some(msg) = self.annotations.update(allowed, reset) {
+            self.out.send(&msg)?;
+        }
+        Ok(())
     }
 
     fn send_privacy(&mut self) -> Result<()> {
@@ -979,6 +1005,7 @@ impl Platform for Desktop {
                 injector.prepare();
             }
         }
+        let _ = self.sync_annotations(true);
         #[cfg(target_os = "macos")]
         {
             self._wifi = Some(crate::awdl::session());
@@ -1001,6 +1028,10 @@ impl Platform for Desktop {
         }
         match req {
             Request::Input(_) | Request::Mic(_) | Request::HostMute(_) if self.injector.is_none() => {}
+            Request::Annotate { generation, action } => {
+                self.sync_annotations(false)?;
+                self.annotations.apply(generation, action, &self.displays, &self.view);
+            }
             Request::Input(mut events) => {
                 if gamepad::involves_gamepads(&events) {
                     self.gamepads.handle(&events);
@@ -1054,6 +1085,7 @@ impl Platform for Desktop {
                 let view = resolve_view(&view, self.displays.len(), MAX_STREAMS);
                 if view != self.view && self.apply_view(view).await {
                     self.out.send(&self.displays_msg())?;
+                    self.sync_annotations(true)?;
                 }
             }
             Request::Clipboard(text) => {
@@ -1104,6 +1136,7 @@ impl Platform for Desktop {
                 self.presence.confirmed(self.session_id, true);
                 self.privacy_at_start = false;
                 self.screens.set_privacy(on);
+                self.sync_annotations(false)?;
             }
             Request::VirtualDisplay { on, width, height } => {
                 self.presence.confirmed(self.session_id, true);
@@ -1320,6 +1353,7 @@ impl Platform for Desktop {
                     }
                     return Ok(None);
                 }
+                self.sync_annotations(false)?;
                 self.start_display_probe();
             }
             Tick::DisplaysProbed(listed, fill_in) => {
@@ -1331,6 +1365,7 @@ impl Platform for Desktop {
                     info!(session_id, ?now, view = ?next, "displays changed");
                     self.displays = now;
                     self.apply_view(next).await;
+                    self.sync_annotations(true)?;
                     self.out.send(&self.displays_msg())?;
                 }
                 if !self.view_only {
@@ -1338,7 +1373,10 @@ impl Platform for Desktop {
                 }
             }
             Tick::Mic(status) => self.send_mic(status)?,
-            Tick::Privacy => self.send_privacy()?,
+            Tick::Privacy => {
+                self.send_privacy()?;
+                self.sync_annotations(false)?;
+            }
             Tick::VirtualDisplay => self.send_virtual_display().await?,
             Tick::Gamepad => {
                 let status = self.gamepad_changes.borrow_and_update().clone();
@@ -1397,6 +1435,7 @@ impl Platform for Desktop {
     }
 
     async fn stop(mut self) {
+        self.annotations = Default::default();
         if let Some(mut injector) = self.injector {
             injector.cancel();
         }

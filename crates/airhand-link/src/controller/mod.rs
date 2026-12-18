@@ -115,6 +115,7 @@ pub type HostOnline = Arc<dyn Fn(u32) + Send + Sync>;
 #[derive(Clone, PartialEq, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Command {
+    Annotate { sid: u32, generation: u32, action: airhand_proto::session::Annotation },
     Input {
         sid: u32,
         events: Vec<InputEvent>,
@@ -262,6 +263,7 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("enabled", enabled)
                 .finish(),
+            Self::Annotate { sid, .. } => f.debug_tuple("Annotate").field(sid).finish(),
             Self::HostMute { sid, on } => f
                 .debug_struct("HostMute")
                 .field("sid", sid)
@@ -377,6 +379,7 @@ impl Command {
             | Command::Application { sid, .. }
             | Command::View { sid, .. }
             | Command::Audio { sid, .. }
+            | Command::Annotate { sid, .. }
             | Command::HostMute { sid, .. }
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
@@ -1062,6 +1065,10 @@ impl ControllerService {
             }
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
+            Command::Annotate { sid, generation, action } => {
+                if generation == 0 || !action.valid() { return Ok(()); }
+                (sid, ControllerMsg::Annotate { generation, action })
+            }
             Command::HostMute { sid, on } => (sid, ControllerMsg::HostMute { on }),
             Command::VirtualDisplay {
                 sid,

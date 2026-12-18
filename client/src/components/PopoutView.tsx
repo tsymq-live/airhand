@@ -1,3 +1,4 @@
+import { AnnotationPanel, AnnotationToggle } from "./Annotation";
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { t, useT } from "../lib/i18n";
@@ -69,6 +70,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           <span className="popout-stats">
             {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
           </span>
+          <AnnotationToggle s={s} screen={p.screen} />
           {!s.application && <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} />}
           <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen)} />
           <button
@@ -108,7 +110,8 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         </div>
       )}
       {!appLocked && live && s.application && <ApplicationStatus s={s} />}
-      {!appLocked && live && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
+      {!appLocked && live && s.annotating && <AnnotationPanel s={s} screen={p.screen} />}
+      {!appLocked && live && !s.annotating && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
     </>
   );
 }

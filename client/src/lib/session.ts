@@ -1,6 +1,7 @@
 import {
   api,
   toProblem,
+  type Annotation,
   type AppWindow,
   type ApplicationState,
   type Codec,
@@ -228,6 +229,8 @@ export class RemoteSession implements GamepadTarget {
   clipboardSync = true;
   audioEnabled = true;
   /** 对方报告本会话的静音请求，null = 还没收到或不支持。和本机播放、标签页前后台无关。 */
+  annotationGeneration = 0;
+  annotating = false;
   hostMute: boolean | null = null;
   hostMuteFailed = false;
   private hostMuteWanted = false;
@@ -331,7 +334,7 @@ export class RemoteSession implements GamepadTarget {
   private videoMode = this.mainVideo;
   private readonly input: RemoteInput;
   private readonly scroller = new ViewScroll(
-    () => (this.nativeScale && this.zoom === 1 && !this.input.relative && !this.input.gamePaused ? store.get().scrollStyle : "bar"),
+    () => (this.nativeScale && this.zoom === 1 && !this.annotating && !this.input.relative && !this.input.gamePaused ? store.get().scrollStyle : "bar"),
     (at) => this.input.repoint(at),
     api.warpPointer,
   );
@@ -603,7 +606,7 @@ export class RemoteSession implements GamepadTarget {
       () => !this.viewOnly && this.sid !== null && !this.disposed && !this.appLocked,
       (events) => {
         // 换画布时新首帧可能还没到，但必须让对方松开旧窗口里按着的键。
-        if (this.application && !this.appInteractive) {
+        if (this.annotating || (this.application && !this.appInteractive)) {
           if (!events.some((e) => e.type === "releaseAll")) return;
           events = [{ type: "releaseAll" }];
         }
@@ -674,7 +677,7 @@ export class RemoteSession implements GamepadTarget {
   getVersion = () => this.version;
 
   private emit() {
-    const live = !this.viewOnly && this.state === "live" && !this.disposed && !this.appLocked && (!this.application || this.appInteractive);
+    const live = !this.annotating && !this.viewOnly && this.state === "live" && !this.disposed && !this.appLocked && (!this.application || this.appInteractive);
     for (const d of this.popouts.values()) if (d.input.interactive !== live) d.input.interactive = live;
     this.version++;
     for (const l of this.listeners) l();
@@ -822,6 +825,8 @@ export class RemoteSession implements GamepadTarget {
     if (this.disposed) return;
     this.clearCodecWatch();
     this.sid = null;
+    this.annotationGeneration = 0;
+    this.setAnnotating(false);
     this.syncAudio();
     this.syncMic();
     this.syncGamepads();
@@ -888,6 +893,8 @@ export class RemoteSession implements GamepadTarget {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.annotationGeneration = 0;
+    this.annotating = false;
     this.attempt.invalidate();
     clearTimeout(this.retryTimer);
     this.clearCodecWatch();
@@ -963,6 +970,11 @@ export class RemoteSession implements GamepadTarget {
         this.encoder = { codec: ev.codec, name: ev.name, hardware: ev.hardware, width: ev.width, height: ev.height };
         this.onEncoderChanged(ev.codec);
         break;
+      case "annotation":
+        if (this.application || this.viewOnly) return;
+        this.annotationGeneration = ev.generation;
+        if (!ev.generation) this.setAnnotating(false);
+        break;
       case "hostMute": {
         if (locked) return;
         const first = this.hostMute === null;
@@ -984,6 +996,7 @@ export class RemoteSession implements GamepadTarget {
         this.privacyDetail = ev.detail;
         this.privacyWarning = ev.state === "screenOnly" || ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
         this.privacyWanted = ev.state === "on" || ev.state === "screenOnly" || ev.state === "starting";
+        if (this.privacyWanted) this.setAnnotating(false);
         break;
       case "virtualDisplay": {
         if (locked) return;
@@ -1095,6 +1108,8 @@ export class RemoteSession implements GamepadTarget {
         this.onUndecodable(ev.codec);
         break;
       case "closed":
+        this.annotationGeneration = 0;
+        this.setAnnotating(false);
         if (this.disposed) return;
         this.attempt.invalidate();
         clearTimeout(this.retryTimer);
@@ -1644,7 +1659,7 @@ export class RemoteSession implements GamepadTarget {
 
   private syncGamepads() {
     const want =
-      !this.viewOnly && !this.application && this.foreground && this.interactive && !this.appLocked && this.sid !== null && !this.disposed && this.gamepadState !== null;
+      !this.viewOnly && !this.application && !this.annotating && this.foreground && this.interactive && !this.appLocked && this.sid !== null && !this.disposed && this.gamepadState !== null;
     if (want === this.gamepadClaimed) return;
     this.gamepadClaimed = want;
     if (want) gamepads.claim(this);
@@ -1702,6 +1717,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setPrivacy(on: boolean) {
+    if (on) this.setAnnotating(false);
     if (this.viewOnly || this.application) return;
     if (on && (this.privacyState === "unavailable" || this.privacyState === "notAllowed")) return;
     const changed = this.privacyPref !== on || this.privacyWanted !== on;
@@ -1856,8 +1872,9 @@ export class RemoteSession implements GamepadTarget {
 
   setInteractive(v: boolean) {
     // 主画面仍可放大、滚动、增强；仅关闭发往对方的输入。
+    if (!v) this.setAnnotating(false);
     this.interactive = v;
-    this.input.interactive = v && !this.appLocked && !this.viewOnly;
+    this.input.interactive = v && !this.annotating && !this.appLocked && !this.viewOnly;
     if (!v || this.appLocked) this.releaseAll();
     this.syncGamepads();
     this.layout();
@@ -1865,9 +1882,10 @@ export class RemoteSession implements GamepadTarget {
 
   setAppLocked(locked: boolean) {
     if (this.appLocked === locked) return;
+    if (locked) this.setAnnotating(false);
     this.appLocked = locked;
     this.input.interactive = this.interactive && !locked && !this.viewOnly;
-    const live = !this.viewOnly && this.state === "live" && !this.disposed && !locked && (!this.application || this.appInteractive);
+    const live = !this.annotating && !this.viewOnly && this.state === "live" && !this.disposed && !locked && (!this.application || this.appInteractive);
     for (const d of this.popouts.values()) d.input.interactive = live;
     if (locked) {
       for (const inp of this.inputs) inp.releaseAll();
@@ -1946,6 +1964,46 @@ export class RemoteSession implements GamepadTarget {
   }
 
   // ───────────────────────── 单窗口会话 ─────────────────────────
+
+  get canAnnotate() {
+    return !this.application && !this.viewOnly && !this.appLocked && this.state === "live" && !this.disposed && this.sid !== null
+      && this.annotationGeneration > 0 && !this.privacyWanted;
+  }
+
+  setAnnotating(on: boolean) {
+    if (on === this.annotating || (on && !this.canAnnotate)) return;
+    if (!on) this.annotate(this.annotationGeneration, { type: "clear" });
+    this.annotating = on;
+    if (on) {
+      // 包括单独打开的显示器。退出指针锁定，释放之前按着的键，不改变保存的鼠标模式。
+      for (const input of this.inputs) {
+        input.interactive = false;
+        input.releaseAll();
+      }
+    } else {
+      this.input.interactive = this.interactive && !this.viewOnly && !this.appLocked;
+    }
+    this.syncGamepads();
+    this.emit();
+  }
+
+  /** 不同于鼠标落在缝里时吸附最近的画面，标注必须在实际画面内起笔。 */
+  annotationTarget(screen: HTMLElement, x: number, y: number) {
+    for (let i = 0; i < this.streamCount; i++) {
+      const canvas = this.canvases[i];
+      const display = this.displays[this.shown[i]];
+      if (!display || !canvas || canvas.parentElement !== screen) continue;
+      const r = canvas.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && x >= r.left && x < r.left + r.width && y >= r.top && y < r.top + r.height) {
+        return { canvas, display };
+      }
+    }
+  }
+
+  annotate(generation: number, action: Annotation) {
+    if (!this.annotating || !this.canAnnotate || generation !== this.annotationGeneration || this.sid === null) return;
+    this.command({ cmd: "annotate", sid: this.sid, generation, action });
+  }
 
   get appInteractive(): boolean {
     return this.appReady && (this.appState === "active" || this.appState === "inactive");
@@ -2225,6 +2283,7 @@ export class RemoteSession implements GamepadTarget {
       this.sid !== null &&
       !this.disposed &&
       !this.appLocked &&
+      !this.annotating &&
       this.hostPlatform !== "ios" &&
       (!this.application || this.appInteractive)
     );
@@ -2233,7 +2292,7 @@ export class RemoteSession implements GamepadTarget {
   get isDisposed(): boolean { return this.disposed; }
   get mouseMode(): MouseMode { return this.input.mode; }
   get pointerLocked(): boolean { return this.input.locked; }
-  get gamePaused(): boolean { return this.input.gamePaused; }
+  get gamePaused(): boolean { return !this.annotating && this.input.gamePaused; }
 
   setMouseMode(mode: MouseMode) {
     if (this.viewOnly || this.application) return;
