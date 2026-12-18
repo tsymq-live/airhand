@@ -160,7 +160,8 @@ fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: 
         let skip = u64::from(round.saturating_sub(1)) * room as u64 % extra.len() as u64;
         extra.rotate_left(skip as usize);
     }
-    out.extend(extra.into_iter().take(room).map(|(_, _, _, addr)| addr));
+    out.extend(extra.into_iter().map(|(_, _, _, addr)| addr));
+    super::limit_candidates(out);
 }
 
 #[cfg(test)]

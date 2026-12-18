@@ -400,8 +400,14 @@ impl HostStreams {
         })
         .unzip();
         let direct_debug = Arc::new(Mutex::new(crate::debug::HostDirectState::default()));
-        let direct = inc.direct.as_ref().filter(|_| !action_only).map(|link| {
+        let route = direct::host_route();
+        let relay_only = route == direct::HostRoute::RelayOnly;
+        if relay_only {
+            direct_debug.lock().unwrap().state = "relay_only_by_host".into();
+        }
+        let direct = inc.direct.as_ref().filter(|_| !action_only && !relay_only).map(|link| {
             OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
+                prefer_direct: route == direct::HostRoute::PreferDirect,
                 link: link.clone(),
                 session_id,
                 peer_key: admitted.key,

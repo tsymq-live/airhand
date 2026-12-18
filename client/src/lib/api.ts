@@ -517,6 +517,7 @@ export interface SecuritySettingsView {
   allowRemoteControl: boolean;
   pairingRefresh: PairingRefresh;
   disableUsbInput?: boolean;
+  hostRoute?: "auto" | "preferDirect" | "relayOnly";
   allowClipboardSync: boolean;
   dndEnabled: boolean;
   dndStart: string;
@@ -537,6 +538,7 @@ export interface SecuritySettingsPatch {
   allowRemoteControl: boolean;
   pairingRefresh: PairingRefresh;
   disableUsbInput?: boolean;
+  hostRoute?: "auto" | "preferDirect" | "relayOnly";
   allowClipboardSync: boolean;
   dndEnabled: boolean;
   dndStart: string;

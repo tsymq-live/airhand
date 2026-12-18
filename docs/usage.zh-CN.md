@@ -53,6 +53,7 @@ Windows 安装包统一以**管理员权限**为所有用户安装：
 | `[server_trust]` | TOFU 记住的服务器指纹（删掉可重新信任） |
 | `autostart` | Windows 自启开关 / macOS 首次登录项标记 |
 | `language` | `"zh"` 或 `"en"`（缺省跟随系统） |
+| `security.host_route` | `auto` · `preferDirect` · `relayOnly` |
 | `privacy_mode` | 设 `false` 同时禁止手动与自动开启防窥模式（默认 `true`） |
 | `privacy_saver` | Windows：设 `true` 用隐私屏保，设 `false` 用物理屏幕隔离（未设置时 Windows 10 2004+ 默认屏保、更早版本默认隔离；可在设置 → 安全设置切换，不改变 `privacy_mode` 权限） |
 | `privacy_saver_usb` | Windows 隐私屏保：`true` 时优先使用 USB HID 并放开本机键鼠（默认 `false`，拦截本机键鼠；不影响物理屏幕隔离） |
@@ -65,6 +66,8 @@ Windows 安装包统一以**管理员权限**为所有用户安装：
 | `hw_encoder`、`vaapi_device` | 旧版 Linux 配置（`gpu = "auto"` 时生效） |
 | `[code]`、`[host]`、`[[paired]]` | 控制码/密钥、加密主机身份与配对状态、已配对控制端 |
 | `[controller]`、`[account]`、`[[device]]` | 控制端加密密钥、账号令牌与 `[account.host_binding]`、本地设备（最多 50 台） |
+
+在桌面被控端打开「设置 → 安全 → 被控端连接策略」。新接入的会话默认自动选路。优先直连会在评分时给直连路径额外减去 40 毫秒，仍计入丢包和排队延迟。仅中继会跳过该会话的直连协商，诊断状态为 `relay_only_by_host`。已连接的会话沿用原策略。
 
 误删后自动以内存中保留的身份与设备重建默认配置；Windows 使用 SYSTEM / 账户 DPAPI 加密，macOS/Linux 权限为 `0600`。
 

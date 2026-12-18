@@ -53,6 +53,7 @@ All persistent settings reside in `config.toml` (Windows also stores an optional
 | `[server_trust]` | Learned TOFU relay fingerprint (delete to re-trust) |
 | `autostart` | Windows autostart toggle / macOS first-run login-item marker |
 | `language` | `"zh"` or `"en"` (unset follows OS) |
+| `security.host_route` | `auto` · `preferDirect` · `relayOnly` |
 | `privacy_mode` | `false` blocks both manual and automatic privacy mode on this host (default `true`) |
 | `privacy_saver` | Windows: `true` for the privacy screen, `false` for physical display isolation (defaults to the privacy screen on Windows 10 2004+, isolation on earlier versions; Settings → Security; does not override `privacy_mode`) |
 | `privacy_saver_usb` | Windows privacy screen: `true` prefers USB HID and lets local input work when ready (`false` by default, blocking local input; does not affect physical display isolation) |
@@ -65,6 +66,8 @@ All persistent settings reside in `config.toml` (Windows also stores an optional
 | `hw_encoder`, `vaapi_device` | Legacy Linux options honored when `gpu = "auto"` |
 | `[code]`, `[host]`, `[[paired]]` | Fixed control code/secret, encrypted host identity/pairing state, paired controller keys |
 | `[controller]`, `[account]`, `[[device]]` | Encrypted controller key, signed-in session + `[account.host_binding]`, up to 50 local saved devices |
+
+On the desktop host, open **Settings → Security → Host routing**. New incoming sessions use automatic routing by default. Prefer direct gives measured direct paths a 40 ms scoring advantage while retaining loss and queue penalties. Relay only skips direct negotiation for the session and reports `relay_only_by_host` in diagnostics. Existing sessions keep their policy.
 
 Deleting `config.toml` regenerates defaults at startup/runtime while keeping in-memory identity/devices/pairings. On Windows, host secrets use SYSTEM DPAPI and user tokens/saved codes use per-user DPAPI; on macOS/Linux permissions are `0600`.
 

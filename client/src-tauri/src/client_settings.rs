@@ -422,6 +422,8 @@ pub struct StoredSecurityConfig {
     pub pairing_refresh: PairingRefresh,
     #[serde(default)]
     pub disable_usb_input: bool,
+    #[serde(default)]
+    pub host_route: airhand_link::direct::HostRoute,
     pub allow_clipboard_sync: bool,
     pub dnd_enabled: bool,
     pub dnd_start: String,
@@ -438,6 +440,7 @@ impl Default for StoredSecurityConfig {
             allow_remote_control: true,
             pairing_refresh: PairingRefresh::Never,
             disable_usb_input: false,
+            host_route: Default::default(),
             allow_clipboard_sync: true,
             dnd_enabled: false,
             dnd_start: "22:00".into(),
@@ -460,6 +463,7 @@ impl StoredSecurityConfig {
             allow_remote_control: self.allow_remote_control,
             pairing_refresh: self.pairing_refresh,
             disable_usb_input: self.disable_usb_input,
+            host_route: self.host_route,
             allow_clipboard_sync: self.allow_clipboard_sync,
             dnd_enabled: self.dnd_enabled,
             dnd_start: normalize_hhmm(&self.dnd_start, "22:00"),
@@ -484,6 +488,8 @@ pub struct SecuritySettingsView {
     pub pairing_refresh: PairingRefresh,
     #[serde(default)]
     pub disable_usb_input: bool,
+    #[serde(default)]
+    pub host_route: airhand_link::direct::HostRoute,
     pub allow_clipboard_sync: bool,
     pub dnd_enabled: bool,
     pub dnd_start: String,
@@ -508,6 +514,8 @@ pub struct SecuritySettingsPatch {
     pub pairing_refresh: PairingRefresh,
     #[serde(default)]
     pub disable_usb_input: bool,
+    #[serde(default)]
+    pub host_route: airhand_link::direct::HostRoute,
     pub allow_clipboard_sync: bool,
     pub dnd_enabled: bool,
     pub dnd_start: String,
@@ -1005,6 +1013,7 @@ pub fn init_runtime_security(cfg: &StoredSecurityConfig) {
 }
 
 pub fn apply_runtime_security(cfg: &StoredSecurityConfig) {
+    airhand_link::direct::set_host_route(cfg.host_route);
     ALLOW_REMOTE_CONTROL.store(cfg.allow_remote_control, Ordering::Release);
     ALLOW_CLIPBOARD_SYNC.store(cfg.allow_clipboard_sync, Ordering::Release);
     let start_min = parse_hhmm(&cfg.dnd_start).unwrap_or(22 * 60);

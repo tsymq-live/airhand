@@ -165,6 +165,7 @@ impl Path {
 }
 
 pub struct Selector {
+    pub(super) prefer_direct: bool,
     relay: Path,
     direct: Path,
     alt: Path,
@@ -176,6 +177,7 @@ pub struct Selector {
 impl Default for Selector {
     fn default() -> Self {
         Self {
+            prefer_direct: false,
             relay: Path::for_relay(),
             direct: Path::default(),
             alt: Path::default(),
@@ -257,7 +259,9 @@ impl Selector {
             (Via::Direct | Via::DirectAlt, PathKind::System) => PREFER_DIRECT_MS,
             (Via::Direct | Via::DirectAlt, PathKind::PhysicalBypass) => PREFER_BYPASS_MS,
         };
-        Some((raw - bonus, raw))
+        // A bounded preference keeps loss and queue penalties effective.
+        let preference = if self.prefer_direct && via.is_direct() { 40.0 } else { 0.0 };
+        Some((raw - bonus - preference, raw))
     }
 
     pub fn sample(&mut self, via: Via, rtt_ms: f64, now: Instant) {

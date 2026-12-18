@@ -1048,6 +1048,7 @@ function formatTimestamp(unixSecs: number): string {
 }
 
 const secPatchOf = (s: SecuritySettingsPatch, partial: Partial<SecuritySettingsPatch>): SecuritySettingsPatch => ({
+  hostRoute: s.hostRoute ?? "auto",
   allowRemoteControl: s.allowRemoteControl, pairingRefresh: s.pairingRefresh, allowClipboardSync: s.allowClipboardSync, disableUsbInput: s.disableUsbInput ?? false,
   dndEnabled: s.dndEnabled, dndStart: s.dndStart, dndEnd: s.dndEnd, appLockEnabled: s.appLockEnabled,
   autoLockMinutes: s.autoLockMinutes, appLockOnOpen: s.appLockOnOpen, lockOnEnd: s.lockOnEnd,
@@ -1207,6 +1208,20 @@ function SecuritySettingsTab() {
             <SwitchRow label={t("settings.security.lockOnEnd")} checked={sec.lockOnEnd} disabled={busy} onChange={(v) => updateSec({ lockOnEnd: v })} />
             {OS === "win" && !web && (
               <SwitchRow label={t("settings.security.usbInput")} hint={t("settings.security.usbInputHint")} checked={!sec.disableUsbInput} disabled={busy} onChange={(v) => updateSec({ disableUsbInput: !v })} />
+            )}
+            {!web && (
+              <div className="am-row am-stack">
+                <label className="am-row-line">
+                  <span className="am-label">{t("settings.security.hostRoute")}</span>
+                  <select className="settings-select" disabled={busy} value={sec.hostRoute ?? "auto"}
+                    onChange={(e) => updateSec({ hostRoute: e.target.value as SecuritySettingsPatch["hostRoute"] })}>
+                    <option value="auto">{t("settings.security.routeAuto")}</option>
+                    <option value="preferDirect">{t("settings.security.routeDirect")}</option>
+                    <option value="relayOnly">{t("settings.security.routeRelay")}</option>
+                  </select>
+                </label>
+                <div className="am-hint">{t("settings.security.routeHint")}</div>
+              </div>
             )}
             <SwitchRow label={t("settings.security.remoteTerminal")} checked={sec.remoteTerminal} disabled={busy} onChange={(v) => updateSec({ remoteTerminal: v })} />
             {host?.supportsPrivacyMode && (

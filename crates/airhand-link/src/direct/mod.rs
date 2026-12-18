@@ -18,6 +18,26 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use airhand_proto::session::MAX_DIRECT_ADDRS;
 use quinn::{Connection, Endpoint};
 
+/// Host preference captured once when a session is admitted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HostRoute {
+    #[default]
+    Auto,
+    PreferDirect,
+    RelayOnly,
+}
+
+static HOST_ROUTE: std::sync::RwLock<HostRoute> = std::sync::RwLock::new(HostRoute::Auto);
+
+pub fn set_host_route(route: HostRoute) {
+    *HOST_ROUTE.write().unwrap_or_else(|e| e.into_inner()) = route;
+}
+
+pub(crate) fn host_route() -> HostRoute {
+    *HOST_ROUTE.read().unwrap_or_else(|e| e.into_inner())
+}
+
 pub use crate::lanes::Via;
 pub use crate::paths::Paths;
 pub use hint::{DirectPathHint, DirectPathStore, FileDirectPathStore, MemoryDirectPathStore};
@@ -65,7 +85,7 @@ pub(crate) async fn candidates(
     push_unique(nat.primary_observed);
 
     let Some(local) = local else {
-        out.truncate(MAX_DIRECT_ADDRS);
+        limit_candidates(&mut out);
         return out;
     };
     for to in [PUBLIC_V6, canonical(relay.remote_address()), PUBLIC_V4] {
@@ -86,7 +106,7 @@ pub(crate) async fn candidates(
             push_unique(SocketAddr::new(IpAddr::V4(v4), local.port()));
         }
     }
-    out.truncate(MAX_DIRECT_ADDRS);
+    limit_candidates(&mut out);
     interfaces::add(&mut out, local, round).await;
     out
 }
@@ -133,13 +153,26 @@ pub(crate) fn merge_candidates(
             let addr = canonical(raw);
             if addr.port() != 0 && usable_ip(addr.ip()) && !out.contains(&addr) {
                 out.push(addr);
-                if out.len() >= MAX_DIRECT_ADDRS {
-                    return out;
-                }
             }
         }
     }
+    limit_candidates(&mut out);
     out
+}
+
+// Keep the original priority order unless truncation would remove an entire
+// address family. In that case reserve the last slot for its first candidate.
+fn limit_candidates(out: &mut Vec<SocketAddr>) {
+    if out.len() <= MAX_DIRECT_ADDRS {
+        return;
+    }
+    let v4 = out[0].is_ipv4();
+    if out[..MAX_DIRECT_ADDRS].iter().all(|a| a.is_ipv4() == v4)
+        && let Some(other) = out[MAX_DIRECT_ADDRS..].iter().copied().find(|a| a.is_ipv4() != v4)
+    {
+        out[MAX_DIRECT_ADDRS - 1] = other;
+    }
+    out.truncate(MAX_DIRECT_ADDRS);
 }
 
 pub(crate) fn usable_ip(ip: IpAddr) -> bool {

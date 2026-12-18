@@ -332,6 +332,7 @@ impl DirectHub {
 }
 
 pub(crate) struct Session {
+    pub prefer_direct: bool,
     pub link: HostLink,
     pub peer_key: [u8; 32],
     pub session_id: u64,
@@ -1557,6 +1558,7 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
     let mut last_attached_via = Via::Direct;
 
     let mut sel = Selector::default();
+    sel.prefer_direct = s.prefer_direct;
     sel.set_path_kind(Via::Direct, primary_kind);
     sel.set_present(Via::Direct, true);
     // 直连已接上，但还没有量过往返时延，媒体仍走中转。
