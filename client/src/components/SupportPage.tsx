@@ -23,6 +23,7 @@ import { store, useStore } from "../lib/store";
 import { collectClientDiagnostics, prepareTicketImage } from "../lib/ticket-images";
 import {
   IconCheck,
+  IconArrowLeft,
   IconChevron,
   IconClose,
   IconCopy,
@@ -520,7 +521,7 @@ export function SupportPage() {
       )}
 
       <div className="support-layout">
-        <aside className="support-sidebar">
+        {(!selectedId || composing) && <aside className="support-sidebar">
           <label className="dl-search-pill support-search">
             <IconSearch size={16} />
             <input
@@ -595,13 +596,16 @@ export function SupportPage() {
               })
             )}
           </div>
-        </aside>
+        </aside>}
 
         <section className="support-main">
           {composing ? (
             <div className="support-compose">
               <div className="support-detail-head">
-                <h2>{t("support.composeTitle")}</h2>
+                <div className="support-detail-title">
+                  {tickets.length > 0 && <button type="button" className="support-back-btn" onClick={() => setComposing(false)} aria-label={t("action.back")}><IconArrowLeft size={18} /></button>}
+                  <h2>{t("support.composeTitle")}</h2>
+                </div>
                 {tickets.length > 0 && (
                   <button type="button" className="ghost-btn" onClick={() => setComposing(false)}>
                     {t("support.cancel")}
@@ -719,6 +723,9 @@ export function SupportPage() {
             <div className="support-detail">
               <div className="support-detail-head">
                 <div className="support-detail-title">
+                  <button type="button" className="support-back-btn" onClick={() => { setSelectedId(null); setDetail(null); }} aria-label={t("action.back")}>
+                    <IconArrowLeft size={18} />
+                  </button>
                   <div className="support-detail-meta">
                     <span className="mono muted">#{detail.ticketNo}</span>
                     <span className={`support-status-badge st-${detail.status}`}>{t(statusLabelKey(detail.status))}</span>

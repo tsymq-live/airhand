@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-link"
-version = "0.6.9"
+version = "0.6.10"
 dependencies = [
  "airhand-proto",
  "anyhow",
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-plus"
-version = "0.6.9"
+version = "0.6.10"
 dependencies = [
  "airhand-dock",
  "airhand-link",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-proto"
-version = "0.6.9"
+version = "0.6.10"
 dependencies = [
  "minicbor",
  "serde",
@@ -4159,7 +4159,7 @@ dependencies = [
 
 [[package]]
 name = "serde_spanned"
-version = "0.6.9"
+version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
 dependencies = [
@@ -5029,7 +5029,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "185d8ab0dfbb35cf1399a6344d8484209c088f75f8f68230da55d48d95d43e3d"
 dependencies = [
  "serde",
- "serde_spanned 0.6.9",
+ "serde_spanned 0.6.10",
  "toml_datetime 0.6.3",
  "toml_edit 0.20.2",
 ]
@@ -5086,7 +5086,7 @@ checksum = "396e4d48bbb2b7554c944bde63101b5ae446cff6ec4a24227428f15eb72ef338"
 dependencies = [
  "indexmap 2.14.2",
  "serde",
- "serde_spanned 0.6.9",
+ "serde_spanned 0.6.10",
  "toml_datetime 0.6.3",
  "winnow 0.5.40",
 ]
@@ -6258,7 +6258,7 @@ dependencies = [
 
 [[package]]
 name = "zlib-rs"
-version = "0.6.9"
+version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
 

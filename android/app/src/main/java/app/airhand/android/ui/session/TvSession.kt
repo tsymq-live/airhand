@@ -267,6 +267,7 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
                 info,
                 onInfo = { info = !info },
                 cropLocked = cropLocked,
+                autoScale = settings.tvScale == ScaleMode.AUTO,
                 onCropLock = { cropLocked = !cropLocked },
                 onDisplay = { switchDisplay(1) },
                 onDisconnect = {
@@ -330,6 +331,7 @@ private fun TvMenu(
     info: Boolean,
     onInfo: () -> Unit,
     cropLocked: Boolean,
+    autoScale: Boolean,
     onCropLock: () -> Unit,
     onDisplay: () -> Unit,
     onDisconnect: () -> Unit,
@@ -423,7 +425,7 @@ private fun TvMenu(
             val next = ScaleMode.entries[(curScale.ordinal + 1) % ScaleMode.entries.size]
             session.setTvScale(next)
         }
-        if (settings.tvScale == ScaleMode.AUTO) {
+        if (autoScale) {
             TvMenuItem(
                 Icons.Outlined.Lock, stringResource(R.string.tv_lock_crop),
                 stringResource(if (cropLocked) R.string.on else R.string.off), onClick = onCropLock,
