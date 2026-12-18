@@ -119,9 +119,42 @@ pub struct Setup {
     pub report: Option<Report>,
     pub clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
     pub session: Option<fn() -> SessionGuard>,
+    pub video: Option<Arc<dyn NativeVideo>>,
     pub video_decoder: Option<DecoderFactory>,
     pub auth: Option<tokio::sync::watch::Receiver<Option<String>>>,
     pub meta: Option<crate::controller::ServerMetaHandler>,
+}
+
+/// 主窗口中第 0 路画面的位置，相对 WebView 左上角，按视口宽、高归一化。
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[repr(C)]
+pub struct VideoRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum VideoStatus {
+    Prepared,
+    Ready { width: u16, height: u16 },
+    Stats { decode_ms: f32, presented_fps: f32 },
+    Failed,
+}
+
+pub type VideoNotify = Arc<dyn Fn(VideoStatus) + Send + Sync>;
+
+/// 仅控制台本地协议，不传给被控端。一个窗口同一时间只有一个前台会话。
+pub trait NativeVideo: Send + Sync {
+    fn layout(&self, ch: u32, generation: u32, rect: VideoRect, notify: VideoNotify);
+    fn close(&self, ch: u32);
+    fn submit(&self, ch: u32, header: &VideoHeader, packet: Vec<u8>) -> Result<(), Vec<u8>>;
 }
 
 pub type SessionGuard = Box<dyn Send + Sync>;
@@ -179,6 +212,11 @@ fn file_message(req: u32, r: Result<&[u8], FileError>) -> Bytes {
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Call {
     AppInfo,
+    VideoLayout {
+        ch: u32,
+        generation: u32,
+        rect: Option<VideoRect>,
+    },
     Connect {
         code: String,
         ch: u32,
@@ -248,6 +286,11 @@ pub struct ServerAccount<'a> {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Out<'a> {
+    NativeVideo {
+        ch: u32,
+        generation: u32,
+        status: VideoStatus,
+    },
     Reply {
         id: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -378,6 +421,7 @@ where
         info: setup.info,
         clipboard: setup.clipboard,
         session: setup.session,
+        video: setup.video,
         video_decoder: setup.video_decoder,
         native_sessions: Arc::default(),
         connect_tasks: JoinSet::new(),
@@ -553,6 +597,7 @@ struct DecodeJob {
 type NativeSessionMap = Arc<Mutex<HashMap<u32, Arc<Mutex<HashSet<Codec>>>>>>;
 
 struct ConsoleUi {
+    video: Option<Arc<dyn NativeVideo>>,
     ch: u32,
     out: Outbox,
     factory: Option<DecoderFactory>,
@@ -570,8 +615,10 @@ impl ConsoleUi {
         guard: Option<SessionGuard>,
         factory: Option<DecoderFactory>,
         initial_codecs: &[Codec],
+        video: Option<Arc<dyn NativeVideo>>,
     ) -> Self {
         Self {
+            video,
             ch,
             out,
             factory,
@@ -620,6 +667,7 @@ impl ConsoleUi {
 
 impl Drop for ConsoleUi {
     fn drop(&mut self) {
+        if let Some(video) = &self.video { video.close(self.ch); }
         *self.worker_tx.lock().unwrap() = None;
         if let Some((sid, sessions)) = self.bound_sid.lock().unwrap().take() {
             sessions.lock().unwrap().remove(&sid);
@@ -728,6 +776,13 @@ fn run_decode_worker(
 }
 
 impl SessionUi for ConsoleUi {
+    fn native_video(&self, header: &VideoHeader, packet: Vec<u8>) -> Result<(), Vec<u8>> {
+        match &self.video {
+            Some(video) if header.stream == 0 => video.submit(self.ch, header, packet),
+            _ => Err(packet),
+        }
+    }
+
     fn packet(&self, mut packet: Vec<u8>) -> Result<(), UiClosed> {
         if self.factory.is_some()
             && packet.first() == Some(&(Kind::Video as u8))
@@ -795,6 +850,7 @@ struct Console {
     info: Value,
     clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
     session: Option<fn() -> SessionGuard>,
+    video: Option<Arc<dyn NativeVideo>>,
     video_decoder: Option<DecoderFactory>,
     native_sessions: NativeSessionMap,
     connect_tasks: JoinSet<()>,
@@ -970,6 +1026,29 @@ impl Console {
         };
         let result = match req.call {
             Call::AppInfo => Ok(self.info.clone()),
+            Call::VideoLayout {
+                ch,
+                generation,
+                rect,
+            } => {
+                let out = self.out.clone();
+                let notify = move |status| {
+                    let _ = out.json(&Out::NativeVideo {
+                        ch,
+                        generation,
+                        status,
+                    });
+                };
+                match (&self.video, rect) {
+                    (Some(video), Some(rect)) => {
+                        video.layout(ch, generation, rect, Arc::new(notify))
+                    }
+                    (Some(video), None) => video.close(ch),
+                    (None, Some(_)) => notify(VideoStatus::Failed),
+                    (None, None) => {}
+                }
+                Ok(Value::Null)
+            }
             Call::Connect {
                 code,
                 ch,
@@ -1000,6 +1079,7 @@ impl Console {
                 let guard = self.session.map(|new| new());
                 let factory = self.video_decoder;
                 let native_sessions = Arc::clone(&self.native_sessions);
+                let video = self.video.clone();
                 let initial_codecs = opts.native_decode.clone();
                 self.connect_tasks.spawn(async move {
                     let ui = Arc::new(ConsoleUi::new(
@@ -1008,6 +1088,7 @@ impl Console {
                         guard,
                         factory,
                         &initial_codecs,
+                        video,
                     ));
                     let r = svc.connect(&code, opts, Arc::clone(&ui) as Arc<dyn SessionUi>, frontend).await;
                     if let Ok(ref info) = r {
@@ -1318,7 +1399,7 @@ mod tests {
     #[tokio::test]
     async fn media_envelope_reuses_the_decrypted_buffer() {
         let (out, mut rx) = outbox(1, 1024);
-        let ui = ConsoleUi::new(7, out, None, None, &[]);
+        let ui = ConsoleUi::new(7, out, None, None, &[], None);
         let mut packet = Vec::with_capacity(3 + airhand_proto::handshake::SEAL_OVERHEAD);
         packet.extend_from_slice(&[1, 2, 3]);
         let ptr = packet.as_ptr();
@@ -1525,6 +1606,7 @@ mod tests {
             report: None,
             clipboard: None,
             session: None,
+            video: None,
             video_decoder: None,
             auth: None,
             meta: None,
@@ -1609,6 +1691,7 @@ mod tests {
             report: None,
             clipboard: None,
             session: Some(guard),
+            video: None,
             video_decoder: None,
             auth: None,
             meta: None,
@@ -1651,6 +1734,7 @@ mod tests {
             report: None,
             clipboard: None,
             session: None,
+            video: None,
             video_decoder: None,
             auth: None,
             meta: None,
@@ -1854,7 +1938,7 @@ mod tests {
         };
 
         let (out, mut rx) = outbox(16, 4096);
-        let ui = ConsoleUi::new(3, out, None, Some(mock_factory), &[Codec::H265]);
+        let ui = ConsoleUi::new(3, out, None, Some(mock_factory), &[Codec::H265], None);
 
         // H.265 goes through native decoder -> emits RAW_VIDEO (kind=4)
         ui.packet(make_video(Codec::H265, 10, b"ok")).unwrap();

@@ -184,6 +184,12 @@ impl AckState {
 }
 
 pub trait SessionUi: Send + Sync + 'static {
+    /// 本进程的播放器可以直接接收已校验、排好序的视频包（不得在这里等解码）。
+    /// 接收后由会话立即确认；未接管时原封不动地退回，仍走 `packet` 和界面的确认。
+    fn native_video(&self, _header: &VideoHeader, packet: Vec<u8>) -> Result<(), Vec<u8>> {
+        Err(packet)
+    }
+
     fn packet(&self, packet: Vec<u8>) -> Result<(), UiClosed>;
     fn event(&self, event: SessionEvent) -> Result<(), UiClosed>;
 }
@@ -488,6 +494,12 @@ impl Arrivals {
         self.pending.push_back((seq, at));
         self.last = seq;
     }
+    /// 原生接收时直接累积确认，覆盖接管前还在等界面确认的帧。请求关键帧仍然需要 last。
+    fn native_ack(&mut self, seq: u32) {
+        self.pending.clear();
+        self.last = seq;
+    }
+
 
     pub(super) fn take(&mut self, seq: u32) -> Option<u64> {
         let at = self.pending.iter().find(|(s, _)| *s == seq)?.1;
@@ -707,8 +719,16 @@ pub(super) async fn run(
                             true
                         });
                     }
-                    arrivals.lock().unwrap()[stream as usize].record(h.seq, arrived);
-                    out.packet(p).map_err(|_| ui_closed())?;
+                    match out.native_video(&h, p) {
+                        Ok(()) => {
+                            arrivals.lock().unwrap()[stream as usize].native_ack(h.seq);
+                            acker.ack(stream, h.seq, arrived);
+                        }
+                        Err(p) => {
+                            arrivals.lock().unwrap()[stream as usize].record(h.seq, arrived);
+                            out.packet(p).map_err(|_| ui_closed())?;
+                        }
+                    }
                     continue;
                 }
                 FromHost::VideoEvent(stream, v) => {

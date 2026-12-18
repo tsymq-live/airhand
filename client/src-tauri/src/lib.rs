@@ -14,6 +14,8 @@ mod devices;
 mod e2e;
 mod ephemeral;
 mod fullscreen;
+#[cfg(target_os = "macos")]
+mod metal;
 pub mod host;
 mod keyboard_hook;
 #[cfg(target_os = "macos")]
@@ -509,6 +511,7 @@ fn show_remote_window(app: &AppHandle) {
             .theme(Some(tauri::Theme::Light));
         #[cfg(target_os = "macos")]
         let builder = builder
+            .initialization_script(metal::decoder_script())
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
             .traffic_light_position(tauri::LogicalPosition::new(16.0, 22.0));
@@ -520,6 +523,8 @@ fn show_remote_window(app: &AppHandle) {
                 if EXITING.load(Ordering::Acquire) {
                     let _ = w.destroy();
                 } else {
+                    #[cfg(target_os = "macos")]
+                    metal::clear_webview_background(&w);
                     let fallback_app = app.clone();
                     tauri::async_runtime::spawn(async move {
                         tokio::time::sleep(Duration::from_secs(3)).await;

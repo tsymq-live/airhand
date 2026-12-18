@@ -144,6 +144,10 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         report: None,
         clipboard: Some(|| Box::new(clipboard::ClipSync::new())),
         session: session_guard(),
+        #[cfg(target_os = "macos")]
+        video: crate::metal::output(&app),
+        #[cfg(not(target_os = "macos"))]
+        video: None,
         video_decoder: Some(crate::decoder::create_decoder),
         auth: Some(state.account.subscribe_token()),
         meta: Some({

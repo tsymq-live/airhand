@@ -32,7 +32,15 @@ export interface ViewDebugStats {
   wsRttMs?: number | null;
 }
 
+export interface VideoRect { x: number; y: number; w: number; h: number }
+export type NativeVideoStatus =
+  | { state: "prepared" }
+  | { state: "ready"; width: number; height: number }
+  | { state: "stats"; decodeMs: number; presentedFps: number }
+  | { state: "failed" };
+
 export interface ViewOutput {
+  nativeVideo(generation: number, status: NativeVideoStatus): void;
   screenOutput(generation: number, state: import("./api").CameraState): void;
   size(stream: number, w: number, h: number, firstSeq?: number): void;
   cursor(pkt: Uint8Array): void;
@@ -42,6 +50,7 @@ export interface ViewOutput {
 }
 
 export interface MediaView {
+  setNativeVideo(generation: number, rect: VideoRect | null): void;
   readonly id: number;
   setSync(on: boolean): void;
   setAudio(port: MessagePort | null): void;
@@ -57,6 +66,7 @@ export interface MediaView {
 }
 
 type Incoming =
+  | { type: "nativeVideo"; ch: number; generation: number; status: NativeVideoStatus }
   | { type: "reply"; id: number; ok?: unknown; err?: Problem }
   | { type: "server"; state: ServerState }
   | { type: "event"; ch: number; event: SessionEvent }
@@ -79,6 +89,7 @@ interface Pending {
 }
 
 interface Chan {
+  view: MediaView | null;
   sid: number | null;
   onEvent: (ev: SessionEvent) => void;
 }
@@ -360,6 +371,15 @@ export class ConsoleLink {
       case "server":
         this.setStatus(msg.state);
         return;
+      case "nativeVideo": {
+        const view = this.chans.get(msg.ch)?.view;
+        if (!view) return;
+        this.views.get(view.id)?.nativeVideo(msg.generation, msg.status);
+        if (msg.status.state === "prepared") {
+          this.post({ t: "nativePrepared", id: view.id, ch: msg.ch, generation: msg.generation });
+        }
+        return;
+      }
       case "event":
         this.onEvent(msg.ch, msg.event);
         return;
@@ -530,6 +550,7 @@ export class ConsoleLink {
         this.post({ t: "canvas", id, stream, canvas: offscreen, firstSeq }, [offscreen]);
       },
       removeCanvas: (stream) => this.post({ t: "dropCanvas", id, stream }),
+      setNativeVideo: (generation, rect) => this.post({ t: "nativeVideo", id, generation, rect }),
       setLayout: (stream, area, enhance) => this.post({ t: "layout", id, stream, area, enhance }),
       dispose: () => {
         this.views.delete(id);
@@ -546,7 +567,7 @@ export class ConsoleLink {
     clipboard: boolean,
   ): Promise<SessionInfo> {
     const ch = this.nextCh++;
-    const chan: Chan = { sid: null, onEvent };
+    const chan: Chan = { sid: null, view, onEvent };
     this.chans.set(ch, chan);
     if (view) this.post({ t: "bind", ch, id: view.id });
     try {

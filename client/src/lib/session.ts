@@ -56,7 +56,7 @@ import {
   hevcProbeStatus,
   nativeDecodeCodecs,
 } from "./codec";
-import type { MediaView, ViewDebugStats } from "./console";
+import type { MediaView, ViewDebugStats, NativeVideoStatus, VideoRect } from "./console";
 import { RECOVERS, type SessionNotice } from "./messages";
 import { CODEC_LABEL } from "./presets";
 import { store } from "./store";
@@ -67,6 +67,8 @@ import { Popout } from "./popout";
 import { ViewScroll } from "./scroll-style";
 
 export type SessionState = "connecting" | "live" | "reconnecting" | "waiting" | "closed";
+const NATIVE_RETRY_MS = [500, 2000, 5000];
+const NATIVE_STABLE_MS = 30_000;
 type VideoMode = "active" | "background" | "paused";
 export const SCALE_MODES = ["fit", "localFit", "native"] as const;
 export type ScaleMode = (typeof SCALE_MODES)[number];
@@ -307,6 +309,16 @@ export class RemoteSession implements GamepadTarget {
   private listeners = new Set<() => void>();
 
   private readonly view: MediaView;
+  private nativeRect: VideoRect | null = null;
+  private nativeViewport = "";
+  private nativeGeneration = 0;
+  nativeAvailable = false;
+  private nativePrepared = false;
+  private nativeReadyAt?: number;
+  private nativeFailures = 0;
+  private nativeRetry?: ReturnType<typeof setTimeout>;
+  private nativeTimeout?: ReturnType<typeof setTimeout>;
+  metalFps: number | null = null;
   private readonly canvases: HTMLCanvasElement[] = [];
   private readonly canvasHome: (Popout | null)[] = [];
   private readonly popouts = new Map<string, Detached>();
@@ -445,6 +457,7 @@ export class RemoteSession implements GamepadTarget {
     this.canvases.push(first);
     this.canvasHome.push(null);
     this.view = api.view(first, {
+      nativeVideo: (generation, status) => this.nativeStatus(generation, status),
       screenOutput: (generation, state) => this.onScreenStatus(generation, state),
       size: (stream, w, h, firstSeq) => {
         if (this.application && (firstSeq === undefined || firstSeq !== this.appFirstSeq)) return;
@@ -462,7 +475,7 @@ export class RemoteSession implements GamepadTarget {
         if (this.blockingNotice?.kind === "h264Undecodable") { this.blockingNotice = null; this.emit(); }
       },
       stats: (decodeMs, sync, debug) => {
-        this.decodeMs = decodeMs;
+        if (!this.nativePrepared) this.decodeMs = decodeMs;
         this.videoSync = sync;
         if (debug) this.videoDebug = debug;
       },
@@ -813,6 +826,7 @@ export class RemoteSession implements GamepadTarget {
       if (sent.videoPaused && !current.videoPaused) this.view.requestKeyframe();
     }
     if (view.length) this.sentView = view;
+    this.nativeFailures = 0;
     this.updateView(true);
     this.audioOn = audio;
     if (audio) this.audio.enable();
@@ -863,6 +877,7 @@ export class RemoteSession implements GamepadTarget {
     this.stopUsbVideo();
     this.cameraState = this.cameraError = this.screenState = null;
     this.clearCodecWatch();
+    this.stopNative();
     this.sid = null;
     this.annotationGeneration = 0;
     this.setAnnotating(false);
@@ -939,6 +954,7 @@ export class RemoteSession implements GamepadTarget {
     clearTimeout(this.retryTimer);
     this.clearCodecWatch();
     this.input.dispose();
+    this.stopNative();
     this.view.dispose();
     clearTimeout(this.viewTimer);
     if (this.sid !== null) this.command({ cmd: "disconnect", sid: this.sid });
@@ -1176,6 +1192,7 @@ export class RemoteSession implements GamepadTarget {
         if (ev.retry) {
           this.scheduleRetry(ev.reason);
         } else {
+          this.stopNative();
           this.sid = null;
           this.stopUsbVideo();
           this.syncAudio();
@@ -1361,6 +1378,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   detach() {
+    this.stopNative();
     this.resizeObs?.disconnect();
     this.resizeObs = null;
     this.scroller.detach();
@@ -1410,6 +1428,102 @@ export class RemoteSession implements GamepadTarget {
     if (!main && !this.popouts.size) return;
     this.applyCursor();
     this.updateView(now);
+    this.updateNative();
+  }
+
+  /** 只有 macOS 桌面版注入此能力。总览、弹窗、滚动画面和需要 Worker 处理的功能保留 Canvas。 */
+  private updateNative() {
+    const { enhance } = store.get();
+    const nativeDecoders = (globalThis as { __AIRHAND_METAL_CODECS__?: Codec[] }).__AIRHAND_METAL_CODECS__ ?? [];
+    if (!nativeDecoders.length) return;
+    this.nativeAvailable = false;
+    if (this.disposed || this.nativeFailures > NATIVE_RETRY_MS.length || this.state !== "live" || this.sid === null ||
+        this.appLocked || this.mainVideo !== "active" || !this.interactive || !this.hostEl || this.application ||
+        this.syncOn || this.screenEnabled || this.popouts.size || this.streamCount !== 1 ||
+        this.canvasHome[0] || enhance !== "off") return this.stopNative();
+    const r = this.canvases[0].getBoundingClientRect();
+    const host = this.hostEl.getBoundingClientRect();
+    // 画面大于滚动区时由浏览器裁切。其余情况只在布局变化时把最终的矩形交给 AppKit。
+    if (!r.width || !r.height || r.width > host.width + 0.5 || r.height > host.height + 0.5 ||
+        !innerWidth || !innerHeight) return this.stopNative();
+    this.nativeAvailable = true;
+    if (!nativeDecoders.includes(this.settings.codec)) return this.stopNative();
+    if (this.nativeRetry !== undefined) return;
+    const next = { x: r.left / innerWidth, y: r.top / innerHeight, w: r.width / innerWidth, h: r.height / innerHeight };
+    const prev = this.nativeRect;
+    // 全屏或等比缩放时相对位置可能完全相同，但 AppKit 仍要重新量一次设备像素。
+    const viewport = `${innerWidth}x${innerHeight}@${devicePixelRatio}`;
+    if (prev && viewport === this.nativeViewport &&
+        prev.x === next.x && prev.y === next.y && prev.w === next.w && prev.h === next.h) return;
+    if (!prev) {
+      ++this.nativeGeneration;
+      this.watchNative();
+    }
+    this.nativeRect = next;
+    this.nativeViewport = viewport;
+    this.view.setNativeVideo(this.nativeGeneration, next);
+  }
+
+  /** 由主线程独立观察：首帧超时，或显示线程连定期统计也发不出来。静止画面仍有统计。 */
+  private watchNative() {
+    clearTimeout(this.nativeTimeout);
+    const generation = this.nativeGeneration;
+    this.nativeTimeout = setTimeout(() => this.nativeStatus(generation, { state: "failed" }), 3000);
+  }
+
+  private stopNative() {
+    clearTimeout(this.nativeRetry);
+    this.nativeRetry = undefined;
+    if (!this.nativeRect) return;
+    this.nativePrepared = false;
+    this.nativeReadyAt = undefined;
+    this.nativeRect = null;
+    this.metalFps = null;
+    clearTimeout(this.nativeTimeout);
+    this.canvases[0].classList.remove("metal-ready");
+    this.view.setNativeVideo(this.nativeGeneration, null);
+  }
+
+  private nativeStatus(generation: number, status: NativeVideoStatus) {
+    if (!this.nativeRect || generation !== this.nativeGeneration) return;
+    if (status.state === "prepared") {
+      if (this.nativePrepared) return;
+      this.nativePrepared = true;
+      this.clearCodecWatch();
+      return;
+    }
+    if (status.state === "stats") {
+      this.metalFps = status.presentedFps;
+      this.decodeMs = status.decodeMs;
+      if (this.nativeReadyAt !== undefined) {
+        this.watchNative();
+        if (status.presentedFps > 0 && performance.now() - this.nativeReadyAt >= NATIVE_STABLE_MS) {
+          this.nativeFailures = 0;
+        }
+      }
+      return;
+    }
+    if (status.state === "failed") {
+      this.stopNative();
+      const delay = NATIVE_RETRY_MS[this.nativeFailures++];
+      if (delay === undefined) {
+        this.nativeAvailable = false;
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (this.nativeRetry !== timer || this.nativeGeneration !== generation) return;
+        this.nativeRetry = undefined;
+        this.updateNative(); // 重新检查前台、模式和窗口尺寸；新一代从关键帧开始
+      }, delay);
+      this.nativeRetry = timer;
+      return;
+    }
+    this.nativeReadyAt ??= performance.now();
+    this.watchNative();
+    this.frames[0] = { w: status.width, h: status.height };
+    this.canvases[0].classList.add("metal-ready");
+    if (this.blockingNotice?.kind === "h264Undecodable") { this.blockingNotice = null; this.emit(); }
+    this.layout();
   }
 
   private layoutMain(): boolean {
@@ -1672,6 +1786,7 @@ export class RemoteSession implements GamepadTarget {
     const mode = consoleHidden ? "paused" : inView ? "active" : "background";
     if (mode === this.mainVideo) return;
     this.mainVideo = mode;
+    this.updateNative();
     this.syncVideo();
   }
 
@@ -1949,6 +2064,7 @@ export class RemoteSession implements GamepadTarget {
   private applySyncState() {
     this.syncOn = this.avSync && this.audioOn;
     this.view.setSync(this.syncOn);
+    this.updateNative();
   }
 
   private syncAudio() {
@@ -1985,6 +2101,7 @@ export class RemoteSession implements GamepadTarget {
     if (locked) this.setAnnotating(false);
     if (locked) this.stopUsbVideo();
     this.appLocked = locked;
+    this.updateNative();
     this.input.interactive = this.interactive && !locked && !this.viewOnly;
     const live = !this.annotating && !this.viewOnly && this.state === "live" && !this.disposed && !locked && (!this.application || this.appInteractive);
     for (const d of this.popouts.values()) d.input.interactive = live;
@@ -2000,6 +2117,7 @@ export class RemoteSession implements GamepadTarget {
   updateSettings(s: QualitySettings, fromUser = true) {
     const prevCodec = this.settings.codec;
     this.settings = s;
+    this.updateNative();
     this.pushSettings();
     if (s.codec !== prevCodec) {
       if (s.codec === "h264") this.clearCodecWatch();
@@ -2090,6 +2208,7 @@ export class RemoteSession implements GamepadTarget {
     if (on && (api.kind !== "desktop" || this.appLocked || !this.foreground || this.disposed || this.application ||
       this.state !== "live" || this.sid === null)) return;
     this.screenEnabled = on;
+    this.updateNative();
     this.screenState = null;
     if (on) this.screenGeneration = (this.screenGeneration + 1) >>> 0 || 1;
     this.view.setScreenOutput(on ? this.screenGeneration : 0);

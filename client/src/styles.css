@@ -2332,6 +2332,13 @@ kbd {
   outline: none;
   touch-action: none;
 }
+/* Only the dedicated macOS remote window has a Metal layer. */
+html:has(.remote-window .metal-ready),
+body:has(.remote-window .metal-ready),
+#root:has(.remote-window .metal-ready),
+.app.remote-window:has(.metal-ready),
+.remote-window .stage:has(.metal-ready) { background: transparent; }
+.remote-window .remote-canvas.metal-ready { opacity: 0; }
 .remote-canvas { display: block; position: absolute; image-rendering: auto; }
 .stage-overlay {
   position: absolute;

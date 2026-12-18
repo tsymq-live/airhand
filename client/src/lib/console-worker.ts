@@ -11,7 +11,11 @@ import { VideoPlayer, type VideoDebugStats } from "./video";
 
 declare const self: DedicatedWorkerGlobalScope;
 
+import type { VideoRect } from "./console";
+
 export type ToWorker =
+  | { t: "nativeVideo"; id: number; generation: number; rect: VideoRect | null }
+  | { t: "nativePrepared"; id: number; ch: number; generation: number }
   | { t: "camera"; id: number; generation: number; port: MessagePort | null }
   | { t: "screenOutput"; id: number; generation: number }
   | { t: "open"; url: string }
@@ -64,6 +68,8 @@ const KEYFRAME_GAP_MS = 500;
 const STATS_MS = 1000;
 
 interface Chan {
+  native: boolean;
+  surface?: number;
   ch: number;
   view: View;
   sid: number | null;
@@ -285,6 +291,7 @@ function onBinary(buf: ArrayBuffer) {
       acksOf(chan, stream).push(dv.getUint32(4, true));
       const h = media.videoHeader(dv);
       const screen = view.screens.get(stream);
+      if (stream === 0 && chan.native) break;
       if (h && screen) {
         // 换应用时仍确认上一窗口的在途帧，但绝不交给新窗口的解码器。
         if (screen.firstSeq !== undefined && ((h.seq - screen.firstSeq) | 0) < 0) break;
@@ -302,6 +309,7 @@ function onBinary(buf: ArrayBuffer) {
       const h = media.rawVideoHeader(dv);
       if (h) {
         acksOf(chan, h.stream).push(h.seq);
+        if (h.stream === 0 && chan.native) break;
         const screen = view.screens.get(h.stream);
         if (screen) {
           if (screen.firstSeq !== undefined && ((h.seq - screen.firstSeq) | 0) < 0) break;
@@ -327,7 +335,7 @@ function bind(ch: number, id: number) {
   if (!view) return;
   if (view.chan) unbind(view.chan.ch);
   view.reset();
-  const chan: Chan = { ch, view, sid: null, unacked: new Map(), acks: new Map() };
+  const chan: Chan = { ch, view, sid: null, native: false, unacked: new Map(), acks: new Map() };
   chans.set(ch, chan);
   view.chan = chan;
 }
@@ -335,6 +343,7 @@ function bind(ch: number, id: number) {
 function unbind(ch: number) {
   const chan = chans.get(ch);
   if (!chan) return;
+  if (chan.surface !== undefined) send(JSON.stringify({ cmd: "videoLayout", ch, generation: chan.surface, rect: null }));
   chans.delete(ch);
   for (const a of chan.acks.values()) a.dispose();
   if (chan.view.chan === chan) {
@@ -393,6 +402,29 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     return;
   }
   switch (m.t) {
+    case "nativePrepared":
+    case "nativeVideo": {
+      const chan = view.chan;
+      if (!chan || chan.sid === null) return;
+      const screen = view.screens.get(0)!;
+      if (m.t === "nativeVideo") {
+        if (!m.rect && chan.surface !== m.generation) return;
+        send(JSON.stringify({ cmd: "videoLayout", ch: chan.ch, generation: m.generation, rect: m.rect }));
+        chan.surface = m.rect ? m.generation : undefined;
+        if (m.rect) return; // 准备好前照常解码；位置变化也不用重建解码器
+        // 即使 prepared 通知和取消交错，Rust 也可能已经接走几帧，必须从新关键帧恢复。
+        if (chan.native) screen.video.dispose();
+        chan.native = false;
+      } else {
+        if (chan.ch !== m.ch || chan.surface !== m.generation || chan.native) return;
+        screen.video.dispose();
+        chan.native = true;
+      }
+      // 必须排在切换命令之后；上一个解码器刚要过的关键帧可能在切换前就已经交给了它。
+      screen.keyAt = -Infinity;
+      view.requestKeyframe(0);
+      return;
+    }
     case "canvas":
       view.addCanvas(m.stream, m.canvas, m.firstSeq);
       if (m.firstSeq !== undefined) view.requestKeyframe(m.stream);
