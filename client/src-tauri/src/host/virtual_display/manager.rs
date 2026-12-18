@@ -48,12 +48,13 @@ fn run() {
     let mut written_count: usize = 0;
     let mut written_resolutions: Vec<(u32, u32)> = Vec::new();
     let mut mode_failed: HashMap<usize, (u32, u32)> = HashMap::new();
+    let mut scale_errors = std::collections::HashSet::new();
     let mut last_slot_gen: HashMap<usize, u64> = HashMap::new();
     let mut slot_errors: HashMap<usize, String> = HashMap::new();
     let mut vdd_path_leased = false;
     loop {
         let now = Instant::now();
-        let (privacy, sessions, capture, stopping, slot_reqs, slot_gens, screen, usable, live) = {
+        let (privacy, sessions, capture, stopping, slot_reqs, slot_gens, scales, screen, usable, live) = {
             let w = HUB.wants.lock().unwrap();
             let (slot_reqs, slot_gens) = if w.stopping {
                 (BTreeMap::new(), BTreeMap::new())
@@ -70,6 +71,9 @@ fn run() {
                 w.stopping,
                 slot_reqs,
                 slot_gens,
+                w.virtuals.values().chain(w.linger_virtual.iter())
+                    .filter_map(|sv| sv.scale.map(|scale| (sv.req_gen, scale)))
+                    .collect::<HashMap<_, _>>(),
                 w.wants_saver(now),
                 w.usable,
                 !w.sessions.is_empty(),
@@ -191,6 +195,7 @@ fn run() {
                         &written_resolutions,
                         slot_reqs.values().flatten().copied(),
                     )));
+        scale_errors.retain(|slot| slot_gens.contains_key(slot));
         last_slot_gen.retain(|slot, _| slot_gens.contains_key(slot));
         mode_failed.retain(|slot, _| slot_gens.contains_key(slot));
         slot_errors.retain(|slot, _| slot_gens.contains_key(slot));
@@ -284,11 +289,17 @@ fn run() {
                                     }
                                 }
                             }
-                            if last_slot_gen.get(&slot) != Some(&req_gen)
-                                && let Some(scale) = primary_scale
-                                && let Err(e) = topology::inherit_scale(gdi_name, scale)
-                            {
-                                info!(slot, "keeping Windows display scale: {e:#}");
+                            if last_slot_gen.get(&slot) != Some(&req_gen) {
+                                scale_errors.remove(&slot);
+                                let manual = scales.get(&req_gen).copied();
+                                if let Some(scale) = manual.or(primary_scale)
+                                    && let Err(e) = topology::apply_scale(gdi_name, scale, manual.is_none())
+                                {
+                                    info!(slot, "keeping Windows display scale: {e:#}");
+                                    if manual.is_some() {
+                                        scale_errors.insert(slot);
+                                    }
+                                }
                             }
                             last_slot_gen.insert(slot, req_gen);
                             next_active.insert(
@@ -297,7 +308,9 @@ fn run() {
                                     name: gdi_name.trim_start_matches(r"\\.\").to_string(),
                                     width: eff_w,
                                     height: eff_h,
-                                    mode_error: slot_errors.get(&slot).cloned(),
+                                    mode_error: slot_errors.get(&slot).cloned().or_else(|| {
+                                        scale_errors.contains(&slot).then(|| "virtualScaleFailed".into())
+                                    }),
                                     applied_gen: req_gen,
                                 },
                             );
@@ -374,6 +387,7 @@ fn run() {
                     }
                 }
                 mode_failed.clear();
+                last_slot_gen.clear();
                 slot_errors.clear();
                 extend_failures = 0;
                 if let Err(e) = device::acquire_vdd_path() {
@@ -422,6 +436,7 @@ fn run() {
                     Ok(()) => {
                         enabled_at = None;
                         mode_failed.clear();
+                        last_slot_gen.clear();
                         slot_errors.clear();
                         extend_failures = 0;
                         let cleared = {
@@ -456,6 +471,7 @@ fn run() {
                     Ok(()) => {
                         mode_set = false;
                         mode_failed.clear();
+                        last_slot_gen.clear();
                         slot_errors.clear();
                         bump();
                     }
@@ -482,6 +498,7 @@ fn run() {
                     plan.isolated = true;
                     mode_set = false;
                     mode_failed.clear();
+                    last_slot_gen.clear();
                     slot_errors.clear();
                     bump();
                 }
@@ -517,6 +534,7 @@ fn run() {
                     Ok(()) => {
                         mode_set = false;
                         mode_failed.clear();
+                        last_slot_gen.clear();
                         slot_errors.clear();
                         bump();
                     }

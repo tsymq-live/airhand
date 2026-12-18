@@ -776,9 +776,28 @@ fn stream_reports_and_quality_keep_their_wire_encoding() {
 fn virtual_display_layout() {
     golden(
         VirtualDisplayConfig {
+            on: true,
+            width: 0,
+            height: 0,
+            scale: Some(150),
+        },
+        "84f500001896",
+    );
+    golden(
+        ControllerMsg::VirtualDisplay {
+            on: true,
+            width: 1920,
+            height: 1080,
+            scale: Some(125),
+        },
+        "820b84f5190780190438187d",
+    );
+    golden(
+        VirtualDisplayConfig {
             on: false,
             width: 0,
             height: 0,
+            scale: None,
         },
         "83f40000",
     );
@@ -787,6 +806,7 @@ fn virtual_display_layout() {
             on: true,
             width: 0,
             height: 0,
+            scale: None,
         },
         "83f50000",
     );
@@ -795,6 +815,7 @@ fn virtual_display_layout() {
             on: true,
             width: 2560,
             height: 1440,
+            scale: None,
         },
         "83f5190a001905a0",
     );
@@ -823,6 +844,7 @@ fn virtual_display_layout() {
             on: true,
             width: 1920,
             height: 1080,
+            scale: None,
         },
         "820b83f5190780190438",
     );
@@ -831,6 +853,7 @@ fn virtual_display_layout() {
             on: false,
             width: 0,
             height: 0,
+            scale: None,
         },
         "820b83f40000",
     );
@@ -851,6 +874,7 @@ fn virtual_display_layout() {
             on: true,
             width: 1920,
             height: 1080,
+            scale: None,
         }),
         ..intro_none.clone()
     };

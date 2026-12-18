@@ -168,6 +168,8 @@ pub enum Command {
         width: u32,
         #[serde(default)]
         height: u32,
+        #[serde(default)]
+        scale: Option<u16>,
     },
     UnlockPin {
         sid: u32,
@@ -286,6 +288,7 @@ impl std::fmt::Debug for Command {
                 on,
                 width,
                 height,
+                ..
             } => f
                 .debug_struct("VirtualDisplay")
                 .field("sid", sid)
@@ -1093,7 +1096,8 @@ impl ControllerService {
                 on,
                 width,
                 height,
-            } => (sid, ControllerMsg::VirtualDisplay { on, width, height }),
+                scale,
+            } => (sid, ControllerMsg::VirtualDisplay { on, width, height, scale }),
             Command::UnlockPin { sid, pin } => {
                 if !airhand_proto::session::valid_unlock_pin(&pin) {
                     warn!(sid, len = pin.len(), "ignoring an invalid unlock PIN");

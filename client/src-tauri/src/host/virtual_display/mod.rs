@@ -86,6 +86,7 @@ pub(super) struct SessionVirtual {
     pub slot: usize,
     pub width: u32,
     pub height: u32,
+    pub scale: Option<u16>,
     pub req_gen: u64,
 }
 
@@ -282,9 +283,10 @@ impl Wanted {
         on: bool,
         width: u32,
         height: u32,
+        scale: Option<u16>,
         now: Instant,
     ) {
-        let cfg = VirtualDisplayConfig { on, width, height }.sanitized();
+        let cfg = VirtualDisplayConfig { on, width, height, scale }.sanitized();
         if !self.usable || !self.sessions.contains(&sid) {
             return;
         }
@@ -304,6 +306,7 @@ impl Wanted {
                 if let Some(existing) = self.virtuals.get_mut(&sid) {
                     existing.width = cfg.width;
                     existing.height = cfg.height;
+                    existing.scale = cfg.scale;
                     existing.req_gen = req_gen;
                 }
             } else if let Some(slot) = self.allocate_slot(now) {
@@ -314,6 +317,7 @@ impl Wanted {
                         slot,
                         width: cfg.width,
                         height: cfg.height,
+                        scale: cfg.scale,
                         req_gen,
                     },
                 );
@@ -368,6 +372,7 @@ impl Wanted {
                             slot,
                             width: 0,
                             height: 0,
+                            scale: None,
                             req_gen,
                         },
                     );
@@ -409,7 +414,7 @@ impl Wanted {
         if let Some(cfg) = vd
             && cfg.on
         {
-            self.apply_set_virtual(sid, true, cfg.width, cfg.height, now);
+            self.apply_set_virtual(sid, true, cfg.width, cfg.height, cfg.scale, now);
         }
         if !want {
             return;
@@ -803,7 +808,7 @@ impl Lease {
             && let Some(cfg) = virtual_display
             && cfg.on
         {
-            w.apply_set_virtual(self.session_id, true, cfg.width, cfg.height, now);
+            w.apply_set_virtual(self.session_id, true, cfg.width, cfg.height, cfg.scale, now);
         }
         publish(&w);
         publish_virtual();
@@ -831,13 +836,13 @@ impl Lease {
         w.poke();
     }
 
-    pub fn set_virtual_display(&self, on: bool, width: u32, height: u32) {
+    pub fn set_virtual_display(&self, on: bool, width: u32, height: u32, scale: Option<u16>) {
         let now = Instant::now();
         let mut w = HUB.wants.lock().unwrap();
         if !w.usable || !w.sessions.contains(&self.session_id) {
             return;
         }
-        w.apply_set_virtual(self.session_id, on, width, height, now);
+        w.apply_set_virtual(self.session_id, on, width, height, scale, now);
         tracing::info!(
             session_id = self.session_id,
             on,
@@ -1242,6 +1247,7 @@ mod tests {
                 slot: 0,
                 width: 0,
                 height: 0,
+                scale: None,
                 req_gen: 1,
             })
         );
@@ -1250,10 +1256,10 @@ mod tests {
         assert!(w.holders.is_empty());
         assert!(w.virtuals.contains_key(&1));
 
-        w.apply_set_virtual(2, true, 2560, 1440, now);
+        w.apply_set_virtual(2, true, 2560, 1440, None, now);
         assert_eq!(w.virtuals.get(&2).map(|v| v.slot), Some(1));
         w.apply_set_privacy(1, true, true, now);
-        w.apply_set_virtual(1, false, 0, 0, now);
+        w.apply_set_virtual(1, false, 0, 0, None, now);
         assert!(!w.holders.contains(&1));
         assert!(!w.virtuals.contains_key(&1));
         assert_eq!(
@@ -1262,6 +1268,7 @@ mod tests {
                 slot: 1,
                 width: 2560,
                 height: 1440,
+                scale: None,
                 req_gen: 2,
             })
         );
@@ -1272,10 +1279,10 @@ mod tests {
         let now = Instant::now();
         let mut w = usable_wanted(&[1, 2, 3, 4, 5]);
         for (idx, sid) in [1u64, 2, 3, 4].into_iter().enumerate() {
-            w.apply_set_virtual(sid, true, 1920, 1080, now);
+            w.apply_set_virtual(sid, true, 1920, 1080, None, now);
             assert_eq!(w.virtuals.get(&sid).map(|v| v.slot), Some(idx));
         }
-        w.apply_set_virtual(5, true, 1920, 1080, now);
+        w.apply_set_virtual(5, true, 1920, 1080, None, now);
         assert!(!w.virtuals.contains_key(&5));
         assert!(w.virtual_failed.contains_key(&5));
     }
@@ -1295,6 +1302,7 @@ mod tests {
                 on: true,
                 width: 2560,
                 height: 1440,
+                scale: None,
             }),
             true,
             true,
@@ -1309,6 +1317,7 @@ mod tests {
                 slot: 0,
                 width: 2560,
                 height: 1440,
+                scale: None,
                 req_gen: 2,
             })
         );
@@ -1386,7 +1395,7 @@ mod tests {
     fn disallowing_privacy_force_releases_active_holders() {
         let now = Instant::now();
         let mut w = usable_wanted(&[1, 2]);
-        w.apply_set_virtual(2, true, 1920, 1080, now);
+        w.apply_set_virtual(2, true, 1920, 1080, None, now);
         w.apply_set_privacy(1, true, true, now);
         assert!(w.holders.contains(&1));
         assert!(w.virtuals.contains_key(&1));
@@ -1405,7 +1414,7 @@ mod tests {
     fn privacy_failure_rolls_back_auto_allocated_virtual_slot() {
         let now = Instant::now();
         let mut w = usable_wanted(&[1, 2]);
-        w.apply_set_virtual(2, true, 2560, 1440, now);
+        w.apply_set_virtual(2, true, 2560, 1440, None, now);
         w.apply_set_privacy(1, true, true, now);
         assert!(w.virtuals.contains_key(&1));
         assert!(w.virtuals.contains_key(&2));
@@ -1423,7 +1432,7 @@ mod tests {
         let now = Instant::now();
         let mut w = usable_wanted(&[1]);
 
-        w.apply_set_virtual(1, true, 1080, 2400, now);
+        w.apply_set_virtual(1, true, 1080, 2400, None, now);
         assert_eq!(w.active_virtual_slot_gens(now).get(&0), Some(&1));
         let st1 = w.virtual_display_status(1);
         assert_eq!(st1.state, VirtualDisplayState::Starting);
@@ -1450,7 +1459,7 @@ mod tests {
 
         // Re-requesting the exact same resolution bumps req_gen so status returns to Starting
         // until the manager completes the retry.
-        w.apply_set_virtual(1, true, 1080, 2400, now);
+        w.apply_set_virtual(1, true, 1080, 2400, None, now);
         assert_eq!(w.active_virtual_slot_gens(now).get(&0), Some(&2));
         let st3 = w.virtual_display_status(1);
         assert_eq!(st3.state, VirtualDisplayState::Starting);

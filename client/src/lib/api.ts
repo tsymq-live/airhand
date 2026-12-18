@@ -211,6 +211,7 @@ export interface ConnectOptions {
 }
 
 export interface VirtualDisplayConfig {
+  scale?: number;
   on: boolean;
   width?: number;
   height?: number;
@@ -391,7 +392,7 @@ export type Command =
   | { cmd: "hostMute"; sid: number; on: boolean }
   | { cmd: "mic"; sid: number; enabled: boolean }
   | { cmd: "privacy"; sid: number; on: boolean }
-  | { cmd: "virtualDisplay"; sid: number; on: boolean; width?: number; height?: number }
+  | { cmd: "virtualDisplay"; scale?: number; sid: number; on: boolean; width?: number; height?: number }
   | { cmd: "unlockPin"; sid: number; pin: string }
   | { cmd: "clipboard"; sid: number; text: string }
   | { cmd: "clipboardSync"; sid: number; enabled: boolean }

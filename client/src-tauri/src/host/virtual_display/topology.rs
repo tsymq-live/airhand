@@ -468,7 +468,7 @@ pub(super) fn extend_virtual() -> Result<()> {
 
 // Revalidate the source after a mode change. A mirrored source shares its DPI
 // with the physical monitor, even if it also has a virtual target.
-pub(super) fn inherit_scale(name: &str, percent: u16) -> Result<()> {
+pub(super) fn apply_scale(name: &str, percent: u16, inherit: bool) -> Result<()> {
     let cfg = query(QDC_ONLY_ACTIVE_PATHS)?;
     let mut displays = Displays::new();
     let vd = cfg.paths.iter().find(|p| {
@@ -484,7 +484,7 @@ pub(super) fn inherit_scale(name: &str, percent: u16) -> Result<()> {
             "virtual display is mirrored"
         );
     }
-    dpi::apply(&vd.sourceInfo, Some(percent), true)
+    dpi::apply(&vd.sourceInfo, Some(percent), inherit)
 }
 
 pub(super) fn virtual_sources() -> Vec<(String, u32, u32)> {

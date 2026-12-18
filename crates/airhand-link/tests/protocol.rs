@@ -152,6 +152,7 @@ fn commands() -> Vec<(Value, Command)> {
                 on: true,
                 width: 1920,
                 height: 1080,
+                scale: None,
             },
         ),
         (
@@ -494,6 +495,7 @@ fn json_shapes_roundtrip() {
             on: true,
             width: 2560,
             height: 1440,
+            scale: None,
         })
     );
 }

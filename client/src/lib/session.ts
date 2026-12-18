@@ -27,7 +27,7 @@ import {
   type FileError,
   type FrontendTelemetry,
 } from "./api";
-import { isMutableNoticeKind, type DevicePrefs, type MutableNoticeKind } from "./device-prefs";
+import { VIRTUAL_SCALES, isMutableNoticeKind, type DevicePrefs, type MutableNoticeKind } from "./device-prefs";
 import { isValidUnlockPin } from "./devices";
 import { download as downloadFiles, LocalFiles } from "./files";
 import * as media from "./media";
@@ -269,6 +269,8 @@ export class RemoteSession implements GamepadTarget {
   virtualDisplayWanted = false;
   virtualWidth = 0;
   virtualHeight = 0;
+  virtualScale = 0;
+  private virtualScaleTouched = false;
   readonly initialVirtualDisplay: boolean;
   private privacyPref = false;
   private virtualDisplayPref = false;
@@ -385,6 +387,11 @@ export class RemoteSession implements GamepadTarget {
     const p = saved?.prefs;
     this.privacyPref = p?.privacy ?? false;
     this.privacyWanted = !locked && this.privacyPref;
+    const scale = extra?.virtualDisplay?.scale ?? p?.virtualScale;
+    if (scale !== undefined && VIRTUAL_SCALES.includes(scale)) {
+      this.virtualScale = scale;
+      this.virtualScaleTouched = true;
+    }
     const savedVdRes = clampVirtualRes(p?.virtualWidth, p?.virtualHeight);
     const extraVdRes = clampVirtualRes(extra?.virtualDisplay?.width, extra?.virtualDisplay?.height);
     if (p?.virtualDisplay !== undefined || savedVdRes.width > 0) {
@@ -487,6 +494,7 @@ export class RemoteSession implements GamepadTarget {
       zoom: this.zoom,
       allDisplays: this.allDisplays,
     };
+    if (this.virtualScaleTouched) out.virtualScale = this.virtualScale;
     if (this.virtualDisplayTouched || this.virtualDisplayPref || (this.virtualWidth > 0 && this.virtualHeight > 0)) {
       out.virtualDisplay = this.virtualDisplayPref;
       if (this.virtualWidth > 0 && this.virtualHeight > 0) {
@@ -759,6 +767,7 @@ export class RemoteSession implements GamepadTarget {
                   on: true,
                   width: this.virtualWidth,
                   height: this.virtualHeight,
+                  ...(this.virtualScale ? { scale: this.virtualScale } : {}),
                 },
               }
             : {}),
@@ -1746,7 +1755,10 @@ export class RemoteSession implements GamepadTarget {
 
   private sendVirtualDisplay(on: boolean) {
     if (this.sid === null || this.virtualDisplayState === null) return;
-    this.command({ cmd: "virtualDisplay", sid: this.sid, on, width: this.virtualWidth, height: this.virtualHeight });
+    this.command({
+      cmd: "virtualDisplay", sid: this.sid, on, width: this.virtualWidth, height: this.virtualHeight,
+      ...(on && this.virtualScale ? { scale: this.virtualScale } : {}),
+    });
     this.virtualDisplayState = on ? "starting" : "off";
     this.virtualDisplayDetail = null;
     if (!on) {
@@ -1809,6 +1821,23 @@ export class RemoteSession implements GamepadTarget {
     }
     this.sendVirtualDisplay(on);
     if (changed) this.markPrefsChanged();
+    this.emit();
+  }
+
+  get supportsVirtualScale(): boolean {
+    // Older hosts ignore the optional field and may never acknowledge a scale-only change.
+    const version = /^(\d+)\.(\d+)\.(\d+)/.exec(this.hostVersion);
+    if (this.hostPlatform !== "windows" || !version) return false;
+    const [, major, minor, patch] = version.map(Number);
+    return major > 0 || minor > 6 || (minor === 6 && patch >= 12);
+  }
+
+  setVirtualScale(scale: number) {
+    if (this.viewOnly || this.application || !this.supportsVirtualScale || !VIRTUAL_SCALES.includes(scale)) return;
+    this.virtualScale = scale;
+    this.virtualScaleTouched = true;
+    if (this.virtualDisplayWanted || this.virtualDisplayState === "on") this.sendVirtualDisplay(true);
+    this.markPrefsChanged();
     this.emit();
   }
 

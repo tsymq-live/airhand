@@ -1487,6 +1487,31 @@ test("被控端编码器回退与双向看门狗：主机切回 H.264 时清理 
   }
 });
 
+test("Windows 虚拟屏 DPI 随连接恢复，切回自动时清除手动比例，旧版不发送", async () => {
+  const r = createRealSession({
+    name: "Box", os: "Windows 11", hostKey: "aa".repeat(32),
+    prefs: { virtualDisplay: true, virtualScale: 150, updatedAt: 100 },
+  }, { sidStart: 12 });
+  const s = r.session;
+  try {
+    await s.start();
+    assert.equal(r.connectCalls[0].opts.virtualDisplay.scale, 150);
+    Object.assign(s, { hostPlatform: "windows", hostVersion: "0.6.11", virtualDisplayState: "on" });
+    r.commands.length = 0;
+    s.setVirtualScale(125);
+    assert.equal(r.commands.length, 0);
+    s.hostVersion = "0.6.12";
+    s.setVirtualScale(125);
+    assert.equal(r.commands[0].scale, 125);
+    assert.equal(s.exportPrefs().virtualScale, 125);
+    s.setVirtualScale(0);
+    assert.equal(r.commands[1].scale, undefined);
+    assert.equal(s.exportPrefs().virtualScale, 0);
+  } finally {
+    s.dispose();
+  }
+});
+
 test("虚拟屏幕与防窥模式联动：开防窥自动开虚拟屏、关防窥保留虚拟屏、关虚拟屏自动关防窥，以及自定义分辨率与多开选项", async () => {
   const r = createRealSession(
     {

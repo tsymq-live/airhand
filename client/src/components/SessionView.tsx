@@ -14,6 +14,7 @@ import { type MsgKey, t, useT } from "../lib/i18n";
 import { errorText, gamepadHint, noticeText, sessionStateText } from "../lib/messages";
 import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
+import { VIRTUAL_SCALES } from "../lib/device-prefs";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import {
@@ -662,6 +663,7 @@ function virtualHint(s: RemoteSession): string {
     case "unavailable": return t("virtual.unavailable");
     case "starting": return t("virtual.starting");
     case "on":
+      if (s.virtualDisplayDetail === "virtualScaleFailed") return t("virtual.scaleFailed");
       if (s.virtualDisplayDetail === "resolutionDeferredDuringIsolation") return t("virtual.deferred");
       return s.virtualDisplayWidth > 0 && s.virtualDisplayHeight > 0 ? t("virtual.on", { w: s.virtualDisplayWidth, h: s.virtualDisplayHeight }) : t("virtual.onAuto");
     case "failed": return t("virtual.failed", { detail: s.virtualDisplayDetail ?? "—" });
@@ -723,6 +725,20 @@ function VirtualPrivacyMenu({ s, onClose }: { s: RemoteSession; onClose: () => v
           <MenuToggle checked={vOn} disabled={!vOk} onChange={(v) => s.setVirtualDisplay(v)} label={<>{t("virtual.toggle")}<span className="muted small block">{virtualHint(s)}</span></>} />
           {vOk && (
             <div className="vp-res-box">
+              {s.supportsVirtualScale && (
+                <>
+                  <div className="vp-res-head"><span className="muted small">{t("virtual.scale")}</span></div>
+                  <div className="vp-presets">
+                    {VIRTUAL_SCALES.map((scale) => (
+                      <button key={scale} type="button" className={`vp-chip ${s.virtualScale === scale ? "active" : ""}`}
+                        aria-pressed={s.virtualScale === scale} onClick={() => s.setVirtualScale(scale)}>
+                        {scale ? `${scale}%` : t("virtual.inherit")}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="muted small">{t("virtual.scaleHint")}</span>
+                </>
+              )}
               <div className="vp-res-head"><span className="muted small">{t("virtual.resolution")}</span><span className="muted small">{t("virtual.resHint")}</span></div>
               <div className="vp-presets">
                 <button type="button" className="vp-chip" disabled={!canRotate}

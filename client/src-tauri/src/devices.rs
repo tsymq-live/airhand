@@ -62,6 +62,8 @@ pub struct DevicePrefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub virtual_height: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_scale: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub av_sync: Option<bool>,
@@ -91,6 +93,7 @@ impl DevicePrefs {
             && self.virtual_display.is_none()
             && self.virtual_width.is_none()
             && self.virtual_height.is_none()
+            && self.virtual_scale.is_none()
             && self.audio.is_none()
             && self.av_sync.is_none()
             && self.mic.is_none()
@@ -111,6 +114,7 @@ impl DevicePrefs {
                     on: true,
                     width: w,
                     height: h,
+                    scale: None,
                 }
                 .sanitized();
                 (Some(s.width), Some(s.height))
@@ -119,6 +123,7 @@ impl DevicePrefs {
         };
         self.virtual_width = vw;
         self.virtual_height = vh;
+        self.virtual_scale = self.virtual_scale.filter(|v| matches!(*v, 0 | 100 | 125 | 150 | 175 | 200));
         self.scale_mode = self
             .scale_mode
             .as_deref()
@@ -340,6 +345,7 @@ fn prefs_from(item: &Item) -> Option<DevicePrefs> {
         virtual_display: b("virtual_display"),
         virtual_width: u("virtual_width"),
         virtual_height: u("virtual_height"),
+        virtual_scale: u("virtual_scale"),
         audio: b("audio"),
         av_sync: b("av_sync"),
         mic: b("mic"),
@@ -481,6 +487,9 @@ pub fn to_table(d: &Device) -> Option<Table> {
         }
         if let Some(v) = p.virtual_width {
             it.insert("virtual_width", i64::from(v).into());
+        }
+        if let Some(v) = p.virtual_scale {
+            it.insert("virtual_scale", i64::from(v).into());
         }
         if let Some(v) = p.virtual_height {
             it.insert("virtual_height", i64::from(v).into());
@@ -642,6 +651,7 @@ mod tests {
             virtual_display: None,
             virtual_width: None,
             virtual_height: None,
+            virtual_scale: None,
             audio: Some(false),
             av_sync: Some(true),
             mic: Some(true),

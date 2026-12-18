@@ -1,5 +1,7 @@
 import type { Codec, MouseMode, QualitySettings, SavedDevice } from "./api";
 
+export const VIRTUAL_SCALES = [0, 100, 125, 150, 175, 200];
+
 export type ScaleModePref = "fit" | "localFit" | "native";
 
 export const MUTABLE_NOTICE_KINDS = [
@@ -28,6 +30,7 @@ export interface DevicePrefs {
   virtualDisplay?: boolean;
   virtualWidth?: number;
   virtualHeight?: number;
+  virtualScale?: number;
   audio?: boolean;
   avSync?: boolean;
   mic?: boolean;
@@ -107,6 +110,7 @@ export function sanitizeDevicePrefs(raw: unknown): DevicePrefs {
   if (typeof raw.swapCtrlCommand === "boolean") out.swapCtrlCommand = raw.swapCtrlCommand;
   if (typeof raw.privacy === "boolean") out.privacy = raw.privacy;
   if (typeof raw.virtualDisplay === "boolean") out.virtualDisplay = raw.virtualDisplay;
+  if (typeof raw.virtualScale === "number" && VIRTUAL_SCALES.includes(raw.virtualScale)) out.virtualScale = raw.virtualScale;
   const vr = sanitizeVirtualResolution(raw.virtualWidth, raw.virtualHeight);
   if (vr.width !== undefined && vr.height !== undefined) {
     out.virtualWidth = vr.width;
@@ -151,6 +155,7 @@ export function hasDevicePrefs(p?: DevicePrefs | null): boolean {
     p.swapCtrlCommand !== undefined ||
     p.privacy !== undefined ||
     p.virtualDisplay !== undefined ||
+    p.virtualScale !== undefined ||
     (typeof p.virtualWidth === "number" && p.virtualWidth > 0 && typeof p.virtualHeight === "number" && p.virtualHeight > 0) ||
     p.audio !== undefined ||
     p.avSync !== undefined ||
@@ -186,6 +191,7 @@ export function toStoredDesktopPrefs(p?: DevicePrefs | null): DevicePrefs | null
   const s = sanitizeDevicePrefs(p);
   const out: DevicePrefs = {};
   if (s.privacy !== undefined) out.privacy = s.privacy;
+  if (s.virtualScale !== undefined) out.virtualScale = s.virtualScale;
   if (s.virtualDisplay !== undefined) out.virtualDisplay = s.virtualDisplay;
   if (s.virtualWidth !== undefined && s.virtualHeight !== undefined) {
     out.virtualWidth = s.virtualWidth;

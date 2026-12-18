@@ -138,6 +138,7 @@ pub enum Request {
         on: bool,
         width: u32,
         height: u32,
+        scale: Option<u16>,
     },
     Terminal(TermRequest),
     UnlockPin(String),
@@ -159,7 +160,7 @@ impl std::fmt::Debug for Request {
             Self::HostMute(v) => f.debug_tuple("HostMute").field(v).finish(),
             Self::Mic(v) => f.debug_tuple("Mic").field(v).finish(),
             Self::Privacy(v) => f.debug_tuple("Privacy").field(v).finish(),
-            Self::VirtualDisplay { on, width, height } => f
+            Self::VirtualDisplay { on, width, height, .. } => f
                 .debug_struct("VirtualDisplay")
                 .field("on", on)
                 .field("width", width)
@@ -804,6 +805,7 @@ mod tests {
                 on: true,
                 width: 1920,
                 height: 1080,
+                scale: None,
             }),
             ..admitted(Admission::Known)
         });
@@ -821,6 +823,7 @@ mod tests {
                 on: true,
                 width: 1920,
                 height: 1080,
+                scale: None,
             },
             ControllerMsg::Camera { generation: 1 },
             ControllerMsg::Mic { enabled: true },

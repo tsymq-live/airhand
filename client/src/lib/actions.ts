@@ -342,7 +342,7 @@ export async function openVirtualScreen(
     saved,
     null,
     {
-      virtualDisplay: { on: true, width, height },
+      virtualDisplay: { on: true, width, height, scale: source.virtualScale },
       forceVirtualDisplay: true,
     },
   );

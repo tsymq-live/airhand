@@ -325,6 +325,10 @@ pub struct VirtualDisplayConfig {
     #[serde(default)]
     #[n(2)]
     pub height: u32,
+    /// Windows virtual display DPI percentage. Absent means inherit the primary display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(3)]
+    pub scale: Option<u16>,
 }
 
 impl VirtualDisplayConfig {
@@ -341,6 +345,7 @@ impl VirtualDisplayConfig {
             on: self.on,
             width,
             height,
+            scale: self.scale.filter(|v| matches!(*v, 100 | 125 | 150 | 175 | 200)),
         }
     }
 
@@ -844,6 +849,8 @@ pub enum ControllerMsg {
         width: u32,
         #[n(2)]
         height: u32,
+        #[n(3)]
+        scale: Option<u16>,
     },
     #[n(12)]
     UnlockPin {
@@ -898,7 +905,7 @@ impl std::fmt::Debug for ControllerMsg {
             Self::Files(files) => f.debug_tuple("Files").field(files).finish(),
             Self::Privacy { on } => f.debug_struct("Privacy").field("on", on).finish(),
             Self::Terminal(t) => f.debug_tuple("Terminal").field(t).finish(),
-            Self::VirtualDisplay { on, width, height } => f
+            Self::VirtualDisplay { on, width, height, .. } => f
                 .debug_struct("VirtualDisplay")
                 .field("on", on)
                 .field("width", width)
@@ -1635,12 +1642,14 @@ mod tests {
                 on: true,
                 width: 0,
                 height: 1080,
+                scale: None,
             }
             .sanitized(),
             VirtualDisplayConfig {
                 on: true,
                 width: 0,
                 height: 0,
+                scale: None,
             }
         );
         assert_eq!(
@@ -1648,6 +1657,7 @@ mod tests {
                 on: true,
                 width: 301,
                 height: 9999,
+                scale: None,
             }
             .resolution(),
             Some((VIRTUAL_MIN_WIDTH, VIRTUAL_MAX_HEIGHT))
@@ -1657,6 +1667,7 @@ mod tests {
                 on: true,
                 width: 1921,
                 height: 1081,
+                scale: None,
             }
             .resolution(),
             Some((1920, 1080))
@@ -1686,6 +1697,7 @@ mod tests {
             on: true,
             width: 2560,
             height: 1440,
+            scale: None,
         };
         assert_eq!(ctl.lane(), SessionLane::Control);
         let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&ctl).unwrap()).unwrap();
@@ -1695,6 +1707,7 @@ mod tests {
                 on: true,
                 width: 2560,
                 height: 1440,
+                scale: None,
             }
         ));
 
