@@ -1,3 +1,4 @@
+import { Wallpaper } from "./Wallpaper";
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { api, type DriverInstallState, type DriverRunState, type DriverStatus, type HostSettingsAction, type PairingRefresh, type PrivacySettings, type PrivacySettingsChange, type ProxyMode, type ProxySettingsInput, type ProxyTestResult, type SecuritySettingsPatch } from "../lib/api";
 import { fmtCode, lockApp, logoutAccount, runHostSettingsAction, saveGamepadSettings, saveKeyboardSettings, saveProxySettings, saveSecuritySettings, setAppLockPassword, testProxySettings } from "../lib/actions";
@@ -212,6 +213,7 @@ function GeneralSettingsTab() {
         <div className="am-group">
           <div className="am-row"><span className="am-label">{t("menu.name")}</span><span className="am-value">{app?.hostname || t("common.thisComputer")}</span></div>
           <div className="am-row"><span className="am-label">{t("menu.language")}</span><LangSwitch /></div>
+          <Wallpaper />
           {host && host.autostart !== null && (
             <SwitchRow id={autostartId} label={t("settings.general.autostart")} hint={t("settings.general.autostartHint")} checked={host.autostart} disabled={hostBusy} onChange={(v) => void triggerHost("setAutostart", v)} />
           )}

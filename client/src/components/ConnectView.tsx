@@ -1,3 +1,4 @@
+import { useWallpaper } from "./Wallpaper";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Codec, DeviceGroup, HostSettingsAction, SavedDevice } from "../lib/api";
 import { api, toProblem } from "../lib/api";
@@ -48,6 +49,7 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
   const canLock = useStore((s) => Boolean(s.settings?.security.appLockEnabled && s.settings?.security.hasLockPassword));
   const updateAvailable = useStore((s) => s.update?.enabled && s.update.state === "available");
   const ticketUnread = useStore((s) => s.ticketUnreadCount);
+  const wallpaper = useWallpaper();
   const aboutTapRef = useRef(createTapTrigger(5, 1500));
 
   useEffect(() => {
@@ -69,7 +71,7 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
   ];
 
   return (
-    <div className={`home-shell ${integratedChrome ? "integrated" : ""} ${integratedChrome && NATIVE_WINDOW_BUTTONS ? "mac-inset" : ""}`}>
+    <div style={wallpaper ? { backgroundImage: `url("${wallpaper}")` } : undefined} className={`home-shell ${wallpaper ? "custom-wallpaper" : ""} ${integratedChrome ? "integrated" : ""} ${integratedChrome && NATIVE_WINDOW_BUTTONS ? "mac-inset" : ""}`}>
       <aside className="home-sidebar" data-tauri-drag-region={integratedChrome ? "deep" : undefined}>
         <div className="home-brand" data-tauri-drag-region={integratedChrome ? "deep" : undefined}>
           <Logo size={28} /><span className="home-brand-name">Airhand Plus</span>
@@ -472,7 +474,11 @@ function DeviceTableRow({
             <input
               className="dl-rename-input" autoFocus defaultValue={row.title} maxLength={60}
               onFocus={(e) => e.target.select()}
-              onKeyDown={(e) => { if (e.key === "Enter") onCommitEdit(e.currentTarget.value); else if (e.key === "Escape") onCancelEdit(); }}
+              aria-label={t("devices.rename")} onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                if (e.key === "Enter") e.currentTarget.blur();
+                else if (e.key === "Escape") { e.currentTarget.value = row.title; onCancelEdit(); }
+              }}
               onBlur={(e) => onCommitEdit(e.currentTarget.value)}
             />
           ) : (
