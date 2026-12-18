@@ -186,7 +186,7 @@ const en: Record<MsgKey, Msg> = {
   "quality.enhance.low": "Low",
   "quality.enhance.medium": "Medium",
   "quality.enhance.high": "High",
-  "quality.enhance.hint": "GPU upscaling and text sharpening without extra bandwidth; high settings amplify compression artifacts",
+  "quality.enhance.hint": "Downscaling automatically reduces jagged edges. Turn on Enhance to sharpen text and improve upscaling without extra bandwidth. Strong settings can make compression artifacts more visible. Applies to all connections",
   "quality.fps": "Frame rate",
   "quality.bitrate": "Max bitrate",
   "quality.idleHint": "Minimal bandwidth when idle",

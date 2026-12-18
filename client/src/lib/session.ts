@@ -61,7 +61,7 @@ import { RECOVERS, type SessionNotice } from "./messages";
 import { CODEC_LABEL } from "./presets";
 import { store } from "./store";
 import { fitSize, viewMaxShort } from "./fit";
-import { renderPlan, type Area, type EnhanceLevel } from "./enhance";
+import { renderPlan, type Area } from "./enhance";
 import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
 import { Popout } from "./popout";
 import { ViewScroll } from "./scroll-style";
@@ -1400,10 +1400,6 @@ export class RemoteSession implements GamepadTarget {
     this.applyCursor();
   }
 
-  private get enhanceLevel(): EnhanceLevel {
-    return this.interactive ? store.get().enhance : "off";
-  }
-
   private layout(now = false) {
     const main = this.layoutMain();
     for (const d of this.popouts.values()) this.layoutPopout(d);
@@ -1423,7 +1419,6 @@ export class RemoteSession implements GamepadTarget {
     }
     const area = this.nativeScale ? null : this.viewport;
     const zoom = this.nativeScale ? this.zoom : 1;
-    const enhance = this.enhanceLevel;
     const main = this.mainStreams;
     let tiles: Rect[] = [];
     let box = { w: 0, h: 0 };
@@ -1434,8 +1429,7 @@ export class RemoteSession implements GamepadTarget {
       const size = area ? fitSize(fw, fh, area.w, area.h) : { w: Math.round(fw * zoom), h: Math.round(fh * zoom), exact: zoom === 1 };
       tiles = [{ x: 0, y: 0, w: size.w, h: size.h }];
       box = size;
-      snap = size.exact || renderPlan(fw, fh, area, enhance).enhance;
-      this.sendLayout(m, area, enhance);
+      snap = this.sendLayout(m, zoom < 1 ? { w: size.w, h: size.h, fixed: true } : area, size);
     } else if (main.length > 1) {
       const placed = layoutTiles(placeDisplays(main.map((i) => this.displays[this.shown[i]])), area, zoom);
       tiles = placed.tiles;
@@ -1458,7 +1452,7 @@ export class RemoteSession implements GamepadTarget {
       if (main.length > 1) {
         const { w: fw, h: fh } = this.frameSize(i);
         size = fitSize(fw, fh, tile.w, tile.h);
-        this.sendLayout(i, area ? { w: tile.w, h: tile.h } : null, enhance);
+        this.sendLayout(i, area || zoom < 1 ? { w: tile.w, h: tile.h } : null, size);
       }
       st.left = `${(tile.x + Math.floor((tile.w - size.w) / 2)) / dpr}px`;
       st.top = `${(tile.y + Math.floor((tile.h - size.h) / 2)) / dpr}px`;
@@ -1466,7 +1460,7 @@ export class RemoteSession implements GamepadTarget {
       st.height = `${size.h / dpr}px`;
     });
     ss.left = ss.top = "";
-    if (snap && !this.nativeScale) {
+    if (snap && (!this.nativeScale || zoom < 1)) {
       const c = this.screen.getBoundingClientRect();
       const align = (v: number) => (Math.round(v * dpr) - v * dpr) / dpr;
       ss.left = `${align(c.left)}px`;
@@ -1482,11 +1476,10 @@ export class RemoteSession implements GamepadTarget {
     const area = p.viewport;
     if (!c || !area) return;
     const dpr = p.dpr;
-    const enhance = store.get().enhance;
     const display = this.displays.find((x) => x.name === d.name);
     const { w: fw, h: fh } = this.frames[i] ?? (display ? { w: display.width, h: display.height } : this.frameSize(i));
     const size = fitSize(fw, fh, area.w, area.h);
-    this.sendLayout(i, area, enhance);
+    const snap = this.sendLayout(i, area, size);
     const ss = p.screen.style;
     ss.width = `${size.w / dpr}px`;
     ss.height = `${size.h / dpr}px`;
@@ -1496,7 +1489,7 @@ export class RemoteSession implements GamepadTarget {
     st.width = ss.width;
     st.height = ss.height;
     ss.left = ss.top = "";
-    if (size.exact || renderPlan(fw, fh, area, enhance).enhance) {
+    if (snap) {
       const r = p.screen.getBoundingClientRect();
       const align = (v: number) => (Math.round(v * dpr) - v * dpr) / dpr;
       ss.left = `${align(r.left)}px`;
@@ -1511,12 +1504,23 @@ export class RemoteSession implements GamepadTarget {
     return d ? { w: d.width, h: d.height } : { w: 16, h: 9 };
   }
 
-  private sendLayout(stream: number, area: Area | null, enhance: EnhanceLevel) {
-    const shown = enhance === "off" ? null : area;
-    const key = `${shown ? `${shown.w}x${shown.h}` : "-"}/${enhance}`;
-    if (key === this.sentLayouts[stream]) return;
-    this.sentLayouts[stream] = key;
-    this.view.setLayout(stream, shown, enhance);
+  private sendLayout(stream: number, area: Area | null, size: Area) {
+    const { w, h } = this.frameSize(stream);
+    // 总览缩略图不处理；独立窗口即使主窗口在后台也按自己的尺寸绘制。
+    const active = this.interactive || !!this.canvasHome[stream];
+    const enhance = active ? store.get().enhance : "off";
+    const plan = renderPlan(w, h, active ? area : null, enhance);
+    const shown = plan.enhance ? area : null;
+    const key = shown ? `${shown.w}x${shown.h}/${shown.fixed ? "fixed" : "fit"}/${enhance}` : `-/${enhance}`;
+    if (key !== this.sentLayouts[stream]) {
+      this.sentLayouts[stream] = key;
+      this.view.setLayout(stream, shown, enhance);
+    }
+    // 125% 等分数 DPI 下 CSS 布局取整仍可能让合成器再插值一次。只有绘制和显示尺寸
+    // 一致才关闭插值；固定放大等路径要恢复平滑缩放，即使没有新布局要发给 Worker。
+    const exact = active && plan.w === size.w && plan.h === size.h;
+    this.canvases[stream].style.imageRendering = exact ? "pixelated" : "";
+    return exact;
   }
 
   private get nativeScale() {

@@ -182,7 +182,7 @@ export default {
   "quality.enhance.low": "弱",
   "quality.enhance.medium": "中",
   "quality.enhance.high": "强",
-  "quality.enhance.hint": "本机 GPU 锐化文字与放大画面，不增带宽；过强会凸显压缩噪点（全局生效）",
+  "quality.enhance.hint": "缩小时自动抗锯齿。开启增强可锐化文字边缘，放大时也更清晰，不增加带宽。强度过高会让压缩痕迹更明显。对所有连接生效",
   "quality.fps": "帧率",
   "quality.bitrate": "码率上限",
   "quality.idleHint": "静止时几乎不占带宽",

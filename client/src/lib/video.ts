@@ -253,8 +253,8 @@ export class VideoPlayer {
   }
 
   setLayout(area: Area | null, level: EnhanceLevel) {
-    if (this.level === level && this.area?.w === area?.w && this.area?.h === area?.h) return;
-    this.area = area ? { w: area.w, h: area.h } : null;
+    if (this.level === level && this.area?.w === area?.w && this.area?.h === area?.h && this.area?.fixed === area?.fixed) return;
+    this.area = area ? { ...area } : null;
     this.level = level;
     if (this.last) this.render(this.last);
   }

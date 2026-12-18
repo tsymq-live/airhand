@@ -3,17 +3,30 @@ import { fitSize } from "./fit.ts";
 export type EnhanceLevel = "off" | "low" | "medium" | "high";
 export const ENHANCE_LEVELS: EnhanceLevel[] = ["off", "low", "medium", "high"];
 
+/**
+ * 锐化的强度：CAS 的 peak（反差很小的地方，中心像素比四邻平均多出的部分放大 4|p|/(1+4p) 倍）。
+ * 弱 ≈ 0.3 倍、中 ≈ 0.7 倍、强 ≈ 1.3 倍；CAS 本身是 -0.125 ~ -0.2，对压缩过的画面太强
+ */
 const PEAK: Record<EnhanceLevel, number> = { off: 0, low: -0.06, medium: -0.1, high: -0.14 };
 
+/** 显示区域（设备像素） */
 export interface Area {
   w: number;
   h: number;
+  /** 固定倍率缩小、独立应用窗口：已是最终宽高，不再按宽高比拟合一次。 */
+  fixed?: true;
 }
 
+/**
+ * 画面 `fw`×`fh` 在 `area`（设备像素；null = 原尺寸）里怎么画。enhance 表示走显卡处理：
+ * 缩小时即使不锐化也按显示大小重采样，避免浏览器再插值。缩略图不传 area。
+ */
 export function renderPlan(fw: number, fh: number, area: Area | null, level: EnhanceLevel): { w: number; h: number; enhance: boolean } {
-  if (level === "off" || !(fw > 0 && fh > 0)) return { w: fw, h: fh, enhance: false };
-  const size = area && area.w > 0 && area.h > 0 ? fitSize(fw, fh, area.w, area.h) : { w: fw, h: fh };
-  if (size.w < fw || size.h < fh) return { w: fw, h: fh, enhance: false };
+  if (!(fw > 0 && fh > 0)) return { w: fw, h: fh, enhance: false };
+  const size = area && area.w > 0 && area.h > 0
+    ? area.fixed ? area : fitSize(fw, fh, area.w, area.h)
+    : { w: fw, h: fh };
+  if (level === "off" && size.w >= fw && size.h >= fh) return { w: fw, h: fh, enhance: false };
   return { w: size.w, h: size.h, enhance: true };
 }
 
@@ -24,6 +37,7 @@ void main() {
   gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
+// 纹理的第 0 行是画面的最上面一行（上传时不翻转），画进中间纹理时也一样：都按"y 向下"的画面坐标算
 const UPSCALE = `#version 300 es
 precision highp float;
 uniform sampler2D src;
@@ -59,10 +73,47 @@ void main() {
   color = vec4(clamp(c, min(min(a, b), min(d, e)), max(max(a, b), max(d, e))), 1.0);
 }`;
 
+// 一个输出像素覆盖 ratio 个输入像素。固定 4×4 插值会漏采细线，尤其是 4K 缩到小窗口时。
+// 分两遍做一维卷积，工作量随输入像素数增长。边缘只取图内的样本、重新归一化，负瓣不能产生新的极值。
+const DOWNSCALE = `#version 300 es
+precision highp float;
+uniform sampler2D src;
+uniform bool vertical;
+uniform float ratio;
+uniform float flipHeight;
+out vec4 color;
+void main() {
+  vec2 p = gl_FragCoord.xy;
+  if (flipHeight > 0.0) p.y = flipHeight - p.y;
+  ivec2 size = textureSize(src, 0);
+  float center = (vertical ? p.y : p.x) * ratio - 0.5;
+  float scale = max(ratio, 1.0);
+  int first = max(0, int(ceil(center - 3.0 * scale)));
+  int last = min((vertical ? size.y : size.x) - 1, int(floor(center + 3.0 * scale)));
+  vec3 sum = vec3(0.0), lo = vec3(1.0), hi = vec3(0.0);
+  float weight = 0.0;
+  for (int i = first; i <= last; ++i) {
+    float x = abs(float(i) - center) / scale;
+    vec3 c = texelFetch(src, vertical ? ivec2(int(p.x), i) : ivec2(i, int(p.y)), 0).rgb;
+    // Lanczos3 = sinc(x) * sinc(x / 3)，中心的极限是 1。
+    float u = 3.14159265359 * x;
+    float k = x < 0.00001 ? 1.0 : 3.0 * sin(u) * sin(u / 3.0) / (u * u);
+    if (x < 1.0) {
+      lo = min(lo, c);
+      hi = max(hi, c);
+    }
+    sum += c * k;
+    weight += k;
+  }
+  color = vec4(clamp(sum / weight, lo, hi), 1.0);
+}`;
+
+// 画到 canvas 上（canvas 的 y 向上）
 const SHARPEN = `#version 300 es
 precision highp float;
 uniform sampler2D img;
 uniform float peak;
+uniform bool downscaled;
 out vec4 color;
 const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
 ivec2 m;
@@ -82,31 +133,45 @@ void main() {
   float mx = max(max(max(d, e), max(f, b)), h);
   mx += max(mx, max(max(a, c), max(g, i)));
   float amp = sqrt(clamp(min(mn, 2.0 - mx) / max(mx, 1e-5), 0.0, 1.0));
+  // 白底黑字缩小后，笔画可能只剩一个灰色像素。邻域有纯白就完全不锐化会丢掉这些笔画的对比度；
+  // 按中心像素离黑白两端的余量补一点，纯黑、纯白本身不动。
+  if (downscaled) amp = max(amp, sqrt(max(0.0, min(e, 1.0 - e))));
   float w = amp * peak;
   float l = (e + w * (b + d + f + h)) / (1.0 + 4.0 * w);
   color = vec4(clamp(rgb + (l - e), 0.0, 1.0), 1.0);
 }`;
 
+/** 连续出错这么多次就不再用（退回 2D canvas） */
 const MAX_FAILURES = 3;
+
+interface Target {
+  texture: WebGLTexture;
+  fbo: WebGLFramebuffer;
+  w: number;
+  h: number;
+}
 
 class Enhancer {
   private readonly canvas: OffscreenCanvas;
+  private readonly vao: WebGLVertexArrayObject | null;
   private readonly gl: WebGL2RenderingContext;
   private readonly upscale: WebGLProgram;
+  private readonly downscale: WebGLProgram;
   private readonly sharpen: WebGLProgram;
   private readonly src: WebGLTexture;
-  private readonly mid: WebGLTexture;
-  private readonly fbo: WebGLFramebuffer;
-  private readonly vao: WebGLVertexArrayObject | null;
+  private readonly rows: Target;
+  private readonly mid: Target;
   private readonly maxSize: number;
-  private midW = 0;
-  private midH = 0;
-  private u: {
+  private readonly u: {
     src: WebGLUniformLocation | null;
     srcSize: WebGLUniformLocation | null;
     ratio: WebGLUniformLocation | null;
+    vertical: WebGLUniformLocation | null;
+    downRatio: WebGLUniformLocation | null;
+    flipHeight: WebGLUniformLocation | null;
     img: WebGLUniformLocation | null;
     peak: WebGLUniformLocation | null;
+    downscaled: WebGLUniformLocation | null;
   };
 
   constructor() {
@@ -118,24 +183,32 @@ class Enhancer {
       stencil: false,
       premultipliedAlpha: false,
       preserveDrawingBuffer: false,
+      failIfMajorPerformanceCaveat: true,
     });
     if (!gl) throw new Error("no WebGL2");
     this.gl = gl;
     this.upscale = program(gl, UPSCALE);
+    this.downscale = program(gl, DOWNSCALE);
     this.sharpen = program(gl, SHARPEN);
     this.u = {
       src: gl.getUniformLocation(this.upscale, "src"),
       srcSize: gl.getUniformLocation(this.upscale, "srcSize"),
       ratio: gl.getUniformLocation(this.upscale, "ratio"),
+      vertical: gl.getUniformLocation(this.downscale, "vertical"),
+      downRatio: gl.getUniformLocation(this.downscale, "ratio"),
+      flipHeight: gl.getUniformLocation(this.downscale, "flipHeight"),
       img: gl.getUniformLocation(this.sharpen, "img"),
       peak: gl.getUniformLocation(this.sharpen, "peak"),
+      downscaled: gl.getUniformLocation(this.sharpen, "downscaled"),
     };
     this.src = texture(gl, gl.LINEAR);
-    this.mid = texture(gl, gl.NEAREST);
-    this.fbo = gl.createFramebuffer()!;
+    const target = (): Target => ({ texture: texture(gl, gl.NEAREST), fbo: gl.createFramebuffer()!, w: 0, h: 0 });
+    this.rows = target();
+    this.mid = target();
     this.maxSize = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) as number, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    // 不需要顶点数据（见 VERTEX），但有的实现要求绑着一个顶点数组
     this.vao = gl.createVertexArray();
     if (this.vao) gl.bindVertexArray(this.vao);
   }
@@ -148,10 +221,13 @@ class Enhancer {
     const gl = this.gl;
     if (!gl.isContextLost()) {
       gl.deleteProgram(this.upscale);
+      gl.deleteProgram(this.downscale);
       gl.deleteProgram(this.sharpen);
       gl.deleteTexture(this.src);
-      gl.deleteTexture(this.mid);
-      gl.deleteFramebuffer(this.fbo);
+      for (const target of [this.rows, this.mid]) {
+        gl.deleteTexture(target.texture);
+        gl.deleteFramebuffer(target.fbo);
+      }
       if (this.vao) gl.deleteVertexArray(this.vao);
       gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
@@ -159,10 +235,29 @@ class Enhancer {
     this.canvas.height = 1;
   }
 
+  /** 中间纹理只在尺寸变了时分配。最后一遍直接画到 canvas（target = null）。 */
+  private pass(src: WebGLTexture, target: Target | null, w: number, h: number) {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target?.fbo ?? null);
+    if (target && (target.w !== w || target.h !== h)) {
+      gl.bindTexture(gl.TEXTURE_2D, target.texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.texture, 0);
+      target.w = w;
+      target.h = h;
+    }
+    gl.viewport(0, 0, w, h);
+    gl.bindTexture(gl.TEXTURE_2D, src);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  /** 把 `frame` 缩放到 `w`×`h` 并按需锐化。放不下（超过显卡的纹理上限）返回 null；出错时抛出 */
   render(frame: VideoFrame, w: number, h: number, level: EnhanceLevel): OffscreenCanvas | null {
     const gl = this.gl;
     const fw = frame.displayWidth;
     const fh = frame.displayHeight;
+    const downscaled = w < fw || h < fh;
+    if (!downscaled && level === "off") return null;
     if (w > this.maxSize || h > this.maxSize || fw > this.maxSize || fh > this.maxSize) return null;
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
@@ -172,34 +267,33 @@ class Enhancer {
     gl.bindTexture(gl.TEXTURE_2D, this.src);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, frame);
 
-    let img = this.src;
-    if (w !== fw || h !== fh) {
-      if (this.midW !== w || this.midH !== h) {
-        gl.bindTexture(gl.TEXTURE_2D, this.mid);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
-        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.mid, 0);
-        this.midW = w;
-        this.midH = h;
-        gl.bindTexture(gl.TEXTURE_2D, this.src);
-      }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
-      gl.viewport(0, 0, w, h);
+    const resize = w !== fw || h !== fh;
+    if (downscaled) {
+      gl.useProgram(this.downscale);
+      gl.uniform1i(this.u.vertical, 0);
+      gl.uniform1f(this.u.downRatio, fw / w);
+      gl.uniform1f(this.u.flipHeight, 0);
+      this.pass(this.src, this.rows, w, fh);
+      // 只有直接画到 canvas 时才翻转 y；否则由最后的锐化完成。
+      gl.uniform1i(this.u.vertical, 1);
+      gl.uniform1f(this.u.downRatio, fh / h);
+      gl.uniform1f(this.u.flipHeight, level === "off" ? h : 0);
+      this.pass(this.rows.texture, level === "off" ? null : this.mid, w, h);
+    } else if (resize) {
       gl.useProgram(this.upscale);
       gl.uniform1i(this.u.src, 0);
       gl.uniform2f(this.u.srcSize, fw, fh);
       gl.uniform2f(this.u.ratio, fw / w, fh / h);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      img = this.mid;
+      this.pass(this.src, this.mid, w, h);
     }
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, w, h);
-    gl.bindTexture(gl.TEXTURE_2D, img);
-    gl.useProgram(this.sharpen);
-    gl.uniform1i(this.u.img, 0);
-    gl.uniform1f(this.u.peak, PEAK[level]);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (level !== "off") {
+      gl.useProgram(this.sharpen);
+      gl.uniform1i(this.u.img, 0);
+      gl.uniform1f(this.u.peak, PEAK[level]);
+      gl.uniform1i(this.u.downscaled, downscaled ? 1 : 0);
+      this.pass(resize ? this.mid.texture : this.src, null, w, h);
+    }
     if (gl.isContextLost()) throw new Error("WebGL context lost");
     return this.canvas;
   }
