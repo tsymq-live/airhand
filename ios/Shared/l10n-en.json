@@ -106,6 +106,8 @@
   "virtual_scale": "Display scaling",
   "auto_privacy": "Start privacy mode automatically",
   "auto_privacy_hint": "Applies the next time you connect to this device",
+  "session_actions": "Actions",
+  "session_settings": "Settings",
   "auto_host_mute": "Mute host speakers when connecting",
   "host_mute": "Mute host speakers",
   "host_mute_desc": "Mute the host’s default output without stopping audio streaming. Restored on disconnect.",

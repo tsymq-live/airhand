@@ -831,4 +831,6 @@
     <string name="virtual_scale">Display scaling</string>
     <string name="auto_privacy">Start privacy mode automatically</string>
     <string name="auto_privacy_hint">Applies the next time you connect to this device</string>
+    <string name="session_actions">Actions</string>
+    <string name="session_settings">Settings</string>
 </resources>

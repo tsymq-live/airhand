@@ -106,6 +106,8 @@
   "virtual_scale": "显示缩放",
   "auto_privacy": "连接时自动防窥",
   "auto_privacy_hint": "仅影响下次连接此设备",
+  "session_actions": "快捷操作",
+  "session_settings": "会话设置",
   "auto_host_mute": "连接此设备时自动静音被控端",
   "host_mute": "被控端静音",
   "host_mute_desc": "只静音对方的默认输出，不关闭声音传输。断开后自动恢复",

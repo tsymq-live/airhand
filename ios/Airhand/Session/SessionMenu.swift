@@ -20,6 +20,7 @@ struct SessionMenu: View {
     let ui: SessionUIState
     let actions: SessionMenuActions
 
+    @State private var settingsTab = false
     private var computer: Bool { !session.os.isPhone }
 
     var body: some View {
@@ -27,13 +28,18 @@ struct SessionMenu: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     header
-                    tiles
-                    pages
+                    Picker(L.t("session_settings"), selection: $settingsTab) {
+                        Text(L.t("session_actions")).tag(false)
+                        Text(L.t("session_settings")).tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    if settingsTab { pages } else { tiles }
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 12)
             }
             .background(Theme.bg.ignoresSafeArea())
+            .overlay(alignment: .leading) { Capsule().fill(Theme.stroke).frame(width: 4, height: 44).padding(.leading, 4).allowsHitTesting(false) }
             .toolbar(.hidden, for: .navigationBar)
         }
         .preferredColorScheme(.dark)

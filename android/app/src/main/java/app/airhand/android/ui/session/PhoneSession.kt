@@ -224,6 +224,7 @@ fun PhoneSession(
             session.input(listOf(Input.button(Input.LEFT, false)), true)
         }
     }
+    var settingsTab by rememberSaveable { mutableStateOf(false) }
     var page by remember { mutableStateOf(Page.MAIN) }
     var confirmExit by remember { mutableStateOf(false) }
     var dismissed by remember { mutableStateOf(setOf<String>()) }
@@ -555,7 +556,7 @@ fun PhoneSession(
 
     RightSideDrawer(visible = menu, onDismiss = { menu = false }) {
         val menuScroll = rememberScrollState()
-        LaunchedEffect(page, menu) { if (menu) menuScroll.scrollTo(0) }
+        LaunchedEffect(page, menu, settingsTab) { if (menu) menuScroll.scrollTo(0) }
         Column(
             Modifier
                 .fillMaxSize()
@@ -564,7 +565,7 @@ fun PhoneSession(
         ) {
             when (page) {
                 Page.MAIN -> MainMenu(
-                    session, name, landscape, gameOn,
+                    session, name, landscape, gameOn, settingsTab, { settingsTab = it },
                     onRotate = {
                         menu = false
                         onRotate()
@@ -901,6 +902,8 @@ private fun MainMenu(
     name: String,
     landscape: Boolean,
     gameOn: Boolean,
+    settingsTab: Boolean,
+    selectTab: (Boolean) -> Unit,
     onRotate: () -> Unit,
     onKeyboard: () -> Unit,
     onPage: (Page) -> Unit,
@@ -950,41 +953,48 @@ private fun MainMenu(
     }
     Spacer(Modifier.height(8.dp))
 
-    FlowRow(
-        Modifier.padding(horizontal = 8.dp),
-        maxItemsInEachRow = 4,
-    ) {
-        val cell = Modifier.weight(1f)
-        if (!session.viewOnly) Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
-        Action(
-            if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
-            stringResource(if (audioOn) R.string.menu_sound_on else R.string.menu_sound_off),
-            cell,
-            active = audioOn,
-        ) { session.setAudio(!audioOn) }
-        Action(
-            if (landscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
-            stringResource(if (landscape) R.string.menu_to_portrait else R.string.menu_to_landscape),
-            cell,
-            onClick = onRotate,
-        )
-        Action(Icons.Outlined.LinkOff, stringResource(R.string.disconnect), cell, danger = true, onClick = onDisconnect)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(selected = !settingsTab, onClick = { selectTab(false) }, modifier = Modifier.weight(1f),
+            label = { Text(stringResource(R.string.session_actions)) })
+        FilterChip(selected = settingsTab, onClick = { selectTab(true) }, modifier = Modifier.weight(1f),
+            label = { Text(stringResource(R.string.session_settings)) })
     }
 
-    HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
-
-    FlowRow(
-        Modifier.padding(horizontal = 12.dp),
-        maxItemsInEachRow = 3,
-    ) {
-        val cell = Modifier.weight(1f)
-        Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell, active = privacy?.active == true || virtualDisplay?.active == true) { onPage(Page.VIDEO) }
-        Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = (avSyncOn && audioOn) || hostMute?.on == true) { onPage(Page.AUDIO) }
-        if (!session.viewOnly) {
-            Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
-            Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
-            Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
-            Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
+    if (!settingsTab) {
+        FlowRow(
+            Modifier.padding(horizontal = 8.dp),
+            maxItemsInEachRow = if (session.viewOnly) 2 else 3,
+        ) {
+            val cell = Modifier.weight(1f)
+            if (!session.viewOnly) Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
+            Action(
+                if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
+                stringResource(if (audioOn) R.string.menu_sound_on else R.string.menu_sound_off),
+                cell,
+                active = audioOn,
+            ) { session.setAudio(!audioOn) }
+            Action(
+                if (landscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
+                stringResource(if (landscape) R.string.menu_to_portrait else R.string.menu_to_landscape),
+                cell,
+                onClick = onRotate,
+            )
+            Action(Icons.Outlined.LinkOff, stringResource(R.string.disconnect), cell, danger = true, onClick = onDisconnect)
+        }
+    } else {
+        FlowRow(
+            Modifier.padding(horizontal = 12.dp),
+            maxItemsInEachRow = 2,
+        ) {
+            val cell = Modifier.weight(1f)
+            Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell, active = privacy?.active == true || virtualDisplay?.active == true) { onPage(Page.VIDEO) }
+            Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = (avSyncOn && audioOn) || hostMute?.on == true) { onPage(Page.AUDIO) }
+            if (!session.viewOnly) {
+                Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
+                Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
+                Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
+                Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
+            }
         }
     }
 }

@@ -822,4 +822,6 @@
     <string name="virtual_scale">显示缩放</string>
     <string name="auto_privacy">连接时自动防窥</string>
     <string name="auto_privacy_hint">仅影响下次连接此设备</string>
+    <string name="session_actions">快捷操作</string>
+    <string name="session_settings">会话设置</string>
 </resources>
