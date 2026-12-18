@@ -826,4 +826,6 @@
     <string name="virtual_scroll_up">Scroll up</string>
     <string name="virtual_scroll_down">Scroll down</string>
     <string name="on_screen_controls_section">Session controls</string>
+    <string name="auto_host_mute">Mute host speakers when connecting</string>
+    <string name="auto_host_mute_hint">Applies on the next connection. Local playback is independent.</string>
 </resources>

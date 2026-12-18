@@ -408,6 +408,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       }
                     />
                   )}
+                  {!s.viewOnly && !s.application && s.hostMute !== null && (
+                    <MenuToggle checked={s.autoHostMute} onChange={(v) => s.setAutoHostMute(v)}
+                      label={<>{t("audio.autoHostMute")}<span className="muted small block">{t("audio.autoHostMuteHint")}</span></>} />
+                  )}
                   <MenuToggle checked={s.avSync} disabled={!s.audioEnabled} onChange={(v) => s.setAvSync(v)} label={<>{t("session.avSync")}<span className="muted small block">{t("session.avSyncHint")}</span><span className="muted small block">{syncHint(s)}</span></>} />
                   {(s.isNoticeMuted("audioFailed") || s.isNoticeMuted("noOpus")) && (
                     <><div className="dd-sep" /><button type="button" className="dd-item" onClick={() => { s.unmuteNotice("audioFailed"); s.unmuteNotice("noOpus"); }}>{t("notice.restoreAudioNotice")}</button></>

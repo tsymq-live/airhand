@@ -817,4 +817,6 @@
     <string name="virtual_scroll_up">向上滚动</string>
     <string name="virtual_scroll_down">向下滚动</string>
     <string name="on_screen_controls_section">快捷按键与虚拟控件</string>
+    <string name="auto_host_mute">连接此设备时自动静音被控端</string>
+    <string name="auto_host_mute_hint">下次连接时生效，不影响本机播放。</string>
 </resources>

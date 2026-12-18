@@ -168,6 +168,8 @@ struct SessionMenu: View {
                     }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
+                Toggle(L.t("auto_host_mute"), isOn: Binding(get: { session.autoHostMute }, set: { session.setAutoHostMute($0) }))
+                    .padding(.horizontal, 16).padding(.vertical, 12)
             }
             if let vd = session.virtualDisplayState, !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)

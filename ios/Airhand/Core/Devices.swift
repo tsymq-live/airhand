@@ -3,6 +3,7 @@ import Observation
 
 struct DevicePrefs: Codable, Equatable {
     var privacy: Bool? = nil
+    var autoHostMute: Bool? = nil
     var virtualDisplay: Bool? = nil
     var virtualWidth: Int? = nil
     var virtualHeight: Int? = nil
@@ -21,6 +22,7 @@ struct DevicePrefs: Codable, Equatable {
 
     var isEmpty: Bool {
         privacy == nil &&
+        autoHostMute == nil &&
             virtualDisplay == nil &&
             VirtualDisplayRes.sanitize(width: virtualWidth, height: virtualHeight) == nil &&
             virtualMatchScreen == nil &&
@@ -39,6 +41,7 @@ struct DevicePrefs: Codable, Equatable {
     var json: JSON {
         var o: JSON = [:]
         if let privacy { o["privacy"] = privacy }
+        if let autoHostMute { o["autoHostMute"] = autoHostMute }
         if let virtualDisplay { o["virtualDisplay"] = virtualDisplay }
         if let vr = VirtualDisplayRes.sanitize(width: virtualWidth, height: virtualHeight) {
             o["virtualWidth"] = vr.width
@@ -87,6 +90,7 @@ struct DevicePrefs: Codable, Equatable {
         let updatedAt = o.int64("updatedAt").flatMap { $0 > 0 ? $0 : nil }
         let p = DevicePrefs(
             privacy: o.optBool("privacy"),
+            autoHostMute: o.optBool("autoHostMute"),
             virtualDisplay: o.optBool("virtualDisplay"),
             virtualWidth: virtualRes?.width,
             virtualHeight: virtualRes?.height,
@@ -120,6 +124,7 @@ struct DevicePrefs: Codable, Equatable {
         let mergedRes = primaryOwnsVirtual ? pRes : sRes
         let merged = DevicePrefs(
             privacy: primary.privacy ?? secondary.privacy,
+            autoHostMute: primary.autoHostMute ?? secondary.autoHostMute,
             virtualDisplay: primary.virtualDisplay ?? secondary.virtualDisplay,
             virtualWidth: mergedRes?.width,
             virtualHeight: mergedRes?.height,
@@ -142,6 +147,7 @@ struct DevicePrefs: Codable, Equatable {
     static func patchCloudJson(existing: JSON?, next: DevicePrefs) -> JSON {
         var out = existing ?? [:]
         if let privacy = next.privacy { out["privacy"] = privacy }
+        if let autoHostMute = next.autoHostMute { out["autoHostMute"] = autoHostMute }
         if let virtualDisplay = next.virtualDisplay { out["virtualDisplay"] = virtualDisplay }
         if let vr = VirtualDisplayRes.sanitize(width: next.virtualWidth, height: next.virtualHeight) {
             out["virtualWidth"] = vr.width

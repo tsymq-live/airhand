@@ -115,7 +115,8 @@ class RemoteSession(
     val audioOn = MutableStateFlow(initialPrefs?.audio ?: app.settings.value.audio)
     data class HostMute(val on: Boolean, val failed: Boolean)
     val hostMute = MutableStateFlow<HostMute?>(null)
-    @Volatile private var hostMuteWanted = false
+    val autoHostMute = MutableStateFlow(initialPrefs?.autoHostMute == true)
+    @Volatile private var hostMuteWanted = mode == Mode.CONTROL && autoHostMute.value
     val avSyncOn = MutableStateFlow(initialPrefs?.avSync ?: app.settings.value.avSync)
     @Volatile
     private var clipboardSyncPref = initialPrefs?.clipboardSync ?: true
@@ -266,6 +267,7 @@ class RemoteSession(
         val vRes = if (hasVirtual) VirtualDisplayRes.sanitize(virtualWidth.value, virtualHeight.value) else null
         return DevicePrefs(
             privacy = privacyPref,
+            autoHostMute = autoHostMute.value,
             virtualDisplay = if (hasVirtual) virtualDisplayPref else null,
             virtualWidth = vRes?.first,
             virtualHeight = vRes?.second,
@@ -312,6 +314,10 @@ class RemoteSession(
         val nextTs = latest.updatedAt ?: 0L
         if (nextTs <= prefsUpdatedAt) return
         prefsUpdatedAt = nextTs
+        latest.autoHostMute?.let {
+            autoHostMute.value = it
+            hostMuteWanted = mode == Mode.CONTROL && it
+        }
         latest.privacy?.let {
             privacyPref = it
             if (mode == Mode.CONTROL) privacyWanted = it
@@ -1037,6 +1043,12 @@ class RemoteSession(
     fun setAudio(on: Boolean) {
         audioOn.value = on
         if (on) startAudio() else stopAudio()
+        persistPrefs()
+    }
+
+    fun setAutoHostMute(on: Boolean) {
+        if (mode != Mode.CONTROL || hostMute.value == null) return
+        autoHostMute.value = on
         persistPrefs()
     }
 

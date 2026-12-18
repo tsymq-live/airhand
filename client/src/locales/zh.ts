@@ -396,6 +396,8 @@ export default {
   "terminal.error.expired": "目标终端已不存在",
   "terminal.error.spawnFailed": "启动 shell 失败：{detail}",
   "audio.muted": "本机不播放远程声音",
+  "audio.autoHostMute": "连接此设备时自动静音被控端",
+  "audio.autoHostMuteHint": "下次连接时生效，不影响本机播放。",
   "audio.hostMuteHint": "只静音对方的默认输出，不关闭声音传输。断开后自动恢复",
   "audio.hostMuteFailed": "未能静音，请检查对方的默认输出设备",
   "audio.jitter": "抖动缓冲 {ms} ms",

@@ -416,6 +416,7 @@ class SettingsStore(context: Context) {
 
 data class DevicePrefs(
     val privacy: Boolean? = null,
+    val autoHostMute: Boolean? = null,
     val virtualDisplay: Boolean? = null,
     val virtualWidth: Int? = null,
     val virtualHeight: Int? = null,
@@ -434,6 +435,7 @@ data class DevicePrefs(
 ) {
     fun isEmpty(): Boolean =
         privacy == null &&
+        autoHostMute == null &&
             virtualDisplay == null &&
             VirtualDisplayRes.sanitize(virtualWidth, virtualHeight) == null &&
             virtualMatchScreen == null &&
@@ -450,6 +452,7 @@ data class DevicePrefs(
 
     fun toJson(): JSONObject = JSONObject().apply {
         privacy?.let { put("privacy", it) }
+        autoHostMute?.let { put("autoHostMute", it) }
         virtualDisplay?.let { put("virtualDisplay", it) }
         VirtualDisplayRes.sanitize(virtualWidth, virtualHeight)?.let { (w, h) ->
             put("virtualWidth", w)
@@ -482,6 +485,7 @@ data class DevicePrefs(
         fun parse(o: JSONObject?): DevicePrefs? {
             if (o == null) return null
             val privacy = o.opt("privacy") as? Boolean
+            val autoHostMute = o.opt("autoHostMute") as? Boolean
             val virtualDisplay = o.opt("virtualDisplay") as? Boolean
             val virtualRes = VirtualDisplayRes.sanitize(
                 optRoundedInt(o, "virtualWidth"),
@@ -506,6 +510,7 @@ data class DevicePrefs(
             val updatedAt = (o.opt("updatedAt") as? Number)?.toLong()?.takeIf { it > 0L }
             return DevicePrefs(
                 privacy = privacy,
+                autoHostMute = autoHostMute,
                 virtualDisplay = virtualDisplay,
                 virtualWidth = virtualRes?.first,
                 virtualHeight = virtualRes?.second,
@@ -537,6 +542,7 @@ data class DevicePrefs(
             val mergedRes = if (primaryOwnsVirtual) pRes else sRes
             return DevicePrefs(
                 privacy = primary.privacy ?: secondary.privacy,
+                autoHostMute = primary.autoHostMute ?: secondary.autoHostMute,
                 virtualDisplay = primary.virtualDisplay ?: secondary.virtualDisplay,
                 virtualWidth = mergedRes?.first,
                 virtualHeight = mergedRes?.second,
@@ -558,6 +564,7 @@ data class DevicePrefs(
         fun patchCloudJson(existing: JSONObject?, next: DevicePrefs): JSONObject {
             val out = if (existing != null) JSONObject(existing.toString()) else JSONObject()
             next.privacy?.let { out.put("privacy", it) }
+            next.autoHostMute?.let { out.put("autoHostMute", it) }
             next.virtualDisplay?.let { out.put("virtualDisplay", it) }
             val vr = VirtualDisplayRes.sanitize(next.virtualWidth, next.virtualHeight)
             if (vr != null) {

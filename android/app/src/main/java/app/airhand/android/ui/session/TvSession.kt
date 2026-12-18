@@ -375,6 +375,9 @@ private fun TvMenu(
                 stringResource(R.string.host_mute),
                 stringResource(if (mute.failed) R.string.host_mute_failed else if (mute.on) R.string.on else R.string.off),
             ) { session.setHostMute(!mute.on) }
+            val autoMute by session.autoHostMute.collectAsState()
+            TvMenuItem(Icons.AutoMirrored.Outlined.VolumeOff, stringResource(R.string.auto_host_mute),
+                stringResource(if (autoMute) R.string.on else R.string.off)) { session.setAutoHostMute(!autoMute) }
         }
         TvMenuItem(Icons.Outlined.Sync, stringResource(R.string.av_sync), stringResource(if (avSyncOn) R.string.on else R.string.off)) {
             session.setAvSync(!avSyncOn)

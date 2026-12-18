@@ -373,6 +373,8 @@ const en: Record<MsgKey, Msg> = {
   "session.noClipboard": "No text on local clipboard",
   "session.typed": (p) => `Typed ${p.n} ${plural(p.n, "character", "characters")}`,
   "audio.muted": "Remote sound is off on this device",
+  "audio.autoHostMute": "Mute host speakers when connecting",
+  "audio.autoHostMuteHint": "Applies on the next connection. Local playback is independent.",
   "audio.hostMuteHint": "Mute the host’s default output without stopping audio streaming. Restored on disconnect",
   "audio.hostMuteFailed": "Couldn’t mute the host. Check its default output device",
   "audio.jitter": "Jitter buffer {ms} ms",

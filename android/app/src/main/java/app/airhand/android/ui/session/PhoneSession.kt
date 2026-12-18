@@ -1383,6 +1383,13 @@ private fun AudioCategoryPage(session: RemoteSession) {
             checked = it.on,
             onChange = session::setHostMute,
         )
+        val autoMute by session.autoHostMute.collectAsState()
+        ToggleRow(
+            title = stringResource(R.string.auto_host_mute),
+            desc = stringResource(R.string.auto_host_mute_hint),
+            checked = autoMute,
+            onChange = session::setAutoHostMute,
+        )
     }
     ToggleRow(
         title = stringResource(R.string.av_sync),

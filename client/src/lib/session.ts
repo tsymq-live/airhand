@@ -252,6 +252,7 @@ export class RemoteSession implements GamepadTarget {
   hostMute: boolean | null = null;
   hostMuteFailed = false;
   private hostMuteWanted = false;
+  autoHostMute = false;
   avSync = false;
   micState: MicState | null = null;
   micDetail: string | null = null;
@@ -389,6 +390,8 @@ export class RemoteSession implements GamepadTarget {
     }
     const p = saved?.prefs;
     this.privacyPref = p?.privacy ?? false;
+    this.autoHostMute = p?.autoHostMute === true;
+    this.hostMuteWanted = !locked && this.autoHostMute;
     this.autoPrivacy = p?.autoPrivacy;
     this.privacyWanted = !locked && this.privacyOnConnect;
     const scale = extra?.virtualDisplay?.scale ?? p?.virtualScale;
@@ -490,6 +493,7 @@ export class RemoteSession implements GamepadTarget {
       mouse: locked ? this.savedMouseMode : this.input.mode,
       swapCtrlCommand: this.swapCtrlCommand,
       privacy: this.privacyPref,
+      autoHostMute: this.autoHostMute,
       ...(this.autoPrivacy !== undefined ? { autoPrivacy: this.autoPrivacy } : {}),
       ...(this.audioExplicit ? { audio: this.application ? this.savedAudioEnabled : this.audioEnabled } : {}),
       avSync: this.application ? this.savedAvSync : this.avSync,
@@ -1917,6 +1921,13 @@ export class RemoteSession implements GamepadTarget {
       this.toastNotice = null;
     }
     this.syncAudio();
+    this.markPrefsChanged();
+    this.emit();
+  }
+
+  setAutoHostMute(on: boolean) {
+    if (this.viewOnly || this.application || this.hostMute === null || this.disposed) return;
+    this.autoHostMute = on;
     this.markPrefsChanged();
     this.emit();
   }

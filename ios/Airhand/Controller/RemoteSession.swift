@@ -38,6 +38,7 @@ final class RemoteSession {
     private(set) var audioOn: Bool
     private(set) var hostMute: Bool?
     private(set) var hostMuteFailed = false
+    private(set) var autoHostMute = false
     @ObservationIgnored private var hostMuteWanted = false
     private(set) var avSyncOn: Bool
     var mouseLock = false
@@ -157,6 +158,8 @@ final class RemoteSession {
         let initialPreferredCodec = merged?.codec ?? (app.settings.codec.isEmpty ? nil : app.settings.codec)
         preferredCodec = initialPreferredCodec
         preferredTouchMode = merged?.touchMode
+        autoHostMute = merged?.autoHostMute == true
+        hostMuteWanted = !isViewOnly && merged?.autoHostMute == true
         privacyPref = merged?.privacy ?? false
         privacyWanted = isViewOnly ? false : privacyPref
         let savedRes = VirtualDisplayRes.sanitize(width: merged?.virtualWidth, height: merged?.virtualHeight)
@@ -224,6 +227,7 @@ final class RemoteSession {
         let vRes = hasVirtual ? VirtualDisplayRes.sanitize(width: virtualWidth, height: virtualHeight) : nil
         return DevicePrefs(
             privacy: privacyPref,
+            autoHostMute: autoHostMute,
             virtualDisplay: hasVirtual ? virtualDisplayPref : nil,
             virtualWidth: vRes?.width,
             virtualHeight: vRes?.height,
@@ -287,6 +291,10 @@ final class RemoteSession {
         )
         guard let latest, (latest.updatedAt ?? 0) > prefsUpdatedAt else { return }
         prefsUpdatedAt = latest.updatedAt ?? prefsUpdatedAt
+        if let mute = latest.autoHostMute {
+            autoHostMute = mute
+            hostMuteWanted = !viewOnly && mute
+        }
         if let priv = latest.privacy {
             privacyPref = priv
             if !viewOnly { privacyWanted = priv }
@@ -957,6 +965,12 @@ final class RemoteSession {
             preferredDisplayName = name
         }
         command { Commands.display($0, index) }
+        persistPrefs()
+    }
+
+    func setAutoHostMute(_ on: Bool) {
+        guard !viewOnly, hostMute != nil else { return }
+        autoHostMute = on
         persistPrefs()
     }
 

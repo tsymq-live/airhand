@@ -103,6 +103,7 @@
   "play_audio_desc": "连接后自动开启声音",
   "av_sync": "音画同步",
   "av_sync_desc": "对齐音视频（观影用，会增加输入延迟）",
+  "auto_host_mute": "连接此设备时自动静音被控端",
   "host_mute": "被控端静音",
   "host_mute_desc": "只静音对方的默认输出，不关闭声音传输。断开后自动恢复",
   "host_mute_failed": "未能静音，请检查对方的默认输出设备",

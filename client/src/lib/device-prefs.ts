@@ -28,6 +28,7 @@ export interface DevicePrefs {
   swapCtrlCommand?: boolean;
   privacy?: boolean;
   autoPrivacy?: boolean;
+  autoHostMute?: boolean;
   virtualDisplay?: boolean;
   virtualWidth?: number;
   virtualHeight?: number;
@@ -110,6 +111,7 @@ export function sanitizeDevicePrefs(raw: unknown): DevicePrefs {
   }
   if (typeof raw.swapCtrlCommand === "boolean") out.swapCtrlCommand = raw.swapCtrlCommand;
   if (typeof raw.autoPrivacy === "boolean") out.autoPrivacy = raw.autoPrivacy;
+  if (typeof raw.autoHostMute === "boolean") out.autoHostMute = raw.autoHostMute;
   if (typeof raw.privacy === "boolean") out.privacy = raw.privacy;
   if (typeof raw.virtualDisplay === "boolean") out.virtualDisplay = raw.virtualDisplay;
   if (typeof raw.virtualScale === "number" && VIRTUAL_SCALES.includes(raw.virtualScale)) out.virtualScale = raw.virtualScale;
@@ -157,6 +159,7 @@ export function hasDevicePrefs(p?: DevicePrefs | null): boolean {
     p.swapCtrlCommand !== undefined ||
     p.privacy !== undefined ||
     p.autoPrivacy !== undefined ||
+    p.autoHostMute !== undefined ||
     p.virtualDisplay !== undefined ||
     p.virtualScale !== undefined ||
     (typeof p.virtualWidth === "number" && p.virtualWidth > 0 && typeof p.virtualHeight === "number" && p.virtualHeight > 0) ||
@@ -194,6 +197,7 @@ export function toStoredDesktopPrefs(p?: DevicePrefs | null): DevicePrefs | null
   const s = sanitizeDevicePrefs(p);
   const out: DevicePrefs = {};
   if (s.autoPrivacy !== undefined) out.autoPrivacy = s.autoPrivacy;
+  if (s.autoHostMute !== undefined) out.autoHostMute = s.autoHostMute;
   if (s.privacy !== undefined) out.privacy = s.privacy;
   if (s.virtualScale !== undefined) out.virtualScale = s.virtualScale;
   if (s.virtualDisplay !== undefined) out.virtualDisplay = s.virtualDisplay;
