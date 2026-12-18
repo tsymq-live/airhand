@@ -86,6 +86,7 @@ interface State {
   localCursor: boolean;
   systemCursor: boolean;
   softwareCursor: boolean;
+  playRemoteSound: boolean;
   scrollStyle: ScrollStyle;
   settings: AllSettingsSnapshot | null;
   appLocked: boolean;
@@ -101,6 +102,7 @@ const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SYSTEM_CURSOR_KEY = "airhand.systemCursor";
+const SOUND_KEY = "airhand.playRemoteSound";
 const SOFTWARE_CURSOR_KEY = "airhand.softwareCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const LOCK_ON_OPEN_KEY = "airhand.lockOnOpen";
@@ -211,6 +213,9 @@ let state: State = {
   localCursor: loadLocalCursor(),
   systemCursor: loadSystemCursor(),
   softwareCursor: loadSoftwareCursor(),
+  playRemoteSound: (() => {
+    try { return globalThis.localStorage?.getItem(SOUND_KEY) !== "0"; } catch { return true; }
+  })(),
   scrollStyle: loadScrollStyle(),
   settings: null,
   appLocked: loadLockOnOpen(),
@@ -258,6 +263,7 @@ function updateDisplay(
     | Pick<State, "enhance">
     | Pick<State, "localCursor">
     | Pick<State, "systemCursor">
+    | Pick<State, "playRemoteSound">
     | Pick<State, "softwareCursor">
     | Pick<State, "scrollStyle">,
   key: string,
@@ -270,6 +276,7 @@ function updateDisplay(
     localCursor: state.localCursor,
     systemCursor: state.systemCursor,
     softwareCursor: state.softwareCursor,
+    playRemoteSound: state.playRemoteSound,
     scrollStyle: state.scrollStyle,
     ...patch,
   };
@@ -335,6 +342,9 @@ export const store = {
   setSystemCursor: (systemCursor: boolean) => {
     if (systemCursor !== state.systemCursor) updateDisplay({ systemCursor }, SYSTEM_CURSOR_KEY, systemCursor ? "1" : "0", "refreshCursor");
   },
+  setPlayRemoteSound: (playRemoteSound: boolean) => {
+    updateDisplay({ playRemoteSound }, SOUND_KEY, playRemoteSound ? "1" : "0");
+  },
   setSoftwareCursor: (softwareCursor: boolean) => {
     if (softwareCursor !== state.softwareCursor) updateDisplay({ softwareCursor }, SOFTWARE_CURSOR_KEY, softwareCursor ? "1" : "0", "refreshCursor");
   },
@@ -345,6 +355,8 @@ export const store = {
     const prev = state;
     const { enhance, localCursor, scrollStyle } = settings.display;
     const systemCursor = Boolean(settings.display.systemCursor);
+    const playRemoteSound = settings.display.playRemoteSound !== false;
+    saveLocal(SOUND_KEY, playRemoteSound ? "1" : "0");
     const softwareCursor = Boolean(settings.display.softwareCursor);
     saveLocal(ENHANCE_KEY, enhance);
     saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
@@ -355,7 +367,7 @@ export const store = {
       LOCK_ON_OPEN_KEY,
       settings.security.appLockEnabled && settings.security.appLockOnOpen && settings.security.hasLockPassword ? "1" : "0",
     );
-    set({ settings, enhance, localCursor, systemCursor, softwareCursor, scrollStyle });
+    set({ settings, enhance, localCursor, systemCursor, softwareCursor, playRemoteSound, scrollStyle });
     if (enhance !== prev.enhance) for (const s of state.sessions.filter(isDesktop)) s.refreshLayout();
     if (localCursor !== prev.localCursor || systemCursor !== prev.systemCursor || softwareCursor !== prev.softwareCursor) for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
   },

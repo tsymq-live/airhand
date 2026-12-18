@@ -521,6 +521,7 @@ export interface DisplaySettings {
   localCursor: boolean;
   systemCursor: boolean;
   softwareCursor: boolean;
+  playRemoteSound: boolean;
   scrollStyle: ScrollStyle;
 }
 

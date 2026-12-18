@@ -1708,6 +1708,9 @@ fn parse_display(doc: &DocumentMut) -> DisplaySettings {
     if let Some(v) = t.get("system_cursor").and_then(Item::as_bool) {
         d.system_cursor = v;
     }
+    if let Some(v) = t.get("play_remote_sound").and_then(Item::as_bool) {
+        d.play_remote_sound = v;
+    }
     if let Some(v) = t.get("software_cursor").and_then(Item::as_bool) {
         d.software_cursor = v;
     }
@@ -1732,6 +1735,7 @@ fn write_display_in_doc(doc: &mut DocumentMut, clean: &DisplaySettings) -> Resul
     t["enhance"] = toml_edit::value(&clean.enhance);
     t["local_cursor"] = toml_edit::value(clean.local_cursor);
     t["system_cursor"] = toml_edit::value(clean.system_cursor);
+    t["play_remote_sound"] = toml_edit::value(clean.play_remote_sound);
     t["software_cursor"] = toml_edit::value(clean.software_cursor);
     t["scroll_style"] = toml_edit::value(&clean.scroll_style);
     Ok(())
@@ -3775,6 +3779,7 @@ mod tests {
             local_cursor: false,
             system_cursor: true,
             software_cursor: true,
+            play_remote_sound: false,
             scroll_style: "edge".into(),
         };
         let disp_clean = disp.sanitized();

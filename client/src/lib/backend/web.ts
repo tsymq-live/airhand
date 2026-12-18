@@ -111,6 +111,7 @@ function loadWebDisplay(): DisplaySettings {
   return {
     enhance: ENHANCE_LEVELS.find((l) => l === rawEnhance) ?? "off",
     localCursor: typeof rawCursor === "boolean" ? rawCursor : true,
+    playRemoteSound: saved?.playRemoteSound !== false,
     softwareCursor: saved?.softwareCursor === true,
     systemCursor: typeof rawSystemCursor === "boolean" ? rawSystemCursor : false,
     scrollStyle: SCROLL_STYLES.find((s) => s === rawScroll) ?? "auto",
@@ -368,6 +369,7 @@ class WebConsole extends ConsoleLink implements Backend {
       const clean = {
         enhance: ENHANCE_LEVELS.find((l) => l === display.enhance) ?? "off",
         localCursor: Boolean(display.localCursor),
+        playRemoteSound: display.playRemoteSound !== false,
         softwareCursor: Boolean(display.softwareCursor),
         systemCursor: Boolean(display.systemCursor),
         scrollStyle: SCROLL_STYLES.find((s) => s === display.scrollStyle) ?? "auto",

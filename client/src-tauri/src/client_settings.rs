@@ -89,6 +89,8 @@ pub struct DisplaySettings {
     pub system_cursor: bool,
     #[serde(default)]
     pub software_cursor: bool,
+    #[serde(default = "default_true")]
+    pub play_remote_sound: bool,
     #[serde(default = "default_scroll_style")]
     pub scroll_style: String,
 }
@@ -110,6 +112,7 @@ impl Default for DisplaySettings {
             local_cursor: true,
             system_cursor: false,
             software_cursor: false,
+            play_remote_sound: true,
             scroll_style: default_scroll_style(),
         }
     }
@@ -130,6 +133,7 @@ impl DisplaySettings {
             local_cursor: self.local_cursor,
             system_cursor: self.system_cursor,
             software_cursor: self.software_cursor,
+            play_remote_sound: self.play_remote_sound,
             scroll_style,
         }
     }

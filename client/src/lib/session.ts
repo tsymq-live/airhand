@@ -274,6 +274,8 @@ export class RemoteSession implements GamepadTarget {
   private virtualScaleTouched = false;
   readonly initialVirtualDisplay: boolean;
   private privacyPref = false;
+  private autoPrivacy?: boolean;
+  private audioExplicit = false;
   private virtualDisplayPref = false;
   private virtualDisplayTouched = false;
   private micPref = false;
@@ -387,7 +389,8 @@ export class RemoteSession implements GamepadTarget {
     }
     const p = saved?.prefs;
     this.privacyPref = p?.privacy ?? false;
-    this.privacyWanted = !locked && this.privacyPref;
+    this.autoPrivacy = p?.autoPrivacy;
+    this.privacyWanted = !locked && this.privacyOnConnect;
     const scale = extra?.virtualDisplay?.scale ?? p?.virtualScale;
     if (scale !== undefined && VIRTUAL_SCALES.includes(scale)) {
       this.virtualScale = scale;
@@ -403,7 +406,8 @@ export class RemoteSession implements GamepadTarget {
     this.virtualWidth = extra?.virtualDisplay ? extraVdRes.width : savedVdRes.width;
     this.virtualHeight = extra?.virtualDisplay ? extraVdRes.height : savedVdRes.height;
     this.initialVirtualDisplay = !locked && Boolean(extra?.forceVirtualDisplay || extra?.virtualDisplay?.on);
-    this.savedAudioEnabled = p?.audio ?? true;
+    this.audioExplicit = p?.audio !== undefined;
+    this.savedAudioEnabled = p?.audio ?? store.get().playRemoteSound ?? true;
     this.audioEnabled = this.application ? false : this.savedAudioEnabled;
     this.savedAvSync = p?.avSync ?? false;
     this.avSync = this.application ? false : this.savedAvSync;
@@ -486,7 +490,8 @@ export class RemoteSession implements GamepadTarget {
       mouse: locked ? this.savedMouseMode : this.input.mode,
       swapCtrlCommand: this.swapCtrlCommand,
       privacy: this.privacyPref,
-      audio: this.application ? this.savedAudioEnabled : this.audioEnabled,
+      ...(this.autoPrivacy !== undefined ? { autoPrivacy: this.autoPrivacy } : {}),
+      ...(this.audioExplicit ? { audio: this.application ? this.savedAudioEnabled : this.audioEnabled } : {}),
       avSync: this.application ? this.savedAvSync : this.avSync,
       mic: this.micPref,
       clipboardSync: locked ? this.savedClipboardSync : this.clipboardSync,
@@ -1035,14 +1040,17 @@ export class RemoteSession implements GamepadTarget {
         else if (ev.state === "ready") this.camera.stop();
         else this.setCameraEnabled(false);
         break;
-      case "privacy":
+      case "privacy": {
         if (locked) return;
+        const requested = this.privacyState === null && this.privacyWanted;
         this.privacyState = ev.state;
         this.privacyDetail = ev.detail;
-        this.privacyWarning = ev.state === "screenOnly" || ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
         this.privacyWanted = ev.state === "on" || ev.state === "screenOnly" || ev.state === "starting";
+        this.privacyWarning = (requested && !this.privacyWanted) || ev.state === "screenOnly"
+          || ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
         if (this.privacyWanted) this.setAnnotating(false);
         break;
+      }
       case "virtualDisplay": {
         if (locked) return;
         const wasActive = this.virtualDisplayState === "on" || this.virtualDisplayState === "starting";
@@ -1765,6 +1773,16 @@ export class RemoteSession implements GamepadTarget {
     }
   }
 
+  // Existing devices follow the last toggle until a connection preference is chosen.
+  get privacyOnConnect() { return this.autoPrivacy ?? this.privacyPref; }
+
+  setPrivacyOnConnect(on: boolean) {
+    if (this.viewOnly || this.application) return;
+    this.autoPrivacy = on;
+    this.markPrefsChanged();
+    this.emit();
+  }
+
   setPrivacy(on: boolean) {
     if (on) this.setAnnotating(false);
     if (this.viewOnly || this.application) return;
@@ -1885,6 +1903,7 @@ export class RemoteSession implements GamepadTarget {
 
   setAudioEnabled(v: boolean) {
     if (this.application || this.audioEnabled === v) return;
+    this.audioExplicit = true;
     this.audioEnabled = v;
     if (v) {
       this.noOpus = false;

@@ -27,6 +27,7 @@ export interface DevicePrefs {
   mouse?: MouseMode;
   swapCtrlCommand?: boolean;
   privacy?: boolean;
+  autoPrivacy?: boolean;
   virtualDisplay?: boolean;
   virtualWidth?: number;
   virtualHeight?: number;
@@ -108,6 +109,7 @@ export function sanitizeDevicePrefs(raw: unknown): DevicePrefs {
     out.mouse = raw.mouse as MouseMode;
   }
   if (typeof raw.swapCtrlCommand === "boolean") out.swapCtrlCommand = raw.swapCtrlCommand;
+  if (typeof raw.autoPrivacy === "boolean") out.autoPrivacy = raw.autoPrivacy;
   if (typeof raw.privacy === "boolean") out.privacy = raw.privacy;
   if (typeof raw.virtualDisplay === "boolean") out.virtualDisplay = raw.virtualDisplay;
   if (typeof raw.virtualScale === "number" && VIRTUAL_SCALES.includes(raw.virtualScale)) out.virtualScale = raw.virtualScale;
@@ -154,6 +156,7 @@ export function hasDevicePrefs(p?: DevicePrefs | null): boolean {
     p.mouse !== undefined ||
     p.swapCtrlCommand !== undefined ||
     p.privacy !== undefined ||
+    p.autoPrivacy !== undefined ||
     p.virtualDisplay !== undefined ||
     p.virtualScale !== undefined ||
     (typeof p.virtualWidth === "number" && p.virtualWidth > 0 && typeof p.virtualHeight === "number" && p.virtualHeight > 0) ||
@@ -190,6 +193,7 @@ export function toStoredDesktopPrefs(p?: DevicePrefs | null): DevicePrefs | null
   if (!p) return null;
   const s = sanitizeDevicePrefs(p);
   const out: DevicePrefs = {};
+  if (s.autoPrivacy !== undefined) out.autoPrivacy = s.autoPrivacy;
   if (s.privacy !== undefined) out.privacy = s.privacy;
   if (s.virtualScale !== undefined) out.virtualScale = s.virtualScale;
   if (s.virtualDisplay !== undefined) out.virtualDisplay = s.virtualDisplay;

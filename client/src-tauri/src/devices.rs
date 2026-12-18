@@ -56,6 +56,8 @@ pub struct DevicePrefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub privacy: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_privacy: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub virtual_display: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub virtual_width: Option<u32>,
@@ -90,6 +92,7 @@ pub struct DevicePrefs {
 impl DevicePrefs {
     pub fn is_empty(&self) -> bool {
         self.privacy.is_none()
+            && self.auto_privacy.is_none()
             && self.virtual_display.is_none()
             && self.virtual_width.is_none()
             && self.virtual_height.is_none()
@@ -342,6 +345,7 @@ fn prefs_from(item: &Item) -> Option<DevicePrefs> {
     });
     DevicePrefs {
         privacy: b("privacy"),
+        auto_privacy: b("auto_privacy"),
         virtual_display: b("virtual_display"),
         virtual_width: u("virtual_width"),
         virtual_height: u("virtual_height"),
@@ -479,6 +483,9 @@ pub fn to_table(d: &Device) -> Option<Table> {
     }
     if let Some(p) = d.prefs.clone().and_then(DevicePrefs::normalize) {
         let mut it = InlineTable::new();
+        if let Some(v) = p.auto_privacy {
+            it.insert("auto_privacy", v.into());
+        }
         if let Some(v) = p.privacy {
             it.insert("privacy", v.into());
         }
@@ -648,6 +655,7 @@ mod tests {
         d.alias = Some("设计部".into());
         d.prefs = Some(DevicePrefs {
             privacy: Some(true),
+            auto_privacy: None,
             virtual_display: None,
             virtual_width: None,
             virtual_height: None,

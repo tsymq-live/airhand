@@ -129,6 +129,8 @@ function GeneralSettingsTab() {
   const app = useStore((s) => s.app);
   const enhance = useStore((s) => s.enhance);
   const localCursor = useStore((s) => s.localCursor);
+  const remoteSoundId = useId();
+  const playRemoteSound = useStore((s) => s.playRemoteSound);
   const softwareCursorId = useId();
   const softwareCursor = useStore((s) => s.softwareCursor);
   const systemCursor = useStore((s) => s.systemCursor);
@@ -245,6 +247,7 @@ function GeneralSettingsTab() {
               {ENHANCE_LEVELS.map((l) => <button key={l} type="button" className={enhance === l ? "active" : ""} onClick={() => store.setEnhance(l)}>{t(`quality.enhance.${l}`)}</button>)}
             </div>
           </div>
+          <SwitchRow id={remoteSoundId} label={t("sound.default")} hint={t("sound.defaultHint")} checked={playRemoteSound} onChange={(v) => store.setPlayRemoteSound(v)} />
           <SwitchRow id={systemCursorId} label={t("mouse.systemCursor")} checked={systemCursor} onChange={(v) => store.setSystemCursor(v)} />
           <SwitchRow id={softwareCursorId} label={t("mouse.softwareCursor")} hint={t("mouse.softwareCursor.hint")} disabled={systemCursor} checked={softwareCursor && !systemCursor} onChange={(v) => store.setSoftwareCursor(v)} />
           <SwitchRow id={cursorId} label={t("mouse.localCursor")} checked={localCursor} onChange={(v) => store.setLocalCursor(v)} />

@@ -522,7 +522,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         {!live && <SessionStatusOverlay s={s} />}
 
         {(() => {
-          const privacyNotice = s.privacyWarning ? privacyHint(s) : null;
+          const privacyNotice = s.privacyWarning ? (s.privacyState === "off" ? t("privacy.notStarted") : privacyHint(s)) : null;
           if (privacyNotice) {
             return (
               <div className="notice">
@@ -776,6 +776,8 @@ function VirtualPrivacyMenu({ s, onClose }: { s: RemoteSession; onClose: () => v
             checked={pOn} disabled={!pOk} onChange={(v) => s.setPrivacy(v)}
             label={<>{t("privacy.toggle")}<span className="muted small block">{privacyHint(s)}</span></>}
           />
+          <MenuToggle checked={s.privacyOnConnect} disabled={!pOk && !s.privacyOnConnect}
+            onChange={(v) => s.setPrivacyOnConnect(v)} label={<>{t("privacy.onConnect")}<span className="muted small block">{t("privacy.onConnectHint")}</span></>} />
           {pOk && <div className="dd-foot muted small">{t("privacy.note")}</div>}
         </>
       )}
