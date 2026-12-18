@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
-use airhand_dock::KeyboardMouse;
+use airhand_dock::usb::LinkEvent;
+use airhand_dock::{KeyboardMouse, UsbDevice};
 use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
 use tracing::warn;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -46,7 +47,7 @@ pub(crate) fn usb_ready() -> bool {
     let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
     active.is_some_and(|shared| {
         let shared = shared.lock().unwrap_or_else(|e| e.into_inner());
-        shared.device.is_ready()
+        shared.usb_ready()
     })
 }
 
@@ -170,7 +171,7 @@ struct Held {
 struct Shared {
     device: KeyboardMouse,
     held: HashMap<Control, Held>,
-    _keep: Option<mpsc::Sender<()>>,
+    keep: Option<mpsc::Sender<()>>,
 }
 
 impl Shared {
@@ -180,14 +181,31 @@ impl Shared {
             return existing;
         }
         let device = KeyboardMouse::new();
-        let shared = Arc::new(Mutex::new(Self {
-            _keep: (!crate::config::security_config().disable_usb_input)
-                .then(|| usb::start(device.clone())),
+        let shared = Arc::new_cyclic(|owner| Mutex::new(Self {
+            keep: (!crate::config::security_config().disable_usb_input)
+                .then(|| usb::start(device.clone(), owner.clone())),
             device,
             held: HashMap::new(),
         }));
         *active = Arc::downgrade(&shared);
         shared
+    }
+
+    fn usb_ready(&self) -> bool {
+        self.keep.is_some() && self.device.is_ready()
+    }
+
+    // 共享锁下停止入队并再次确认积压。只清空当前 HID，保留其他 USB 设备和会话按键计数。
+    fn drain_usb(&mut self) {
+        if self.keep.is_none() || self.device.wait_idle(Duration::from_millis(150)) {
+            return;
+        }
+        self.device.device().device().on_link(LinkEvent::Reset);
+        self.keep = None;
+        for held in self.held.values_mut() {
+            held.usb = false;
+        }
+        warn!("USB input stalled, using SendInput until all controllers disconnect");
     }
 
     /// 同一个键要等最后一个按着它的会话松开。返回需要交给 SendInput 的事件。
@@ -215,7 +233,7 @@ impl Shared {
             }
             return None;
         }
-        let usb = allow_usb && key.hid(&self.device, true);
+        let usb = allow_usb && self.keep.is_some() && key.hid(&self.device, true);
         self.held.insert(key, Held { sessions: 1, usb });
         (!usb).then(|| key.fallback(true))
     }
@@ -230,10 +248,12 @@ impl Shared {
         self.held.remove(&key);
         // 即使中途开了防窥也要在原设备上松开（钩子放过松开事件）；设备断了则补一个软件松开。
         if usb && key.hid(&self.device, false) {
-            None
-        } else {
-            Some(key.fallback(false))
+            self.drain_usb();
+            if self.usb_ready() {
+                return None;
+            }
         }
+        Some(key.fallback(false))
     }
 }
 
@@ -258,8 +278,9 @@ impl WinInjector {
         let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
         let follow = crate::host::desktop::follow_detailed();
         let on_desktop = matches!(follow, FollowOutcome::AlreadyOn | FollowOutcome::Switched);
-        let allow_usb = shared._keep.is_some() && usb::allowed(on_desktop);
+        let permitted = usb::allowed(on_desktop);
         for ev in events {
+            let allow_usb = shared.keep.is_some() && permitted;
             match ev {
                 InputEvent::MouseMove { x, y, .. } => {
                     if !x.is_finite() || !y.is_finite() {
@@ -522,8 +543,6 @@ fn to_absolute(d: &DisplayInfo, x: f32, y: f32) -> (u16, u16, bool) {
 
 #[cfg(test)]
 mod tests {
-    use airhand_dock::UsbDevice;
-    use airhand_dock::usb::LinkEvent;
 
     use super::*;
 
@@ -532,14 +551,31 @@ mod tests {
         Shared {
             device: KeyboardMouse::new(),
             held: HashMap::new(),
-            _keep: Some(mpsc::channel().0),
+            keep: Some(mpsc::channel().0),
         }
     }
 
     fn read(shared: &Shared) -> Option<Vec<u8>> {
+        poll(&shared.device)
+    }
+
+    fn read_next(shared: &Shared) -> std::thread::JoinHandle<Vec<u8>> {
+        let device = shared.device.clone();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            loop {
+                if let Some(report) = poll(&device) {
+                    return report;
+                }
+                assert!(start.elapsed() < Duration::from_secs(2));
+                std::thread::yield_now();
+            }
+        })
+    }
+
+    fn poll(device: &KeyboardMouse) -> Option<Vec<u8>> {
         let mut data = [0; 32];
-        shared
-            .device
+        device
             .device()
             .device()
             .poll_in(0x81, &mut data)
@@ -593,14 +629,51 @@ mod tests {
         assert_eq!(&read(&out).unwrap()[..2], &[1, 16]);
         assert_eq!(&read(&out).unwrap()[..2], &[3, 8]);
         let mut batch = Vec::new();
+        let next = read_next(&out);
         release(&mut out, &mut a, &mut batch);
-        assert_eq!(&read(&out).unwrap()[..2], &[3, 0]);
+        assert_eq!(&next.join().unwrap()[..2], &[3, 0]);
         assert_eq!(read(&out), None);
         assert!(out.change(&mut a, ctrl, false, false).is_none());
         // 中间开启了防窥，原先 USB 按下的键仍在 USB 上松开。
+        let next = read_next(&out);
         assert!(out.change(&mut b, ctrl, false, false).is_none());
-        assert_eq!(&read(&out).unwrap()[..2], &[1, 0]);
+        assert_eq!(&next.join().unwrap()[..2], &[1, 0]);
         assert!(out.held.is_empty() && batch.is_empty());
+    }
+
+    #[test]
+    fn stalled_release_uses_tagged_key_up_and_never_replays_the_backlog() {
+        let mut out = output();
+        let device = out.device.clone();
+        let mut a = HashSet::new();
+        let mut b = HashSet::new();
+        let key = Control::Key(keymap::lookup("KeyA").unwrap());
+        let left = Control::Button(MouseButton::Left);
+        assert_eq!(read(&out), None);
+        assert!(out.change(&mut a, key, true, true).is_none());
+        assert!(out.change(&mut b, key, true, true).is_none());
+        assert!(out.change(&mut b, left, true, true).is_none());
+        assert_eq!(read(&out).unwrap()[0], 1);
+        assert_eq!(&read(&out).unwrap()[..2], &[3, 1]);
+
+        // 设备仍就绪，但 Windows 不再提交读请求，积压的移动和松开都不能晚些时候重放。
+        assert!(device.move_relative(1, 2));
+        assert!(device.is_ready());
+        assert!(out.change(&mut a, key, false, true).is_none());
+        let up = out.change(&mut b, key, false, true).unwrap();
+        let ki = unsafe { up.Anonymous.ki };
+        assert!(ki.dwFlags.contains(KEYEVENTF_KEYUP));
+        assert_eq!(ki.dwExtraInfo, INJECTED);
+        assert!(out.keep.is_none());
+        assert_eq!(poll(&device), None);
+        let up = out.change(&mut b, left, false, true).unwrap();
+        assert_eq!(unsafe { up.Anonymous.mi }.dwFlags, MOUSEEVENTF_LEFTUP);
+        // 即使旧读端恢复，新输入仍只走兼容路径。
+        assert!(device.is_ready());
+        assert!(out.change(&mut a, key, true, true).is_some());
+        assert!(out.change(&mut a, key, false, true).is_some());
+        assert_eq!(poll(&device), None);
+        assert!(out.held.is_empty());
     }
 
     #[test]
