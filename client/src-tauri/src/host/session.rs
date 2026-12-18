@@ -1180,7 +1180,7 @@ impl Platform for Desktop {
                 self.virtual_sent = None;
                 self.screens.set_virtual_display(on, width, height, scale);
             }
-            Request::Terminal(_) | Request::Application(_) => {}
+            Request::Terminal(_) | Request::Application(_) | Request::ResizeApplication { .. } => {}
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {

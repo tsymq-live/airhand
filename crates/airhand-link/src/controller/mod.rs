@@ -130,10 +130,11 @@ pub enum Command {
         #[serde(default)]
         stream: u8,
     },
-    /// 应用会话：选择一个窗口，或停止采集并刷新列表。
+    /// 应用会话：选择一个窗口、停止采集并刷新列表，或调整已选窗口的大小。
     Application {
         sid: u32,
         window: Option<u32>,
+        size: Option<[u32; 2]>,
     },
     Display {
         sid: u32,
@@ -251,7 +252,7 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("index", index)
                 .finish(),
-            Self::Application { sid, window } => f
+            Self::Application { sid, window, .. } => f
                 .debug_struct("Application")
                 .field("sid", sid)
                 .field("window", window)
@@ -1077,8 +1078,8 @@ impl ControllerService {
                     streams: vec![StreamView::display(index)],
                 },
             ),
-            Command::Application { sid, window } => {
-                (sid, ControllerMsg::Application { id: window })
+            Command::Application { sid, window, size } => {
+                (sid, ControllerMsg::Application { id: window, size })
             }
             Command::View { sid, mut streams } => {
                 streams.truncate(airhand_proto::MAX_STREAMS as usize);

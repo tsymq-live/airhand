@@ -1130,6 +1130,11 @@ fn popout_fullscreen(app: AppHandle, label: String) -> Result<bool, Problem> {
 }
 
 #[tauri::command]
+fn popout_app(app: AppHandle, label: String, action: popout::AppAction) -> Result<(), Problem> {
+    popout::app_action(&app, &label, action).map_err(Problem::failed)
+}
+
+#[tauri::command]
 fn popout_app_minimized(app: AppHandle, label: String, minimized: bool) -> Result<bool, Problem> {
     if !label.starts_with("popout-app-") {
         return Ok(false);
@@ -2788,6 +2793,7 @@ pub fn run() {
             popout_app_minimized,
             popout_focus,
             popout_close,
+            popout_app,
             devices_load,
             devices_save,
             server_config,

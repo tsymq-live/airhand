@@ -249,7 +249,8 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
             }
         }
         ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
-        ControllerMsg::Application { id } => Request::Application(id),
+        ControllerMsg::Application { id, size:None } => Request::Application(id),
+        ControllerMsg::Application{id,size:Some(size)}=>Request::ResizeApplication{id:id?,size},
         ControllerMsg::Direct(_) | ControllerMsg::Files(_) | ControllerMsg::Terminal(None) => {
             return None;
         }
@@ -785,6 +786,21 @@ mod tests {
                 stream: 2
             }),
             Some(Request::Keyframe(Some((2, 7))))
+        );
+        let size = [1200, 900];
+        assert_eq!(
+            request(ControllerMsg::Application {
+                id: Some(3),
+                size: Some(size)
+            }),
+            Some(Request::ResizeApplication { id: 3, size })
+        );
+        assert_eq!(
+            request(ControllerMsg::Application {
+                id: None,
+                size: Some(size)
+            }),
+            None
         );
         let many: Vec<_> = (0..9).map(StreamView::display).collect();
         assert_eq!(

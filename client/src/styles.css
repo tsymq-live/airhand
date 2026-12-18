@@ -5451,3 +5451,12 @@ input[type="range"].settings-range {
 @media (forced-colors: active) {
   .annotation-tools [aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -3px; }
 }
+
+/* 桌面应用窗口本身跟随远端宽高比。铺到边缘，不给编码器取偶数或 DPI 取整留下黑线。 */
+.popout.seamless :is(.remote-screen, .remote-canvas) {
+  width: 100%;
+  height: 100%;
+}
+.popout.seamless .remote-canvas {
+  inset: 0;
+}

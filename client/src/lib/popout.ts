@@ -38,6 +38,8 @@ export class Popout {
   onReady: (() => void) | null = null;
   onClosed: (() => void) | null = null;
   onResize: (() => void) | null = null;
+  /** 例如通过任务栏或 Alt+Tab 切回此窗口。 */
+  onFocus: (() => void) | null = null;
   onVisibilityChange: (() => void) | null = null;
   onChange: (() => void) | null = null;
 
@@ -57,13 +59,15 @@ export class Popout {
   }
 
   static open(title: string, app?: { width: number; height: number }): Popout | null {
-    const label = `popout-${app ? "app-" : ""}${Date.now().toString(36)}-${(seq++).toString(36)}`;
+    // WebView2 不一定保留 features.size；给桌面端的 label 带原始像素，不用主窗口的 DPI 猜。
+    const prefix = app ? `popout-app-${app.width}x${app.height}-` : "popout-";
+    const label = `${prefix}${Date.now().toString(36)}-${(seq++).toString(36)}`;
     let features =
       api.kind === "desktop"
         ? "popup"
         : `popup,width=${Math.round(window.outerWidth * 0.8)},height=${Math.round(window.outerHeight * 0.8)}`;
     // 应用优先按原始像素打开，过大时等比缩到工作区内。之后用户可以自由移动、缩放。
-    if (app && app.width > 0 && app.height > 0) {
+    if (api.kind === "web" && app && app.width > 0 && app.height > 0) {
       const scale = Math.min(1 / (window.devicePixelRatio || 1),
         screen.availWidth * 0.9 / app.width, screen.availHeight * 0.85 / app.height);
       features = `popup,width=${Math.max(260, Math.round(app.width * scale))},height=${Math.max(160, Math.round(app.height * scale))}`;
@@ -128,6 +132,7 @@ export class Popout {
     doc.body.appendChild(this.root);
 
     const signal = this.abort.signal;
+    win.addEventListener("focus", () => this.onFocus?.(), { signal });
     const unVisibility = watchVisibility(doc, (hidden) => {
       this.hidden = hidden;
       this.onVisibilityChange?.();

@@ -63,7 +63,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
 
   return (
     <>
-      {!appLocked && (
+      {!appLocked && !p.root.classList.contains("seamless") && (
         <SessionToolbar fullscreen={floating} popout>
           <span className={`dot ${s.state}`} />
           <span className="popout-title ellipsis" title={title}>{title}</span>

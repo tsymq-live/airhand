@@ -120,6 +120,7 @@ pub enum Request {
     View(Vec<StreamView>),
     /// 应用会话：选择窗口，或返回窗口列表。
     Application(Option<u32>),
+    ResizeApplication { id:u32, size:[u32;2] },
     Clipboard(String),
     ClipboardFiles(crate::files::RemoteOffer),
     Audio(bool),
@@ -152,6 +153,7 @@ impl std::fmt::Debug for Request {
             Self::Keyframe(v) => f.debug_tuple("Keyframe").field(v).finish(),
             Self::View(v) => f.debug_tuple("View").field(v).finish(),
             Self::Application(v) => f.debug_tuple("Application").field(v).finish(),
+            Self::ResizeApplication{id,size} => f.debug_tuple("ResizeApplication").field(id).field(size).finish(),
             Self::Clipboard(v) => f.debug_tuple("Clipboard").field(v).finish(),
             Self::ClipboardFiles(v) => f.debug_tuple("ClipboardFiles").field(v).finish(),
             Self::Audio(v) => f.debug_tuple("Audio").field(v).finish(),

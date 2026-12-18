@@ -45,6 +45,13 @@ export interface AppWindow {
   title: string;
   width: number;
   height: number;
+  /** 只有选中后的新被控端报告，坐标相对窗口左上角，不含桌面位置。 */
+  frame?: {
+    resizable: boolean;
+    maximized: boolean;
+    captionHeight: number;
+    drag: [number, number][];
+  };
 }
 
 export type ApplicationState = "choose" | "closed" | "locked" | "active" | "inactive" | "minimized" | "failed";
@@ -386,7 +393,7 @@ export type Command =
   | { cmd: "settings"; sid: number; settings: QualitySettings }
   | { cmd: "keyframe"; sid: number; stream?: number }
   | { cmd: "display"; sid: number; index: number }
-  | { cmd: "application"; sid: number; window: number | null }
+  | { cmd: "application"; sid: number; window: number | null; size?: [number, number] }
   | { cmd: "view"; sid: number; streams: StreamView[] }
   | { cmd: "audio"; sid: number; enabled: boolean }
   | { cmd: "hostMute"; sid: number; on: boolean }
@@ -407,7 +414,12 @@ export type Command =
   | { cmd: "nativeDecode"; sid: number; codecs: Codec[] }
   | { cmd: "telemetry"; sid: number; telemetry: FrontendTelemetry };
 
+export type AppWindowAction =
+  | { type: "drag" | "minimize" }
+  | { type: "fit"; size: [number, number]; maximized: boolean };
+
 export interface PopoutFrames {
+  app(label: string, action: AppWindowAction): Promise<void>;
   setAppMinimized?(label: string, minimized: boolean): Promise<boolean>;
   setFullscreen(label: string, on: boolean): Promise<void>;
   isFullscreen(label: string): Promise<boolean>;

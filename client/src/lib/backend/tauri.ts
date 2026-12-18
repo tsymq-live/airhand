@@ -88,6 +88,7 @@ function windowFrame(): WindowFrame {
 }
 
 const popoutFrames: PopoutFrames = {
+  app: (label, action) => invoke<void>("popout_app", { label, action }),
   setFullscreen: (label, on) => invoke<void>("popout_set_fullscreen", { label, on }),
   isFullscreen: (label) => invoke<boolean>("popout_fullscreen", { label }),
   setAppMinimized: (label, minimized) => invoke<boolean>("popout_app_minimized", { label, minimized }),

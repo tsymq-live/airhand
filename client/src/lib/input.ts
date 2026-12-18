@@ -100,6 +100,9 @@ export class RemoteInput {
     this._capturing = next;
     this.onCaptureChange?.(next);
   }
+  /** 无边框应用：标题栏的单击、双击仍交给对方，拖动才交给本机窗口管理器。 */
+  windowDrag: { hit(x: number, y: number, alt: boolean): boolean; start(): void } | null = null;
+  private captionPress: PointerEvent | null = null;
   private buttons = 0;
   private swallowed = new Set<string>();
   private abort = new AbortController();
@@ -140,6 +143,7 @@ export class RemoteInput {
     this._interactive = v;
     if (!v) this.cursor.leave();
     if (!v) {
+      this.captionPress = null;
       this.waitForPress = true;
       this._focused = false;
       this.syncCapture();
@@ -197,6 +201,7 @@ export class RemoteInput {
   }
 
   reset() {
+    this.captionPress = null;
     this.generation++;
     clearTimeout(this.timer);
     this.timer = undefined;
@@ -223,6 +228,7 @@ export class RemoteInput {
   }
   dispose() { this.reset(); this.abort.abort(); }
   releaseAll() {
+    this.captionPress = null;
     this.cancelEscHold();
     this.cancelPaste();
     this.pressed.clear();
@@ -466,7 +472,7 @@ export class RemoteInput {
       // 切到别的程序或系统收回键盘锁时，画面元素不一定收到 blur / keyup
       const releaseHeld = () => {
         this.cursor.leave();
-        if (!this.pressed.size && !this.buttons && !this.swallowed.size) return;
+        if (!this.pressed.size && !this.buttons && !this.swallowed.size && !this.captionPress) return;
         this.releaseAll();
       };
       doc.addEventListener("visibilitychange", () => { if (doc.hidden) releaseHeld(); }, { signal });
@@ -509,7 +515,23 @@ export class RemoteInput {
       if (this._interactive && e.pointerType === "mouse") this.cursor.move({ clientX: e.clientX, clientY: e.clientY });
     });
     on("pointerleave", e => { if (e.pointerType === "mouse") this.cursor.leave(); });
-    on("pointermove", e => { if (this._interactive) this.pointer(e, false, true); });
+    on("pointermove", e => {
+      if (!this._interactive) return;
+      const down = this.captionPress;
+      if (down) {
+        if (down.pointerId !== e.pointerId) return;
+        if (!(e.buttons & 1)) this.captionPress = null;
+        else if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= 4) {
+          this.captionPress = null;
+          // 系统拖动可能接管后续的松开。不能在重新进入画面时用 buttons 补出远端点击。
+          this.waitForPress = true;
+          if (this.pressed.size) this.releaseAll();
+          this.windowDrag?.start();
+        }
+        return;
+      }
+      this.pointer(e, false, true);
+    });
     on("pointerdown", e => {
       if (!this._interactive) return;
       e.preventDefault(); this.focus();
@@ -520,6 +542,13 @@ export class RemoteInput {
         return;
       }
       if (!this.locked) try { c.setPointerCapture(e.pointerId); } catch {   }
+      if (this.windowDrag && e.button === 0 && !this.buttons) {
+        const pt = this.pos(e);
+        if (pt && this.windowDrag.hit(pt.x, pt.y, e.altKey)) {
+          this.captionPress = e;
+          return;
+        }
+      }
       if (this.userUnlocked) { this.userUnlocked = false; this.onModeChange?.(); }
       if (this._mode === "auto" && this.remoteHidden) this.lock();
       this.pointer(e, true, false, "down");
@@ -527,6 +556,11 @@ export class RemoteInput {
     on("pointerup", e => {
       if (!this._interactive) return;
       e.preventDefault();
+      if (this.captionPress) {
+        if (this.captionPress.pointerId !== e.pointerId) return;
+        this.pointer(this.captionPress, true, false, "down");
+        this.captionPress = null;
+      }
       if (this.swallowing) {
         if (e.buttons === 0) this.swallowing = false;
         return;

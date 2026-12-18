@@ -101,6 +101,7 @@ fn commands() -> Vec<(Value, Command)> {
             Command::Application {
                 sid: 3,
                 window: Some(7),
+                size: None,
             },
         ),
         (
@@ -449,6 +450,17 @@ fn fixture_matches_the_implementation() {
 
 #[test]
 fn json_shapes_roundtrip() {
+    assert_eq!(
+        serde_json::from_value::<Command>(
+            json!({"cmd":"application","sid":3,"window":7,"size":[800,600]})
+        )
+        .unwrap(),
+        Command::Application {
+            sid: 3,
+            window: Some(7),
+            size: Some([800, 600])
+        }
+    );
     let f = fixture();
     let events: Vec<InputEvent> = serde_json::from_value(f["input"].clone()).unwrap();
     assert_eq!(events, inputs());
