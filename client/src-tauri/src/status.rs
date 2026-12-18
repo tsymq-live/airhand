@@ -11,6 +11,8 @@ pub struct AppStatus {
     pub host: HostStatus,
     pub service: Option<ServiceStatus>,
     #[cfg(target_os = "macos")]
+    pub(crate) mac_permissions: Option<crate::host::macos::Permissions>,
+    #[cfg(target_os = "macos")]
     pub(crate) login_item: Option<crate::login_item::State>,
     pub update: crate::update::UpdateStatus,
 }

@@ -1986,8 +1986,7 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
         .collect();
     let hosting = state.services.lock().unwrap().host.is_some();
     #[cfg(target_os = "macos")]
-    let permissions = if hosting {
-        let p = host::macos::permissions();
+    let permissions = if hosting && let Some(p) = st.mac_permissions {
         (!p.screen || !p.input).then_some(client_settings::HostPermissionsView {
             screen: !p.screen,
             input: !p.input,
@@ -2910,9 +2909,9 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             {
                 if !dev_controller {
-                    host::macos::request_permissions();
+                    let h = hub.clone();
+                    host::macos::request_screen_then(move || watch_permissions(h));
                 }
-                watch_permissions(hub.clone());
                 login_item_startup(hub.clone());
             }
 
@@ -3120,19 +3119,21 @@ fn start_service_link(_app: &AppHandle, _hub: &StatusHub) -> Hosting {
 #[cfg(target_os = "macos")]
 fn watch_permissions(hub: StatusHub) {
     tauri::async_runtime::spawn(async move {
-        let mut last = host::macos::permissions();
-        loop {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+        let mut last = None;
+        let mut screen_seen = false;
+        while !EXITING.load(Ordering::Acquire) {
             let now = host::macos::permissions();
-            if now != last {
-                info!(
-                    screen = now.screen,
-                    input = now.input,
-                    "macOS permissions changed"
-                );
-                last = now;
-                hub.send_modify(|_| {});
+            if last != Some(now) {
+                last = Some(now);
+                hub.send_modify(|st| st.mac_permissions = Some(now));
+                if now.screen && !screen_seen {
+                    screen_seen = true;
+                    if !now.input {
+                        dispatch2::DispatchQueue::main().exec_async(host::macos::request_input_if_needed);
+                    }
+                }
             }
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });
 }

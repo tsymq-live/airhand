@@ -1,6 +1,6 @@
 use std::ffi::{c_char, c_void};
 use std::ptr::NonNull;
-use std::sync::{Once, OnceLock};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use airhand_proto::session::DisplayInfo;
@@ -62,15 +62,9 @@ pub fn input_allowed() -> bool {
     unsafe { AXIsProcessTrusted() != 0 || CGPreflightPostEventAccess() }
 }
 
-/// 启动时只自动请求一次。先请求屏幕录制，再请求辅助功能，避免两个系统提示抢在一起。
-pub fn request_permissions() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| request_screen_then(request_input_if_needed));
-}
-
 /// 等 AppKit 处理完启动事件再请求。部分系统上只调 CGRequestScreenCaptureAccess
 /// 并不会把 App 列在“屏幕与系统录音”里，未获授权时再用实际采集所用的 ScreenCaptureKit 请求。
-fn request_screen_then(next: fn()) {
+pub fn request_screen_then(next: impl FnOnce() + Send + 'static) {
     dispatch2::DispatchQueue::main().exec_async(move || {
         if screen_allowed() || unsafe { CGRequestScreenCaptureAccess() } {
             next();
@@ -80,13 +74,11 @@ fn request_screen_then(next: fn()) {
     });
 }
 
-fn request_input_if_needed() {
+pub fn request_input_if_needed() {
     if crate::EXITING.load(std::sync::atomic::Ordering::Acquire) {
         return;
     }
-    let p = permissions();
-    tracing::info!(screen = p.screen, input = p.input, "macOS permissions");
-    if !p.input {
+    if screen_allowed() && !input_allowed() {
         unsafe {
             let key = &*(kAXTrustedCheckOptionPrompt as *const CFString);
             let options = CFDictionary::<CFString, CFBoolean>::from_slices(

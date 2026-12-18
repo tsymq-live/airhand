@@ -353,7 +353,7 @@ fn host_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Resul
     }
     {
         #[cfg(target_os = "macos")]
-        permission_items(app, menu)?;
+        permission_items(app, menu, st)?;
         if let (ServerState::Connected, Some(code)) = (&st.host.server, st.host.code) {
             let code = airhand_proto::format_code(code);
             menu.append(&label(app, tr!("控制码：{code}", "Control code: {code}"))?)?;
@@ -461,8 +461,8 @@ fn pairing_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Re
 }
 
 #[cfg(target_os = "macos")]
-fn permission_items(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
-    let p = crate::host::macos::permissions();
+fn permission_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Result<()> {
+    let Some(p) = st.mac_permissions else { return Ok(()) };
     if !p.screen {
         menu.append(&item(
             app,
