@@ -15,6 +15,24 @@ pub const WHEEL_STEP: i32 = 120;
 const MAX_WHEEL_CLICKS: i32 = 32;
 pub(super) const MAX_WHEEL_ACC: i32 = WHEEL_STEP * MAX_WHEEL_CLICKS;
 
+pub fn button(button: airhand_proto::session::MouseButton) -> Option<u32> {
+    use airhand_proto::session::MouseButton::*;
+    Some(match button {
+        Left => 0x110,
+        Right => 0x111,
+        Middle => 0x112,
+        Back => 0x113,
+        Forward => 0x114,
+        Unknown(_) => return None,
+    })
+}
+
+pub fn scroll(rest: &mut i32, delta: i32) -> i32 {
+    let sum = accumulate(*rest, delta);
+    *rest = sum % WHEEL_STEP;
+    sum / WHEEL_STEP
+}
+
 pub fn accumulate(acc: i32, d: i32) -> i32 {
     let next = if acc.signum() * d.signum() < 0 {
         d

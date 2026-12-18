@@ -41,16 +41,41 @@ pub fn active() -> bool {
     })
 }
 
+pub(crate) mod wlr;
+
+#[derive(Clone)]
+pub enum Share {
+    Portal(Arc<Session>),
+    Wlr(Arc<wlr::Desktop>),
+}
+
+impl Share {
+    pub fn displays(&self) -> Vec<DisplayInfo> {
+        match self {
+            Self::Portal(session) => session.displays(),
+            Self::Wlr(desktop) => desktop.displays.clone(),
+        }
+    }
+
+    pub fn devices(&self) -> u32 {
+        match self {
+            Self::Portal(session) => session.devices,
+            Self::Wlr(desktop) => desktop.devices(),
+        }
+    }
+}
+
 pub struct Portal {
     pub view: Vec<StreamView>,
     pub audio: bool,
     pub view_only: bool,
-    pub session: Option<Arc<Session>>,
+    pub session: Option<Share>,
     events: Option<mpsc::UnboundedReceiver<Event>>,
 }
 
 pub enum Event {
-    Started(Arc<Session>),
+    Started(Share),
+    Layout(Arc<wlr::Desktop>),
     /// 本机用户取消了授权，或从系统界面停止了共享
     Closed,
     /// 没有可用的门户、PipeWire 插件等
@@ -75,6 +100,17 @@ impl Portal {
         if let Err(e) = std::thread::Builder::new()
             .name("airhand-portal".into())
             .spawn(move || {
+                if crate::config::security_config().native_wlr {
+                    match wlr::run(&tx, view_only) {
+                        Ok(true) => return,
+                        Ok(false) => {}
+                        Err(e) => {
+                            tracing::warn!("wlr sharing stopped: {e:#}");
+                            let _ = tx.send(Event::Failed);
+                            return;
+                        }
+                    }
+                }
                 let context = glib::MainContext::new();
                 let remember = controller.filter(|_| crate::config::security_config().remember_wayland);
                 let result = context.block_on(run(&tx, view_only, remember));
@@ -100,7 +136,11 @@ impl Portal {
                 Event::Failed
             }
         });
-        if !matches!(event, Event::Started(_)) {
+        if matches!(event, Event::Failed) && self.session.is_some() {
+            self.events = None;
+            return Event::Closed;
+        }
+        if matches!(event, Event::Closed | Event::Failed) {
             self.events = None;
         }
         event
@@ -326,7 +366,7 @@ async fn run(tx: &mpsc::UnboundedSender<Event>, view_only: bool, remember: Optio
         r = share(&bus, closed, view_only, remember) => match r {
             Ok(Some((session, grant))) => {
                 let handle = session.handle.clone();
-                let _ = tx.send(Event::Started(Arc::new(session)));
+                let _ = tx.send(Event::Started(Share::Portal(Arc::new(session))));
                 tokio::select! {
                     _ = end.recv() => {
                         let _ = tx.send(Event::Closed);
@@ -521,7 +561,7 @@ mod tests {
     async fn wayland_capture() {
         let mut portal = Portal::new(Vec::new(), false, false);
         portal.confirmed(None);
-        let Event::Started(session) = portal.next().await else {
+        let Event::Started(Share::Portal(session)) = portal.next().await else {
             panic!("no portal session")
         };
         println!(

@@ -399,6 +399,8 @@ const en: Record<MsgKey, Msg> = {
   "terminal.exited": (p) =>
     p.code === undefined ? "Terminal process exited" : `Terminal process exited (code ${p.code})`,
   "terminal.failed": "Can't open terminal",
+  "settings.security.nativeWlr": "Prefer native wlr sharing",
+  "settings.security.nativeWlrHint": "On supported Wayland desktops, authorized sessions can capture the screen and use permitted input without a portal prompt. Falls back to the portal if unsupported.",
   "settings.security.rememberWayland": "Remember Wayland sharing permissions",
   "settings.security.rememberWaylandHint": "Requires a supported portal and a paired device. Viewing and control are approved separately. Turning this off clears saved permissions.",
   "settings.security.forceViewOnly": "Allow view-only sessions only",

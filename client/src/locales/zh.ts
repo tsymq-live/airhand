@@ -380,6 +380,8 @@ export default {
   "terminal.exited": (p) =>
     p.code === undefined ? "终端进程已退出" : `终端进程已退出（退出码 ${p.code}）`,
   "terminal.failed": "无法打开终端",
+  "settings.security.nativeWlr": "优先使用原生 wlr 共享",
+  "settings.security.nativeWlrHint": "仅适用于支持 wlr 的 Wayland 桌面。启用后，已获准的远程会话可直接采集屏幕并按权限控制键鼠，无需系统门户再次确认。不支持时回退到门户。",
   "settings.security.rememberWayland": "记住 Wayland 共享授权",
   "settings.security.rememberWaylandHint": "仅对已配对设备生效，需桌面门户支持。观看与控制分别授权。关闭后清除保存的授权。",
   "settings.security.forceViewOnly": "只允许观看",

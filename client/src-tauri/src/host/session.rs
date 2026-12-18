@@ -722,10 +722,10 @@ impl Desktop {
     }
 
     #[cfg(target_os = "linux")]
-    async fn shared(&mut self, session: Arc<wayland::Session>) -> Result<()> {
-        let interactive = !self.view_only && session.devices != 0;
+    async fn shared(&mut self, session: wayland::Share) -> Result<()> {
+        let interactive = !self.view_only && session.devices() != 0;
         let input_missing =
-            !self.view_only && session.devices != (wayland::KEYBOARD | wayland::POINTER);
+            !self.view_only && session.devices() != (wayland::KEYBOARD | wayland::POINTER);
         self.displays = session.displays();
         self.presence.confirmed(self.session_id, interactive);
         if interactive {
@@ -1295,6 +1295,14 @@ impl Platform for Desktop {
         match tick {
             #[cfg(target_os = "linux")]
             Tick::Portal(event) => match event {
+                wayland::Event::Layout(desktop) => {
+                    let view = follow_view(&self.displays, &self.view, &desktop.displays, None);
+                    self.apply_view(Vec::new()).await;
+                    self.displays = desktop.displays.clone();
+                    self.portal.as_mut().unwrap().session = Some(wayland::Share::Wlr(desktop));
+                    self.apply_view(view).await;
+                    self.out.send(&self.displays_msg())?;
+                }
                 wayland::Event::Started(session) => self.shared(session).await?,
                 wayland::Event::Closed => return Ok(Some(ByeReason::Kicked)),
                 wayland::Event::Failed => {
@@ -1377,7 +1385,7 @@ impl Platform for Desktop {
             Tick::Displays => {
                 #[cfg(target_os = "linux")]
                 if let Some(portal) = &self.portal {
-                    if let Some(session) = &portal.session {
+                    if let Some(wayland::Share::Portal(session)) = &portal.session {
                         let now = session.displays();
                         if !now.is_empty() && now != self.displays {
                             let next = follow_view(&self.displays, &self.view, &now, None);

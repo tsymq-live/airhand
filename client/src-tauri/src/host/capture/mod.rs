@@ -9,6 +9,8 @@ mod sck;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(target_os = "linux")]
+mod wlr;
+#[cfg(target_os = "linux")]
 mod x11;
 
 use std::collections::HashMap;
@@ -400,7 +402,7 @@ pub(super) enum Source {
     #[cfg(windows)]
     Window(Arc<window::Target>),
     #[cfg(target_os = "linux")]
-    Wayland(Arc<super::wayland::Session>, u8),
+    Wayland(super::wayland::Share, u8),
 }
 
 type Key = (u8, bool, u64);
@@ -575,7 +577,9 @@ impl Source {
             #[cfg(windows)]
             Self::Window(target) => target.source,
             #[cfg(target_os = "linux")]
-            Self::Wayland(session, _) => session.id,
+            Self::Wayland(super::wayland::Share::Portal(session), _) => session.id,
+            #[cfg(target_os = "linux")]
+            Self::Wayland(super::wayland::Share::Wlr(session), _) => session.id,
         }
     }
 
@@ -585,7 +589,9 @@ impl Source {
             #[cfg(windows)]
             Self::Window(target) => window::open(target.clone()),
             #[cfg(target_os = "linux")]
-            Self::Wayland(session, i) => {
+            Self::Wayland(super::wayland::Share::Wlr(desktop), i) => Ok(Box::new(wlr::Capture::open(desktop, *i)?)),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(super::wayland::Share::Portal(session), i) => {
                 Ok(Box::new(wayland::PipeWireCapturer::open(session, *i)?))
             }
         }

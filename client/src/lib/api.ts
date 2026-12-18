@@ -545,6 +545,7 @@ export interface SecuritySettingsView {
   disableUsbInput?: boolean;
   forceViewOnly?: boolean;
   rememberWayland?: boolean;
+  nativeWlr?: boolean;
   hostRoute?: "auto" | "preferDirect" | "relayOnly";
   allowClipboardSync: boolean;
   dndEnabled: boolean;
@@ -568,6 +569,7 @@ export interface SecuritySettingsPatch {
   disableUsbInput?: boolean;
   forceViewOnly?: boolean;
   rememberWayland?: boolean;
+  nativeWlr?: boolean;
   hostRoute?: "auto" | "preferDirect" | "relayOnly";
   allowClipboardSync: boolean;
   dndEnabled: boolean;
