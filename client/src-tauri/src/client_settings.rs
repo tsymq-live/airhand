@@ -424,6 +424,8 @@ pub struct StoredSecurityConfig {
     pub disable_usb_input: bool,
     #[serde(default)]
     pub host_route: airhand_link::direct::HostRoute,
+    #[serde(default)]
+    pub force_view_only: bool,
     pub allow_clipboard_sync: bool,
     pub dnd_enabled: bool,
     pub dnd_start: String,
@@ -441,6 +443,7 @@ impl Default for StoredSecurityConfig {
             pairing_refresh: PairingRefresh::Never,
             disable_usb_input: false,
             host_route: Default::default(),
+            force_view_only: false,
             allow_clipboard_sync: true,
             dnd_enabled: false,
             dnd_start: "22:00".into(),
@@ -464,6 +467,7 @@ impl StoredSecurityConfig {
             pairing_refresh: self.pairing_refresh,
             disable_usb_input: self.disable_usb_input,
             host_route: self.host_route,
+            force_view_only: self.force_view_only,
             allow_clipboard_sync: self.allow_clipboard_sync,
             dnd_enabled: self.dnd_enabled,
             dnd_start: normalize_hhmm(&self.dnd_start, "22:00"),
@@ -490,6 +494,8 @@ pub struct SecuritySettingsView {
     pub disable_usb_input: bool,
     #[serde(default)]
     pub host_route: airhand_link::direct::HostRoute,
+    #[serde(default)]
+    pub force_view_only: bool,
     pub allow_clipboard_sync: bool,
     pub dnd_enabled: bool,
     pub dnd_start: String,
@@ -516,6 +522,8 @@ pub struct SecuritySettingsPatch {
     pub disable_usb_input: bool,
     #[serde(default)]
     pub host_route: airhand_link::direct::HostRoute,
+    #[serde(default)]
+    pub force_view_only: bool,
     pub allow_clipboard_sync: bool,
     pub dnd_enabled: bool,
     pub dnd_start: String,
@@ -1001,6 +1009,9 @@ impl Default for DndSchedule {
     }
 }
 
+pub(crate) static FORCE_VIEW_ONLY: LazyLock<tokio::sync::watch::Sender<bool>> =
+    LazyLock::new(|| tokio::sync::watch::channel(false).0);
+
 static ALLOW_REMOTE_CONTROL: AtomicBool = AtomicBool::new(true);
 static ALLOW_CLIPBOARD_SYNC: AtomicBool = AtomicBool::new(true);
 static DND_SCHEDULE: LazyLock<RwLock<DndSchedule>> =
@@ -1013,6 +1024,7 @@ pub fn init_runtime_security(cfg: &StoredSecurityConfig) {
 }
 
 pub fn apply_runtime_security(cfg: &StoredSecurityConfig) {
+    FORCE_VIEW_ONLY.send_replace(cfg.force_view_only);
     airhand_link::direct::set_host_route(cfg.host_route);
     ALLOW_REMOTE_CONTROL.store(cfg.allow_remote_control, Ordering::Release);
     ALLOW_CLIPBOARD_SYNC.store(cfg.allow_clipboard_sync, Ordering::Release);

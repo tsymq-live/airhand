@@ -389,6 +389,18 @@ export class TerminalSession {
     }, OPEN_TIMEOUT_MS);
   }
 
+  get canResume() {
+    return this.token !== null && this.termState === "failed" && this.sid !== null;
+  }
+
+  retryResume() {
+    if (this.disposed || this.appLocked || !this.canResume) return;
+    this.termState = "opening";
+    this.termError = null;
+    this.openTerminal();
+    this.emit();
+  }
+
   restart() {
     if (this.disposed) return;
     this.clearSessionTimers();
@@ -475,9 +487,8 @@ export class TerminalSession {
         clearTimeout(this.retryTimer);
         this.retryTimer = undefined;
         this.clearSessionTimers();
-        this.received = 0;
-        this.processed = 0;
-        this.acked = 0;
+        // The emulator survives reconnects. Resume after bytes already queued
+        // for display and let terminalOpened establish the new ACK baseline.
         if (ev.retry) {
           this.scheduleRetry(ev.reason);
         } else {

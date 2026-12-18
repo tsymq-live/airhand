@@ -371,6 +371,7 @@ where
                 };
                 if kick.has_changed().unwrap_or(true)
                     || gate.incoming_policy() != crate::host::IncomingPolicy::Allow
+                    || gate.view_only_policy().is_some_and(|rx| *rx.borrow())
                     || !still_authorized
                 {
                     HostMsg::Bye(ByeReason::Kicked)
@@ -413,19 +414,37 @@ where
         .flatten()
         .map(|host| host.session(admitted.key, session_id, out.clone()));
     let mut confirmed = false;
-    let result = drive(
-        session_id,
-        &admitted,
-        &mut platform,
-        &out,
-        &mut io.incoming,
-        &mut kick,
-        &mut io.writer,
-        &mut terms,
-        &|| started.notify_one(),
-        &mut confirmed,
-    )
-    .await;
+    // End the whole interactive session so its file, input and audio lanes
+    // cannot survive a change to the host's permissions.
+    let notify_started = || started.notify_one();
+    let restricted = async {
+        if admitted.mode != SessionMode::ViewOnly
+            && let Some(mut policy) = gate.view_only_policy()
+        {
+            let _ = policy.wait_for(|locked| *locked).await;
+            return;
+        }
+        std::future::pending::<()>().await;
+    };
+    let result = tokio::select! {
+        biased;
+        _ = restricted => {
+            let _ = out.send(&HostMsg::Bye(ByeReason::Kicked));
+            Ok(())
+        }
+        result = drive(
+            session_id,
+            &admitted,
+            &mut platform,
+            &out,
+            &mut io.incoming,
+            &mut kick,
+            &mut io.writer,
+            &mut terms,
+            &notify_started,
+            &mut confirmed,
+        ) => result,
+    };
     drop(_debug_guard);
     if let Some(t) = &mut terms {
         t.suspend();

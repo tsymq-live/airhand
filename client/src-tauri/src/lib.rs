@@ -1986,6 +1986,7 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
             pairing_refresh: stored.pairing_refresh,
             disable_usb_input: stored.disable_usb_input,
             host_route: stored.host_route,
+            force_view_only: stored.force_view_only,
             allow_clipboard_sync,
             dnd_enabled: stored.dnd_enabled,
             dnd_start: stored.dnd_start,
@@ -2160,6 +2161,7 @@ async fn settings_set_security(
     next.pairing_refresh = patch.pairing_refresh;
     next.disable_usb_input = patch.disable_usb_input;
     next.host_route = patch.host_route;
+    next.force_view_only = patch.force_view_only;
     next.allow_clipboard_sync = patch.allow_clipboard_sync;
     next.dnd_enabled = patch.dnd_enabled;
     next.dnd_start = patch.dnd_start;

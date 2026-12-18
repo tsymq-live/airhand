@@ -718,6 +718,9 @@ pub trait Gate: Send + Sync + 'static {
     fn application(&self) -> bool {
         false
     }
+    fn view_only_policy(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        None
+    }
     fn incoming_policy(&self) -> IncomingPolicy {
         IncomingPolicy::Allow
     }
@@ -879,7 +882,10 @@ where
     let (secured, LaneKeys { opener, mut sealer }) = KeyMaterial::new(Role::Host, &mut hs)?.split();
 
     let compatible = intro.version == SESSION_VERSION;
+    let restricted = intro.mode != SessionMode::ViewOnly
+        && p.gate.view_only_policy().is_some_and(|rx| *rx.borrow());
     let policy_refusal = match p.gate.incoming_policy() {
+        IncomingPolicy::Allow if restricted => Some(Refusal::RemoteControlDisabled),
         IncomingPolicy::Allow => None,
         IncomingPolicy::Disabled => Some(Refusal::RemoteControlDisabled),
         IncomingPolicy::DoNotDisturb => Some(Refusal::DoNotDisturb),

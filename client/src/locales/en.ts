@@ -344,6 +344,12 @@ const en: Record<MsgKey, Msg> = {
   "terminal.exited": (p) =>
     p.code === undefined ? "Terminal process exited" : `Terminal process exited (code ${p.code})`,
   "terminal.failed": "Can't open terminal",
+  "settings.security.forceViewOnly": "Allow view-only sessions only",
+  "settings.security.forceViewOnlyHint": "Disconnects control, remote app and terminal sessions and blocks device actions. Controllers can reconnect in View only mode.",
+  "session.requestControl": "Request control",
+  "session.switchView": "Switch to view only",
+  "session.modeReconnect": "Disconnect and reconnect with the selected permissions",
+  "terminal.retryResume": "Retry terminal recovery",
   "terminal.restart": "Open terminal again",
   "terminal.gap": "… buffered output while disconnected was truncated …",
   "terminal.newShell": "(Previous terminal gone; started a new one)",

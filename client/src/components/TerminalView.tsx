@@ -71,7 +71,8 @@ export function TerminalView({ s }: { s: TerminalSession }) {
               <div className="overlay-title">{s.termState === "failed" ? t("terminal.failed") : t("terminal.exited", s.exitCode !== null ? { code: s.exitCode } : {})}</div>
               {s.termState === "failed" && s.termError && <div className="muted">{termErrorText(s.termError)}</div>}
               <div className="overlay-actions">
-                <button className="primary-btn small" autoFocus onClick={() => s.restart()}><IconRefresh size={16} />{t("terminal.restart")}</button>
+                {s.canResume && <button className="primary-btn small" autoFocus onClick={() => s.retryResume()}>{t("terminal.retryResume")}</button>}
+                <button className={s.canResume ? "ghost-btn" : "primary-btn small"} autoFocus={!s.canResume} onClick={() => s.restart()}><IconRefresh size={16} />{t("terminal.restart")}</button>
                 <button className="ghost-btn" onClick={() => closeTab(s.id)}>{t("session.close")}</button>
               </div>
             </div>

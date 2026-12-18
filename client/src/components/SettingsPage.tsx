@@ -1048,7 +1048,7 @@ function formatTimestamp(unixSecs: number): string {
 }
 
 const secPatchOf = (s: SecuritySettingsPatch, partial: Partial<SecuritySettingsPatch>): SecuritySettingsPatch => ({
-  hostRoute: s.hostRoute ?? "auto",
+  hostRoute: s.hostRoute ?? "auto", forceViewOnly: s.forceViewOnly ?? false,
   allowRemoteControl: s.allowRemoteControl, pairingRefresh: s.pairingRefresh, allowClipboardSync: s.allowClipboardSync, disableUsbInput: s.disableUsbInput ?? false,
   dndEnabled: s.dndEnabled, dndStart: s.dndStart, dndEnd: s.dndEnd, appLockEnabled: s.appLockEnabled,
   autoLockMinutes: s.autoLockMinutes, appLockOnOpen: s.appLockOnOpen, lockOnEnd: s.lockOnEnd,
@@ -1223,6 +1223,8 @@ function SecuritySettingsTab() {
                 <div className="am-hint">{t("settings.security.routeHint")}</div>
               </div>
             )}
+            {!web && <SwitchRow label={t("settings.security.forceViewOnly")} hint={t("settings.security.forceViewOnlyHint")}
+              checked={sec.forceViewOnly ?? false} disabled={busy} onChange={(v) => updateSec({ forceViewOnly: v })} />}
             <SwitchRow label={t("settings.security.remoteTerminal")} checked={sec.remoteTerminal} disabled={busy} onChange={(v) => updateSec({ remoteTerminal: v })} />
             {host?.supportsPrivacyMode && (
               <div className="am-row am-stack">

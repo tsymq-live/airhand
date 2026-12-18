@@ -327,6 +327,12 @@ export default {
   "terminal.exited": (p) =>
     p.code === undefined ? "终端进程已退出" : `终端进程已退出（退出码 ${p.code}）`,
   "terminal.failed": "无法打开终端",
+  "settings.security.forceViewOnly": "只允许观看",
+  "settings.security.forceViewOnlyHint": "启用后会断开控制、远程应用和终端会话，并拒绝设备操作。对方可选择仅观看重新连接。",
+  "session.requestControl": "申请控制",
+  "session.switchView": "切换为仅观看",
+  "session.modeReconnect": "断开当前会话并按所选权限重新连接",
+  "terminal.retryResume": "重试恢复终端",
   "terminal.restart": "重新打开终端",
   "terminal.gap": "……断线期间部分输出已丢弃……",
   "terminal.newShell": "（原终端已结束，已开新终端）",

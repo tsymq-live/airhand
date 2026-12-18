@@ -1937,6 +1937,7 @@ fn parse_security(doc: &DocumentMut) -> StoredSecurityConfig {
     {
         s.pairing_refresh = r;
     }
+    s.force_view_only = t.get("force_view_only").and_then(Item::as_bool).unwrap_or(false);
     s.host_route = match t.get("host_route").and_then(Item::as_str) {
         Some("relayOnly") => airhand_link::direct::HostRoute::RelayOnly,
         Some("preferDirect") => airhand_link::direct::HostRoute::PreferDirect,
@@ -2009,6 +2010,7 @@ fn write_security_in_doc(doc: &mut DocumentMut, clean: &StoredSecurityConfig) ->
         .ok_or_else(|| anyhow::anyhow!("`security` in config.toml must be a table"))?;
     t["allow_remote_control"] = toml_edit::value(clean.allow_remote_control);
     t["pairing_refresh"] = toml_edit::value(clean.pairing_refresh.as_str());
+    t["force_view_only"] = toml_edit::value(clean.force_view_only);
     t["host_route"] = toml_edit::value(match clean.host_route {
         airhand_link::direct::HostRoute::Auto => "auto",
         airhand_link::direct::HostRoute::PreferDirect => "preferDirect",
@@ -3807,6 +3809,7 @@ mod tests {
             pairing_refresh: PairingRefresh::Daily,
             disable_usb_input: false,
             host_route: Default::default(),
+            force_view_only: false,
             allow_clipboard_sync: false,
             dnd_enabled: true,
             dnd_start: "23:15".into(),

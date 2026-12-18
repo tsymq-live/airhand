@@ -67,6 +67,10 @@ All persistent settings reside in `config.toml` (Windows also stores an optional
 | `[code]`, `[host]`, `[[paired]]` | Fixed control code/secret, encrypted host identity/pairing state, paired controller keys |
 | `[controller]`, `[account]`, `[[device]]` | Encrypted controller key, signed-in session + `[account.host_binding]`, up to 50 local saved devices |
 
+**View-only policy.** In Settings → Security, enabling view-only access on a desktop host disconnects interactive sessions, including terminals and remote apps, and blocks device actions. Existing viewers stay connected. The desktop and web toolbar switches modes by closing the current session and connecting again. A refused request leaves the old session closed.
+
+**Terminal recovery.** Keep the terminal tab open after a network interruption. The same controller can resume from its last received byte during the 30-minute retention period. If recovery fails, retry before opening a new shell. Closing the tab normally ends the terminal.
+
 On the desktop host, open **Settings → Security → Host routing**. New incoming sessions use automatic routing by default. Prefer direct gives measured direct paths a 40 ms scoring advantage while retaining loss and queue penalties. Relay only skips direct negotiation for the session and reports `relay_only_by_host` in diagnostics. Existing sessions keep their policy.
 
 Deleting `config.toml` regenerates defaults at startup/runtime while keeping in-memory identity/devices/pairings. On Windows, host secrets use SYSTEM DPAPI and user tokens/saved codes use per-user DPAPI; on macOS/Linux permissions are `0600`.

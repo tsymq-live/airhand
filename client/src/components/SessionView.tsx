@@ -2,7 +2,7 @@ import {
   type ReactNode, useCallback, useEffect,
   useRef, useState, useSyncExternalStore,
 } from "react";
-import { MAX_VIRTUAL_SESSIONS_PER_HOST, fmtCode, openSession, openVirtualScreen, toggleFullscreen } from "../lib/actions";
+import { MAX_VIRTUAL_SESSIONS_PER_HOST, fmtCode, openSession, openVirtualScreen, switchDesktopMode, toggleFullscreen } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { isMutableNoticeKind } from "../lib/device-prefs";
 import { LocalFiles } from "../lib/files";
@@ -189,6 +189,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
             <span className="badge" title={t("connect.viewOnlyTip")}>
               <IconEye size={14} /><span>{t("connect.viewOnly")}</span>
             </span>
+          )}
+          {live && !s.application && (
+            <button type="button" className="tb-btn" onClick={() => switchDesktopMode(s)}
+              title={t("session.modeReconnect")}>
+              <IconEye size={15} /><span>{t(s.viewOnly ? "session.requestControl" : "session.switchView")}</span>
+            </button>
           )}
           {!s.application && <SystemShortcuts s={s} screen={s.screen} fullscreen={immersive} />}
           {live && !s.application && !s.viewOnly && s.hostPlatform === "windows" && (

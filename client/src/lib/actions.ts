@@ -503,6 +503,16 @@ export function closeDraft() {
   store.closeDraft();
 }
 
+export function switchDesktopMode(s: RemoteSession) {
+  const st = store.get();
+  if (s.application || s.state !== "live" || st.draft?.busy || !st.sessions.includes(s)) return;
+  const opts = { viewOnly: !s.viewOnly, hostKey: s.hostKey, resume: s.resumeToken, overrideQuality: true };
+  void flushCloudPrefsSync(s.code);
+  // Dispose every old channel before requesting a differently authorized session.
+  store.remove(s.id);
+  void openSession(s.code, s.settings, opts);
+}
+
 export function closeTab(view: string) {
   if (view === "new") closeDraft();
   else if (view !== "grid") {

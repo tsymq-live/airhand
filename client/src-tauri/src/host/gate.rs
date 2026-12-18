@@ -138,6 +138,10 @@ impl Gate for DesktopGate {
         super::capture::window::supported()
     }
 
+    fn view_only_policy(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        Some(crate::client_settings::FORCE_VIEW_ONLY.subscribe())
+    }
+
     fn incoming_policy(&self) -> airhand_link::host::IncomingPolicy {
         crate::client_settings::current_incoming_policy()
     }
