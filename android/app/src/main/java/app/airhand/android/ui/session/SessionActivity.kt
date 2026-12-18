@@ -128,7 +128,7 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
             orientation.remoteOs(s.os)
             lastLinkedScreenMode = s.linkedScreenMode.value
             if (lastLinkedScreenMode.enabled) {
-                orientation.set(lastLinkedScreenMode.landscape)
+                orientation.set(if (autoRotate) lastLinkedScreenMode.landscape else currentLandscape())
             }
             applyOrientation()
             reportScreenSize()
@@ -148,7 +148,7 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
                         autoRotate = st.autoRotate
                         orientation.clearChoice()
                         if (s.linkedScreenMode.value.enabled) {
-                            orientation.set(s.linkedScreenMode.value.landscape)
+                            orientation.set(if (autoRotate) s.linkedScreenMode.value.landscape else currentLandscape())
                         }
                         applyOrientation()
                         reportScreenSize()
@@ -172,9 +172,10 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
             lifecycleScope.launch {
                 s.linkedScreenMode.collect { mode ->
                     if (mode != lastLinkedScreenMode) {
+                        val lastMode = lastLinkedScreenMode
                         lastLinkedScreenMode = mode
                         if (mode.enabled) {
-                            orientation.set(mode.landscape)
+                            orientation.set(if (autoRotate || lastMode.enabled) mode.landscape else currentLandscape())
                         } else {
                             orientation.clearChoice()
                         }
@@ -240,6 +241,8 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
         return pads
     }
 
+    private fun currentLandscape() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
     private fun effectiveLandscape(configOrientation: Int = resources.configuration.orientation): Boolean =
         if (autoRotate && orientation.chosen == null) {
             configOrientation == Configuration.ORIENTATION_LANDSCAPE
@@ -288,9 +291,9 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
         val s = session
         if (s != null) {
             syncPortraitMode()
-            if (orientation.landscape && s.linkedScreenMode.value == PhoneScreenMode.PORTRAIT) {
-                lastLinkedScreenMode = PhoneScreenMode.LANDSCAPE
-                s.setMatchScreenMode(PhoneScreenMode.LANDSCAPE, activate = true)
+            if (s.linkedScreenMode.value.enabled && orientation.landscape != s.linkedScreenMode.value.landscape) {
+                lastLinkedScreenMode = if (orientation.landscape) PhoneScreenMode.LANDSCAPE else PhoneScreenMode.PORTRAIT
+                s.setMatchScreenMode(lastLinkedScreenMode, activate = true)
             }
         }
     }

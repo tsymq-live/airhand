@@ -763,6 +763,8 @@ const en: Record<MsgKey, Msg> = {
   "settings.security.activeControllers": (p) => `${p.n} active controller ${Number(p.n) === 1 ? "session" : "sessions"}`,
   "settings.security.kickAll": "Disconnect all",
   "settings.security.lockOnEnd": "Lock screen after remote control ends",
+  "settings.security.usbInput": "Virtual USB keyboard and mouse",
+  "settings.security.usbInputHint": "Turn off to use software input. Takes effect after all controllers disconnect and reconnect.",
   "settings.security.remoteTerminal": "Allow remote terminal",
   "settings.security.privacyMode": "Privacy mode",
   "settings.security.privacyModeHint": "Privacy mode hides this desktop and by default blocks local input. Choosing “Disallow” turns it off immediately",

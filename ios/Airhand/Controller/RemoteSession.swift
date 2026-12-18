@@ -101,6 +101,7 @@ final class RemoteSession {
     @ObservationIgnored private var audio: AudioPlayer?
     @ObservationIgnored private let audioLock = NSLock()
     @ObservationIgnored private var mic: MicCapture?
+    @ObservationIgnored private var micRequest: UUID?
     @ObservationIgnored private var sender: InputSender!
     @ObservationIgnored private var sentSettings: Quality?
     @ObservationIgnored private var sentAudio = false
@@ -439,6 +440,7 @@ final class RemoteSession {
                 main {
                     self.lastSentVirtualRes = nil
                     self.stats = nil
+                    self.stopMic()
                     self.hostMute = nil
                     self.hostMuteFailed = false
                     self.privacyState = nil
@@ -452,7 +454,6 @@ final class RemoteSession {
                 }
                 decoder.resetStream()
                 stopAudio()
-                stopMic()
                 if closed { break }
                 if !end.retry {
                     setPhase(connectedOnce ? .ended(end.problem) : .failed(end.problem))
@@ -982,28 +983,30 @@ final class RemoteSession {
     }
 
     private func startAudio(tell: Bool = true) {
-        guard !closed, !background, audioOn else { return }
         audioLock.lock()
-        if audio != nil {
-            audioLock.unlock()
-            if tell { command { Commands.audio($0, true) } }
-            return
+        guard !closed, !background, audioOn else { audioLock.unlock(); return }
+        if audio == nil {
+            let token = sync.reset()
+            do {
+                let player = try AudioPlayer(sync: sync, token: token) { [weak self] player, error in
+                    // 引擎启停和换设备的结果异步回到主线程，忽略重连前的旧播放器。
+                    guard let self, self.audioLock.withLock({ self.audio === player }) else { return }
+                    self.audioError = error
+                }
+                audio = player
+                sync.setEnabled(avSyncOn)
+                AudioIO.shared.start(player)
+            } catch {
+                // 初始化失败不能同步回调再取 audioLock，否则连收画面的线程也会卡住。
+                sync.setEnabled(false)
+                audioLock.unlock()
+                decoder.refreshTiming()
+                main { self.audioError = String(describing: error) }
+                command { Commands.audio($0, false) }
+                return
+            }
         }
-        let token = sync.reset()
-        sync.setEnabled(avSyncOn)
-        let player: AudioPlayer
-        do {
-            player = try AudioPlayer(sync: sync, token: token)
-        } catch {
-            sync.setEnabled(false)
-            audioLock.unlock()
-            decoder.refreshTiming()
-            main { self.audioError = error.localizedDescription }
-            return
-        }
-        audio = player
         audioLock.unlock()
-        main { self.audioError = nil }
         if tell { command { Commands.audio($0, true) } }
     }
 
@@ -1017,11 +1020,14 @@ final class RemoteSession {
         a?.release()
         sync.setEnabled(false)
         decoder.refreshTiming()
+        main {
+            if self.audioLock.withLock({ self.audio == nil }) { self.audioError = nil }
+        }
     }
 
     func setMic(_ on: Bool) {
         if on && viewOnly { return }
-        if on == micOn { return }
+        if on == micOn && micRequest == nil { return }
         if on {
             guard micState == "ready" else {
                 app?.show(L.t(micState == "busy" ? "mic_busy" : "mic_unavailable"))
@@ -1036,47 +1042,54 @@ final class RemoteSession {
     }
 
     private func startMic(fromUser: Bool) {
+        guard micRequest == nil, mic == nil else { return }
+        let request = UUID()
+        micRequest = request
         MicCapture.requestPermission { [weak self] granted in
-            guard let self else { return }
-            self.main {
-                guard granted else {
-                    if fromUser {
-                        self.micPref = false
-                        self.app?.show(L.t("mic_denied"))
-                    }
-                    return
+            guard let self, self.micRequest == request else { return }
+            self.micRequest = nil
+            guard !self.closed, !self.background, !self.viewOnly, self.phase == .live, self.micState == "ready" else { return }
+            guard granted else {
+                if fromUser {
+                    self.micPref = false
+                    self.app?.show(L.t("mic_denied"))
                 }
-                guard !self.closed, !self.background, self.micState == "ready" else { return }
-                let h = self.handle
-                let s = self.sid
-                guard h != 0, s >= 0 else { return }
-                self.command { Commands.mic($0, true) }
-                let m = MicCapture { packet in Native.ctlMic(h, UInt32(s), packet) }
-                do {
-                    try m.start()
-                    self.mic = m
-                    self.micOn = true
-                    self.micPref = true
-                    if fromUser { self.persistPrefs() }
-                    self.app?.show(L.t("mic_on_toast"))
-                } catch {
-                    Log.warn("can't start the microphone: \(error)")
-                    self.command { Commands.mic($0, false) }
-                    if fromUser {
-                        self.micPref = false
-                        self.app?.show(L.t("mic_unavailable"))
-                    }
+                return
+            }
+            let h = self.handle
+            let s = self.sid
+            guard h != 0, s >= 0 else { return }
+            self.command { Commands.mic($0, true) }
+            let m = MicCapture(onFailure: { [weak self] capture in
+                guard let self, self.mic === capture else { return }
+                self.stopMic()
+                self.app?.show(L.t("mic_unavailable"))
+            }) { packet in Native.ctlMic(h, UInt32(s), packet) }
+            do {
+                try m.start()
+                self.mic = m
+                self.micOn = true
+                self.micPref = true
+                if fromUser { self.persistPrefs() }
+                self.app?.show(L.t("mic_on_toast"))
+            } catch {
+                Log.warn("can't start the microphone: \(error)")
+                self.command { Commands.mic($0, false) }
+                if fromUser {
+                    self.micPref = false
+                    self.app?.show(L.t("mic_unavailable"))
                 }
             }
         }
     }
 
     private func stopMic() {
+        micRequest = nil
         let m = mic
         mic = nil
         m?.stop()
         if micOn || m != nil { command { Commands.mic($0, false) } }
-        main { self.micOn = false }
+        micOn = false
     }
 
     private func sendPrivacy(_ on: Bool) {

@@ -228,7 +228,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var lastReportedBoundsSize: CGSize = .zero
     private var pendingTransitionSize: CGSize?
     private var lastLinkedScreenMode: PhoneScreenMode = .off
-    private var shownFrames = false
+    private var layerGeneration = 0
     private var gamepads: Gamepads!
     private var onScreen = false
     private var gamepadTold = false
@@ -248,9 +248,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         ui.mode = session.preferredTouchMode
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            AppDelegate.orientationLock = desiredOrientationMask
-        }
         syncPortraitMode()
     }
 
@@ -390,7 +387,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         overlayHost.didMove(toParent: self)
 
         gestures.out = self
-        session.decoder.onFirstFrame = { [weak self] in DispatchQueue.main.async { self?.ui.hasVideo = true; self?.updateOverlay() } }
         session.onCursor = { [weak self] c in self?.cursorChanged(c) }
 
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(hover(_:)))
@@ -458,7 +454,15 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         applyOrientation()
-        session.decoder.setLayer(video.displayLayer)
+        layerGeneration += 1
+        let generation = layerGeneration
+        ui.hasVideo = false
+        updateOverlay()
+        session.decoder.setLayer(video.displayLayer) { [weak self] in
+            guard let self, self.layerGeneration == generation else { return }
+            self.ui.hasVideo = true
+            self.updateOverlay()
+        }
         becomeFirstResponder()
         onScreen = true
         gamepadsChanged()
@@ -523,6 +527,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        layerGeneration += 1
         session.decoder.setLayer(nil)
     }
 
@@ -833,11 +838,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private func applyOrientation() {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         let mask = desiredOrientationMask
-        let lockChanged = AppDelegate.orientationLock != mask
-        AppDelegate.orientationLock = mask
-        if lockChanged {
-            setNeedsUpdateOfSupportedInterfaceOrientations()
-        }
+        guard !isBeingDismissed, app.session === session else { return }
         if let scene = view.window?.windowScene, appliedOrientationMask != mask {
             appliedOrientationMask = mask
             setNeedsUpdateOfSupportedInterfaceOrientations()
@@ -1770,10 +1771,7 @@ enum SessionPresenter {
             while let p = host.presentedViewController, !(p is SessionController) { host = p }
             host.present(vc, animated: true)
         } else if let current, !current.isBeingDismissed {
-            current.presentingViewController?.dismiss(animated: true) {
-                AppDelegate.orientationLock = .all
-                UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.requestGeometryUpdate(.iOS(interfaceOrientations: .all)) { _ in }
-            }
+            current.presentingViewController?.dismiss(animated: true)
         }
     }
 

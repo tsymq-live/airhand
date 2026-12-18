@@ -1984,6 +1984,7 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
         security: client_settings::SecuritySettingsView {
             allow_remote_control,
             pairing_refresh: stored.pairing_refresh,
+            disable_usb_input: stored.disable_usb_input,
             allow_clipboard_sync,
             dnd_enabled: stored.dnd_enabled,
             dnd_start: stored.dnd_start,
@@ -2156,6 +2157,7 @@ async fn settings_set_security(
     let mut next = config::security_config();
     next.allow_remote_control = patch.allow_remote_control;
     next.pairing_refresh = patch.pairing_refresh;
+    next.disable_usb_input = patch.disable_usb_input;
     next.allow_clipboard_sync = patch.allow_clipboard_sync;
     next.dnd_enabled = patch.dnd_enabled;
     next.dnd_start = patch.dnd_start;

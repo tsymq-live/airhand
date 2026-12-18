@@ -170,7 +170,7 @@ struct Held {
 struct Shared {
     device: KeyboardMouse,
     held: HashMap<Control, Held>,
-    _keep: mpsc::Sender<()>,
+    _keep: Option<mpsc::Sender<()>>,
 }
 
 impl Shared {
@@ -181,7 +181,8 @@ impl Shared {
         }
         let device = KeyboardMouse::new();
         let shared = Arc::new(Mutex::new(Self {
-            _keep: usb::start(device.clone()),
+            _keep: (!crate::config::security_config().disable_usb_input)
+                .then(|| usb::start(device.clone())),
             device,
             held: HashMap::new(),
         }));
@@ -257,7 +258,7 @@ impl WinInjector {
         let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
         let follow = crate::host::desktop::follow_detailed();
         let on_desktop = matches!(follow, FollowOutcome::AlreadyOn | FollowOutcome::Switched);
-        let allow_usb = usb::allowed(on_desktop);
+        let allow_usb = shared._keep.is_some() && usb::allowed(on_desktop);
         for ev in events {
             match ev {
                 InputEvent::MouseMove { x, y, .. } => {
@@ -531,7 +532,7 @@ mod tests {
         Shared {
             device: KeyboardMouse::new(),
             held: HashMap::new(),
-            _keep: mpsc::channel().0,
+            _keep: Some(mpsc::channel().0),
         }
     }
 

@@ -244,14 +244,16 @@ impl Drop for UnmapGuard<'_> {
 }
 
 struct FrameGuard {
-    dup: IDXGIOutputDuplication,
+    dup: Option<IDXGIOutputDuplication>,
     res: Option<IDXGIResource>,
 }
 
 impl Drop for FrameGuard {
     fn drop(&mut self) {
         self.res = None;
-        let _ = unsafe { self.dup.ReleaseFrame() };
+        if let Some(dup) = self.dup.take() {
+            let _ = unsafe { dup.ReleaseFrame() };
+        }
     }
 }
 
@@ -636,7 +638,7 @@ impl Capturer for DxgiCapturer {
             return Err(anyhow!("AcquireNextFrame: {e}"));
         }
         let mut frame_guard = FrameGuard {
-            dup: self.dup.clone(),
+            dup: Some(self.dup.clone()),
             res,
         };
         let mut update = CaptureUpdate::default();
@@ -678,7 +680,10 @@ impl Capturer for DxgiCapturer {
                 .and_then(|tex| self.copy(&tex, pool))
                 .map(Some)
         };
-        drop(frame_guard);
+        frame_guard.res = None;
+        if let Some(dup) = frame_guard.dup.take() {
+            unsafe { dup.ReleaseFrame() }.map_err(|e| anyhow!("ReleaseFrame: {e}"))?;
+        }
         let Some(copied) = copied? else {
             if draw
                 && (pointer_changed || !self.drawn_fresh)

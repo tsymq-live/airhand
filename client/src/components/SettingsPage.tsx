@@ -1048,7 +1048,7 @@ function formatTimestamp(unixSecs: number): string {
 }
 
 const secPatchOf = (s: SecuritySettingsPatch, partial: Partial<SecuritySettingsPatch>): SecuritySettingsPatch => ({
-  allowRemoteControl: s.allowRemoteControl, pairingRefresh: s.pairingRefresh, allowClipboardSync: s.allowClipboardSync,
+  allowRemoteControl: s.allowRemoteControl, pairingRefresh: s.pairingRefresh, allowClipboardSync: s.allowClipboardSync, disableUsbInput: s.disableUsbInput ?? false,
   dndEnabled: s.dndEnabled, dndStart: s.dndStart, dndEnd: s.dndEnd, appLockEnabled: s.appLockEnabled,
   autoLockMinutes: s.autoLockMinutes, appLockOnOpen: s.appLockOnOpen, lockOnEnd: s.lockOnEnd,
   remoteTerminal: s.remoteTerminal, privacyMode: s.privacyMode, privacyOnStart: s.privacyOnStart, ...partial,
@@ -1205,6 +1205,9 @@ function SecuritySettingsTab() {
               </div>
             )}
             <SwitchRow label={t("settings.security.lockOnEnd")} checked={sec.lockOnEnd} disabled={busy} onChange={(v) => updateSec({ lockOnEnd: v })} />
+            {OS === "win" && !web && (
+              <SwitchRow label={t("settings.security.usbInput")} hint={t("settings.security.usbInputHint")} checked={!sec.disableUsbInput} disabled={busy} onChange={(v) => updateSec({ disableUsbInput: !v })} />
+            )}
             <SwitchRow label={t("settings.security.remoteTerminal")} checked={sec.remoteTerminal} disabled={busy} onChange={(v) => updateSec({ remoteTerminal: v })} />
             {host?.supportsPrivacyMode && (
               <div className="am-row am-stack">

@@ -1937,6 +1937,7 @@ fn parse_security(doc: &DocumentMut) -> StoredSecurityConfig {
     {
         s.pairing_refresh = r;
     }
+    s.disable_usb_input = t.get("disable_usb_input").and_then(Item::as_bool).unwrap_or(false);
     if let Some(v) = t.get("allow_clipboard_sync").and_then(Item::as_bool) {
         s.allow_clipboard_sync = v;
     }
@@ -2003,6 +2004,7 @@ fn write_security_in_doc(doc: &mut DocumentMut, clean: &StoredSecurityConfig) ->
         .ok_or_else(|| anyhow::anyhow!("`security` in config.toml must be a table"))?;
     t["allow_remote_control"] = toml_edit::value(clean.allow_remote_control);
     t["pairing_refresh"] = toml_edit::value(clean.pairing_refresh.as_str());
+    t["disable_usb_input"] = toml_edit::value(clean.disable_usb_input);
     t["allow_clipboard_sync"] = toml_edit::value(clean.allow_clipboard_sync);
     t["dnd_enabled"] = toml_edit::value(clean.dnd_enabled);
     t["dnd_start"] = toml_edit::value(&clean.dnd_start);
@@ -3793,6 +3795,7 @@ mod tests {
         let sec = StoredSecurityConfig {
             allow_remote_control: false,
             pairing_refresh: PairingRefresh::Daily,
+            disable_usb_input: false,
             allow_clipboard_sync: false,
             dnd_enabled: true,
             dnd_start: "23:15".into(),

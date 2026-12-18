@@ -516,6 +516,7 @@ export type PairingRefresh = "never" | "afterSession" | "hourly" | "daily" | "we
 export interface SecuritySettingsView {
   allowRemoteControl: boolean;
   pairingRefresh: PairingRefresh;
+  disableUsbInput?: boolean;
   allowClipboardSync: boolean;
   dndEnabled: boolean;
   dndStart: string;
@@ -535,6 +536,7 @@ export interface SecuritySettingsView {
 export interface SecuritySettingsPatch {
   allowRemoteControl: boolean;
   pairingRefresh: PairingRefresh;
+  disableUsbInput?: boolean;
   allowClipboardSync: boolean;
   dndEnabled: boolean;
   dndStart: string;

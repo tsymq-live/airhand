@@ -755,6 +755,8 @@ export default {
   "settings.security.activeControllers": "当前有 {n} 个控制端在连",
   "settings.security.kickAll": "断开全部连接",
   "settings.security.lockOnEnd": "控制结束后锁定本机屏幕",
+  "settings.security.usbInput": "虚拟 USB 键盘和鼠标",
+  "settings.security.usbInputHint": "关闭后使用软件输入。所有控制端断开并重新连接后生效。",
   "settings.security.remoteTerminal": "允许远程终端",
   "settings.security.privacyMode": "防窥模式",
   "settings.security.privacyModeHint": "防窥会隐藏本机桌面，默认停用本机键盘和鼠标。选择“禁止使用”会立即退出防窥",

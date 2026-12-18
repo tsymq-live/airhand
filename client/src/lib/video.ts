@@ -76,7 +76,7 @@ export class VideoPlayer {
   private chunks = 0;
   private decoded = 0;
   private configuredAt = 0;
-  private firstFrameTimer: ReturnType<typeof setTimeout> | undefined;
+  private outputTimer: ReturnType<typeof setTimeout> | undefined;
   private pending = new Map<number, number>();
   private queue: PendingVideo[] = [];
   private queuedBytes = 0;
@@ -133,8 +133,8 @@ export class VideoPlayer {
     this.pending.clear();
     clearTimeout(this.timer);
     this.timer = undefined;
-    clearTimeout(this.firstFrameTimer);
-    this.firstFrameTimer = undefined;
+    clearTimeout(this.outputTimer);
+    this.outputTimer = undefined;
     this.queue = [];
     this.queuedBytes = 0;
     this.clearRaw();
@@ -301,8 +301,8 @@ export class VideoPlayer {
       const d = this.decoder;
       this.decoder = null;
       if (d.state !== "closed") d.close();
-      clearTimeout(this.firstFrameTimer);
-      this.firstFrameTimer = undefined;
+      clearTimeout(this.outputTimer);
+      this.outputTimer = undefined;
       this.pending.clear();
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -454,18 +454,23 @@ export class VideoPlayer {
     this.options.requestKeyframe();
   }
 
-  private armFirstFrameTimer(decoder: VideoDecoder) {
-    if (this.decoded !== 0 || this.firstFrameTimer !== undefined) return;
+  private armOutputTimer(decoder: VideoDecoder) {
+    if (this.pending.size === 0 || this.outputTimer !== undefined) return;
     const codec = this.codec;
     const base = this.options.firstFrameTimeoutMs ?? FIRST_FRAME_TIMEOUT_MS;
     const timeout =
       codec === "h265" && this.nextHevcFallback() !== null
         ? Math.min(base, HEVC_FALLBACK_TIMEOUT_MS)
         : base;
-    this.firstFrameTimer = setTimeout(() => {
-      this.firstFrameTimer = undefined;
-      if (this.decoder === decoder && this.decoded === 0) this.unsupported(codec);
-    }, timeout);
+    this.outputTimer = setTimeout(() => {
+      this.outputTimer = undefined;
+      if (this.decoder !== decoder || !this.pending.size) return;
+      if (this.decoded === 0) this.unsupported(codec);
+      else {
+        this.reset();
+        this.options.requestKeyframe();
+      }
+    }, this.decoded === 0 ? timeout : 2000);
   }
 
   private decode(v: PendingVideo) {
@@ -525,7 +530,7 @@ export class VideoPlayer {
     if (decoder.decodeQueueSize > 8) {
       if (this.decoded === 0) {
         if (performance.now() - this.configuredAt > 2000) this.unsupported(this.codec);
-        else this.armFirstFrameTimer(decoder);
+        else this.armOutputTimer(decoder);
         return;
       }
       this.reset();
@@ -541,7 +546,7 @@ export class VideoPlayer {
     this.pending.set(timestamp, performance.now());
     try {
       decoder.decode(new EncodedVideoChunk({ type: v.key ? "key" : "delta", timestamp, data }));
-      this.armFirstFrameTimer(decoder);
+      this.armOutputTimer(decoder);
     } catch {
       this.reset();
       this.options.requestKeyframe();
@@ -562,8 +567,8 @@ export class VideoPlayer {
     const old = this.decoder;
     this.decoder = null;
     if (old && old.state !== "closed") old.close();
-    clearTimeout(this.firstFrameTimer);
-    this.firstFrameTimer = undefined;
+    clearTimeout(this.outputTimer);
+    this.outputTimer = undefined;
     this.pending.clear();
     this.codec = kind;
     this.format = fmt;
@@ -574,8 +579,8 @@ export class VideoPlayer {
       decoder = new VideoDecoder({
         output: (frame) => {
           if (this.decoder !== decoder) { frame.close(); return; }
-          clearTimeout(this.firstFrameTimer);
-          this.firstFrameTimer = undefined;
+          clearTimeout(this.outputTimer);
+          this.outputTimer = undefined;
           if (this.decoded++ === 0) {
             if (kind === "h265") {
               if (this.format === "hvcc" && !h265NeedsHvcc()) markH265NeedsHvcc();
@@ -585,6 +590,7 @@ export class VideoPlayer {
             this.options.recovered(kind);
           }
           this.draw(frame);
+          if (this.decoder === decoder) this.armOutputTimer(decoder);
         },
         error: (e) => {
           console.warn("video decoder error", e);
@@ -617,7 +623,10 @@ export class VideoPlayer {
     try {
       const t0 = this.pending.get(frame.timestamp);
       if (t0 !== undefined) {
-        this.pending.delete(frame.timestamp);
+        for (const pts of this.pending.keys()) {
+          this.pending.delete(pts);
+          if (pts === frame.timestamp) break;
+        }
         const now = performance.now();
         const ms = Math.max(0, now - t0);
         this.decodeAvg = this.decodeAvg === 0 ? ms : this.decodeAvg * 0.9 + ms * 0.1;
@@ -626,7 +635,7 @@ export class VideoPlayer {
           this.decodeSamples.shift();
         }
       }
-      if (this.pending.size > 32) this.pending.clear();
+
       const w = frame.displayWidth;
       const h = frame.displayHeight;
       if (w !== this.frameW || h !== this.frameH) {

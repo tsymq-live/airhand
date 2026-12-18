@@ -89,6 +89,11 @@ class VideoDecoder(
     private var usingLowLatency = false
     private val skipLowLatency = HashSet<Codec>()
 
+    /** 已交给 Surface 的帧数。只在解码线程递增，电视按需读取，不逐帧通知界面。 */
+    @Volatile internal var surfaceFrames = 0L
+        private set
+
+    /** 现在用的解码器（[onStats] 报的）和上次报的时刻（elapsedRealtime） */
     private var active: DecoderStats? = null
     private var statsAt = 0L
     private val pending = ArrayDeque<VideoPacket>()
@@ -476,6 +481,7 @@ class VideoDecoder(
                 if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) decodedForCodec++
                 if (render && sync.enabled) codec.releaseOutputBuffer(index, sync.renderTimeNs(info.presentationTimeUs, now))
                 else codec.releaseOutputBuffer(index, render)
+                if (render) surfaceFrames++
                 if (render && !waitForRender) watchdog.progress()
                 if (render && startup != null && !samplePending) {
                     samplePending = handler.postDelayed(sampleTask, 800)

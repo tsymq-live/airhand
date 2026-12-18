@@ -666,6 +666,7 @@
     <string name="codec_auto_value">Auto (%1$s)</string>
     <string name="tv_scale">Picture size</string>
     <string name="tv_scale_auto">Auto crop</string>
+    <string name="tv_lock_crop">Lock current crop</string>
     <string name="tv_scale_fit">Fit</string>
     <string name="tv_scale_fill">Fill (crop edges)</string>
     <string name="tv_scale_stretch">Stretch</string>

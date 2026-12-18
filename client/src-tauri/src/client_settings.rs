@@ -420,6 +420,8 @@ impl PairingRefresh {
 pub struct StoredSecurityConfig {
     pub allow_remote_control: bool,
     pub pairing_refresh: PairingRefresh,
+    #[serde(default)]
+    pub disable_usb_input: bool,
     pub allow_clipboard_sync: bool,
     pub dnd_enabled: bool,
     pub dnd_start: String,
@@ -435,6 +437,7 @@ impl Default for StoredSecurityConfig {
         Self {
             allow_remote_control: true,
             pairing_refresh: PairingRefresh::Never,
+            disable_usb_input: false,
             allow_clipboard_sync: true,
             dnd_enabled: false,
             dnd_start: "22:00".into(),
@@ -456,6 +459,7 @@ impl StoredSecurityConfig {
         Self {
             allow_remote_control: self.allow_remote_control,
             pairing_refresh: self.pairing_refresh,
+            disable_usb_input: self.disable_usb_input,
             allow_clipboard_sync: self.allow_clipboard_sync,
             dnd_enabled: self.dnd_enabled,
             dnd_start: normalize_hhmm(&self.dnd_start, "22:00"),
@@ -478,6 +482,8 @@ impl StoredSecurityConfig {
 pub struct SecuritySettingsView {
     pub allow_remote_control: bool,
     pub pairing_refresh: PairingRefresh,
+    #[serde(default)]
+    pub disable_usb_input: bool,
     pub allow_clipboard_sync: bool,
     pub dnd_enabled: bool,
     pub dnd_start: String,
@@ -500,6 +506,8 @@ pub struct SecuritySettingsView {
 pub struct SecuritySettingsPatch {
     pub allow_remote_control: bool,
     pub pairing_refresh: PairingRefresh,
+    #[serde(default)]
+    pub disable_usb_input: bool,
     pub allow_clipboard_sync: bool,
     pub dnd_enabled: bool,
     pub dnd_start: String,
