@@ -1941,6 +1941,7 @@ kbd {
 .audio-menu { width: 356px; }
 .mouse-menu { width: 364px; }
 .scale-menu { width: 248px; max-height: var(--pop-max-h, calc(100vh - 120px)); overflow-y: auto; }
+.software-cursor { position: fixed; z-index: 1; pointer-events: none; user-select: none; will-change: transform; }
 .scale-levels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .scale-levels .dd-item { justify-content: center; }
 .scale-menu .dd-item:disabled { opacity: 0.45; cursor: default; }

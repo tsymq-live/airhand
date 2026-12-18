@@ -129,6 +129,8 @@ function GeneralSettingsTab() {
   const app = useStore((s) => s.app);
   const enhance = useStore((s) => s.enhance);
   const localCursor = useStore((s) => s.localCursor);
+  const softwareCursorId = useId();
+  const softwareCursor = useStore((s) => s.softwareCursor);
   const systemCursor = useStore((s) => s.systemCursor);
   const scrollStyle = useStore((s) => s.scrollStyle);
   const host = useStore((s) => s.settings?.host ?? null);
@@ -244,6 +246,7 @@ function GeneralSettingsTab() {
             </div>
           </div>
           <SwitchRow id={systemCursorId} label={t("mouse.systemCursor")} checked={systemCursor} onChange={(v) => store.setSystemCursor(v)} />
+          <SwitchRow id={softwareCursorId} label={t("mouse.softwareCursor")} hint={t("mouse.softwareCursor.hint")} disabled={systemCursor} checked={softwareCursor && !systemCursor} onChange={(v) => store.setSoftwareCursor(v)} />
           <SwitchRow id={cursorId} label={t("mouse.localCursor")} checked={localCursor} onChange={(v) => store.setLocalCursor(v)} />
           <div className="am-row">
             <span className="am-label">{t("scale.scrollStyle")}</span>

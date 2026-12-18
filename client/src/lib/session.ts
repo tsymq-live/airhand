@@ -43,6 +43,7 @@ import {
   classifyHotkey,
   defaultKeyboardSettings,
 } from "./keyboard-settings";
+import type { Cursor, CursorShape } from "./cursor";
 import { OS } from "./platform";
 import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
 import type { AvSyncStats } from "./avsync";
@@ -362,7 +363,7 @@ export class RemoteSession implements GamepadTarget {
   private cursorSlots = new Map<number, CursorImage>();
   private cursorVisible = true;
   private cursorInFrame = false;
-  private cursorCss = new WeakMap<object, string>();
+
 
   constructor(
     code: string,
@@ -1291,14 +1292,16 @@ export class RemoteSession implements GamepadTarget {
   }
 
   private applyCursor() {
-    this.setCursor(this.screen, this.cursorFor(this.input, () => this.streamScale(this.mainStreams[0] ?? 0)));
+    const { softwareCursor, systemCursor } = store.get();
+    const software = softwareCursor && !systemCursor && !this.viewOnly;
+    this.input.cursor.set(this.cursorFor(this.input, () => this.streamScale(this.mainStreams[0] ?? 0)), software && this.input.mode !== "game");
     for (const d of this.popouts.values()) {
       const i = this.canvasHome.indexOf(d.popout);
-      this.setCursor(d.popout.screen, this.cursorFor(d.input, () => this.streamScale(Math.max(0, i))));
+      d.input.cursor.set(this.cursorFor(d.input, () => this.streamScale(Math.max(0, i))), software && d.input.mode !== "game");
     }
   }
 
-  private cursorFor(input: RemoteInput, scaleOf: () => number): string {
+  private cursorFor(input: RemoteInput, scaleOf: () => number): Cursor {
     if (this.viewOnly) return "default";
     if (input.mode === "game") return input.relative ? "none" : "default";
     if (!this.cursorVisible || input.relative) return input.relative ? "none" : "default";
@@ -1308,7 +1311,7 @@ export class RemoteSession implements GamepadTarget {
     if (!c) return "default";
     const scale = Math.min(Math.max(scaleOf(), 0.35), 2, 128 / Math.max(c.w, c.h));
     const made = c.made?.find((m) => Math.abs(scale - m.scale) < 0.02);
-    if (made) return made.css;
+    if (made) return made;
     const src = new OffscreenCanvas(c.w, c.h);
     src.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(c.rgba), c.w, c.h), 0, 0);
     const w = Math.max(1, Math.round(c.w * scale));
@@ -1321,9 +1324,9 @@ export class RemoteSession implements GamepadTarget {
     octx.drawImage(src, 0, 0, w, h);
     const hx = Math.min(w - 1, Math.round(c.hx * scale));
     const hy = Math.min(h - 1, Math.round(c.hy * scale));
-    const css = `url(${out.toDataURL("image/png")}) ${hx} ${hy}, default`;
-    c.made = [{ scale, css }, ...(c.made ?? [])].slice(0, MADE_CURSORS);
-    return css;
+    const shape = { scale, url: out.toDataURL("image/png"), hx, hy };
+    c.made = [shape, ...(c.made ?? [])].slice(0, MADE_CURSORS);
+    return shape;
   }
 
   private streamScale(i: number): number {
@@ -1332,12 +1335,6 @@ export class RemoteSession implements GamepadTarget {
     const srcWidth = display?.width || frame.w;
     const cssWidth = this.canvases[i]?.getBoundingClientRect().width || frame.w;
     return cssWidth / srcWidth;
-  }
-
-  private setCursor(screen: HTMLElement, css: string) {
-    if (this.cursorCss.get(screen) === css) return;
-    this.cursorCss.set(screen, css);
-    screen.style.cursor = css;
   }
 
   attach(host: HTMLElement) {
@@ -2474,7 +2471,7 @@ interface CursorImage {
   hx: number;
   hy: number;
   rgba: Uint8ClampedArray;
-  made?: { scale: number; css: string }[];
+  made?: (CursorShape & { scale: number })[];
 }
 
 function sameView(a: StreamView[], b: StreamView[]): boolean {

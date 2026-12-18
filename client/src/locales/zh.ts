@@ -317,6 +317,8 @@ export default {
   "mouse.localCursor": "画面内含光标时也显示本地光标",
   "mouse.localCursor.hint": "拖拽缩放窗口时对端会绘制光标；开启保留本地跟手光标，关闭则仅看画面光标",
   "mouse.localCursor.game": "游戏模式仅显示画面光标",
+  "mouse.softwareCursor": "软件光标（兼容模式）",
+  "mouse.softwareCursor.hint": "全屏时指针卡住或消失，可关闭系统光标并启用此项。仅适用于自动和桌面模式。",
   "mouse.systemCursor": "使用本机系统光标",
   "mouse.systemCursor.hint": "保留本机系统指针样式与放大倍率，不替换为对端光标图案",
   "mouse.systemCursor.game": "游戏模式仅显示画面光标",

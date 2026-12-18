@@ -4,12 +4,13 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
-import { isMutableNoticeKind, MUTABLE_NOTICE_KINDS } from "../src/lib/device-prefs.ts";
+import { isMutableNoticeKind, VIRTUAL_SCALES, MUTABLE_NOTICE_KINDS } from "../src/lib/device-prefs.ts";
 import { isValidUnlockPin } from "../src/lib/devices.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
 import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
+import { LocalCursor } from "../src/lib/cursor.ts";
 import { RemoteInput } from "../src/lib/input.ts";
 
 function loadRecovers(): Record<string, string> {
@@ -66,7 +67,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const storeState: any = { enhance: "off", systemCursor: false, decoders: ["h264"] };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: dpr,
-    isMutableNoticeKind, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
+    isMutableNoticeKind, VIRTUAL_SCALES, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
     codecUsable: () => true, bestCodec: () => "h264", hevcProbeStatus: () => "supported:test",
     nativeDecodeCodecs: () => [], canFallbackToNativeDecoder: () => false,
     enableNativeDecoder: () => false, disableNativeDecoder() {},
@@ -106,10 +107,10 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     shown: [0], maxStreams: 1, allDisplays: false, wantName: null, sentLayouts: [],
     canvases: [fakeCanvas()], canvasHome: [null], screen: { style: {}, getBoundingClientRect: () => ({ left: 0, top: 0 }) },
     newCanvas(home: any) { const c: any = fakeCanvas(); c.home = home; return c; },
-    popouts: new Map(), opening: new Map(), cursorCss: new WeakMap(),
+    popouts: new Map(), opening: new Map(),
     view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {}, requestKeyframe() { calls.push(["keyframe"]); } },
     frames: [{ w: 16, h: 9 }],
-    input: { reset() {} },
+    input: { cursor: { set() {} }, reset() {} },
     cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null,
     onlineAt: -1, attemptAt: 0, retries: 0,
     blockingNotice: null, toastNotice: null, toolbarNoticeSeq: 0, noOpus: false,
@@ -583,6 +584,7 @@ test("游戏模式：连接选项里就让对方把光标画进画面；换了�
 
   const style: any = {};
   Object.assign(s, { screen: { style } });
+  input.cursor = new LocalCursor(s.screen);
   input.mode = "game";
   s.refreshCursor();
   assert.equal(style.cursor, "none");
@@ -716,7 +718,7 @@ test("光标画在画面里（对方拖动、缩放窗口）：默认照样显�
   h.store.localCursor = true;
   const style: any = {};
   const hidden: boolean[] = [];
-  Object.assign(s, { screen: { style }, input: { relative: false, setRemoteCursorHidden(h: boolean) { hidden.push(h); } } });
+  Object.assign(s, { screen: { style }, input: { cursor: new LocalCursor({ style } as HTMLElement), relative: false, setRemoteCursorHidden(h: boolean) { hidden.push(h); } } });
   const push = (flags: number) => {
     const b = new Uint8Array(media.HEADER_LEN);
     b[0] = media.CURSOR;
@@ -746,8 +748,9 @@ test("使用本机系统光标：开启后保留本机默认系统光标（含�
   const style: any = {};
   const input: any = { mode: "auto", relative: false, setRemoteCursorHidden() {} };
   Object.assign(s, { screen: { style }, input });
+  input.cursor = new LocalCursor(s.screen);
   const remoteCss = "url(data:image/png;base64,fake) 0 0, default";
-  s.cursorRaw = { w: 16, h: 16, hx: 0, hy: 0, rgba: new Uint8ClampedArray(16 * 16 * 4), made: [{ scale: 1, css: remoteCss }] };
+  s.cursorRaw = { w: 16, h: 16, hx: 0, hy: 0, rgba: new Uint8ClampedArray(16 * 16 * 4), made: [{ scale: 1, url: "data:image/png;base64,fake", hx: 0, hy: 0 }] };
   s.cursorVisible = true;
   s.cursorInFrame = false;
 
@@ -1040,7 +1043,7 @@ function createRealSession(
     console, performance, clearTimeout, setTimeout, queueMicrotask,
     Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap,
     ConnectionAttempt, fitSize, stricter, viewMaxShort, renderPlan, media,
-    hitTest, layoutTiles, placeDisplays, isMutableNoticeKind, MUTABLE_NOTICE_KINDS,
+    hitTest, layoutTiles, placeDisplays, isMutableNoticeKind, VIRTUAL_SCALES, MUTABLE_NOTICE_KINDS,
     RECOVERS, isValidUnlockPin,
     CODEC_LABEL: { h264: "H.264", h265: "H.265", vp9: "VP9", av1: "AV1" },
     devicePixelRatio: 1,
@@ -1087,6 +1090,7 @@ function createRealSession(
     MicCapture: class { start() { return Promise.resolve(); } stop() {} },
     ViewScroll: class { attach() {} detach() {} },
     RemoteInput: class {
+      cursor = { set() {} };
       mode = "auto";
       relative = false;
       gamePaused = false;

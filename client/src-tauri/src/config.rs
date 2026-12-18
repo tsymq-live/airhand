@@ -1708,6 +1708,9 @@ fn parse_display(doc: &DocumentMut) -> DisplaySettings {
     if let Some(v) = t.get("system_cursor").and_then(Item::as_bool) {
         d.system_cursor = v;
     }
+    if let Some(v) = t.get("software_cursor").and_then(Item::as_bool) {
+        d.software_cursor = v;
+    }
     if let Some(v) = t.get("scroll_style").and_then(Item::as_str) {
         d.scroll_style = v.to_string();
     }
@@ -1729,6 +1732,7 @@ fn write_display_in_doc(doc: &mut DocumentMut, clean: &DisplaySettings) -> Resul
     t["enhance"] = toml_edit::value(&clean.enhance);
     t["local_cursor"] = toml_edit::value(clean.local_cursor);
     t["system_cursor"] = toml_edit::value(clean.system_cursor);
+    t["software_cursor"] = toml_edit::value(clean.software_cursor);
     t["scroll_style"] = toml_edit::value(&clean.scroll_style);
     Ok(())
 }
@@ -3770,6 +3774,7 @@ mod tests {
             enhance: "high".into(),
             local_cursor: false,
             system_cursor: true,
+            software_cursor: true,
             scroll_style: "edge".into(),
         };
         let disp_clean = disp.sanitized();

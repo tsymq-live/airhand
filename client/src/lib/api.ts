@@ -520,6 +520,7 @@ export interface DisplaySettings {
   enhance: EnhanceLevel;
   localCursor: boolean;
   systemCursor: boolean;
+  softwareCursor: boolean;
   scrollStyle: ScrollStyle;
 }
 

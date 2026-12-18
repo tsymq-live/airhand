@@ -55,7 +55,10 @@ type Lockable = HTMLElement & { requestPointerLock(options?: { unadjustedMovemen
 
 export type Locate = (clientX: number, clientY: number) => { x: number; y: number; stream: number } | null;
 
+import { LocalCursor } from "./cursor.ts";
+
 export class RemoteInput {
+  readonly cursor: LocalCursor;
   private canvas: HTMLElement;
   private readonly doc: Document | null;
   private locate: Locate | null;
@@ -125,6 +128,7 @@ export class RemoteInput {
   onReleaseAll: (() => void) | null = null;
 
   constructor(canvas: HTMLElement, connected: () => boolean, send: (events: InputEvent[]) => void, locate?: Locate) {
+    this.cursor = new LocalCursor(canvas);
     this.canvas = canvas; this.connected = connected; this.send = send;
     this.locate = locate ?? null;
     this.doc = canvas.ownerDocument ?? (typeof document !== "undefined" ? document : null);
@@ -134,6 +138,7 @@ export class RemoteInput {
   get interactive() { return this._interactive; }
   set interactive(v: boolean) {
     this._interactive = v;
+    if (!v) this.cursor.leave();
     if (!v) {
       this.waitForPress = true;
       this._focused = false;
@@ -204,6 +209,7 @@ export class RemoteInput {
     this.buttons = 0;
     this.wheel = { x: 0, y: 0 };
     this.lastPointer = null;
+    this.cursor.leave();
     this.frac = { x: 0, y: 0 };
     this.remoteHidden = false;
     this.remoteHiddenNow = false;
@@ -233,6 +239,7 @@ export class RemoteInput {
     if (at) this.lastPointer = { clientX: at.clientX, clientY: at.clientY };
     if (!this._interactive || this.relative || this.gamePaused || !this.lastPointer) return;
     const p = this.pos(this.lastPointer);
+    if (at) this.cursor.repoint(this.lastPointer);
     if (p) this.enqueue([{ type: "mouseMove", ...p }], false);
   }
 
@@ -442,6 +449,7 @@ export class RemoteInput {
     } else {
       this.lastPointer = { clientX: e.clientX, clientY: e.clientY };
       const p = this.pos(e);
+      if (e.pointerType === "mouse") this.cursor.move(this.lastPointer);
       if (p) this.enqueue([{ type: "mouseMove", ...p }, ...buttons], urgent || buttons.length > 0);
       else if (buttons.length) this.enqueue(buttons, true);
     }
@@ -457,6 +465,7 @@ export class RemoteInput {
     if (doc) {
       // 切到别的程序或系统收回键盘锁时，画面元素不一定收到 blur / keyup
       const releaseHeld = () => {
+        this.cursor.leave();
         if (!this.pressed.size && !this.buttons && !this.swallowed.size) return;
         this.releaseAll();
       };
@@ -496,6 +505,10 @@ export class RemoteInput {
         }, { signal });
       }
     }
+    on("pointerenter", e => {
+      if (this._interactive && e.pointerType === "mouse") this.cursor.move({ clientX: e.clientX, clientY: e.clientY });
+    });
+    on("pointerleave", e => { if (e.pointerType === "mouse") this.cursor.leave(); });
     on("pointermove", e => { if (this._interactive) this.pointer(e, false, true); });
     on("pointerdown", e => {
       if (!this._interactive) return;
@@ -520,7 +533,7 @@ export class RemoteInput {
       }
       this.pointer(e, true, false, "up");
     });
-    on("pointercancel", () => this.releaseAll());
+    on("pointercancel", () => { this.cursor.leave(); this.releaseAll(); });
     on("contextmenu", e => e.preventDefault());
     on("auxclick", e => e.preventDefault());
     on("wheel", e => {
