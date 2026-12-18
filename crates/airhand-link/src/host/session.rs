@@ -123,6 +123,12 @@ pub enum Request {
     Clipboard(String),
     ClipboardFiles(crate::files::RemoteOffer),
     Audio(bool),
+    /// 控制端的摄像头：0 拔掉，非零是这次插入的代号。
+    Camera(u32),
+    CameraFrame {
+        generation: u32,
+        jpeg: bytes::Bytes,
+    },
     /// 让被控端的默认输出静音，不改变声音订阅
     HostMute(bool),
     Annotate { generation: u32, action: airhand_proto::session::Annotation },
@@ -148,6 +154,7 @@ impl std::fmt::Debug for Request {
             Self::Clipboard(v) => f.debug_tuple("Clipboard").field(v).finish(),
             Self::ClipboardFiles(v) => f.debug_tuple("ClipboardFiles").field(v).finish(),
             Self::Audio(v) => f.debug_tuple("Audio").field(v).finish(),
+            Self::Camera(_) | Self::CameraFrame { .. } => f.write_str("Camera"),
             Self::Annotate { generation, .. } => f.debug_tuple("Annotate").field(generation).finish(),
             Self::HostMute(v) => f.debug_tuple("HostMute").field(v).finish(),
             Self::Mic(v) => f.debug_tuple("Mic").field(v).finish(),
@@ -815,6 +822,7 @@ mod tests {
                 width: 1920,
                 height: 1080,
             },
+            ControllerMsg::Camera { generation: 1 },
             ControllerMsg::Mic { enabled: true },
             ControllerMsg::UnlockPin { pin: "1234".into() },
             ControllerMsg::View {

@@ -115,6 +115,7 @@ pub type HostOnline = Arc<dyn Fn(u32) + Send + Sync>;
 #[derive(Clone, PartialEq, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Command {
+    Camera { sid: u32, generation: u32 },
     Annotate { sid: u32, generation: u32, action: airhand_proto::session::Annotation },
     Input {
         sid: u32,
@@ -263,6 +264,7 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("enabled", enabled)
                 .finish(),
+            Self::Camera { sid, .. } => f.debug_tuple("Camera").field(sid).finish(),
             Self::Annotate { sid, .. } => f.debug_tuple("Annotate").field(sid).finish(),
             Self::HostMute { sid, on } => f
                 .debug_struct("HostMute")
@@ -382,6 +384,7 @@ impl Command {
             | Command::Annotate { sid, .. }
             | Command::HostMute { sid, .. }
             | Command::Mic { sid, .. }
+            | Command::Camera { sid, .. }
             | Command::Privacy { sid, .. }
             | Command::VirtualDisplay { sid, .. }
             | Command::UnlockPin { sid, .. }
@@ -560,6 +563,7 @@ impl ControllerDebugCollector {
 }
 
 struct SessionHandle {
+    camera_allowed: bool,
     session_id: u64,
     tx: queue::Sender,
     bulk: mpsc::Sender<Bytes>,
@@ -570,6 +574,7 @@ struct SessionHandle {
     arrivals: Arc<Mutex<Vec<session::Arrivals>>>,
     feedback: Arc<session::Feedback>,
     mic: Mic,
+    camera: crate::camera::Feed,
     files: Files,
     held: Arc<Mutex<Option<VecDeque<ControllerMsg>>>>,
     remote: Arc<Mutex<Option<RemoteOffer>>>,
@@ -747,7 +752,15 @@ impl ControllerService {
                 &intro,
             )
             .await?;
-        self.start_session(code, live, grant, link, ui, frontend)
+        self.start_session(
+            code,
+            live,
+            grant,
+            link,
+            ui,
+            frontend,
+            matches!(intro.mode, SessionMode::Desktop),
+        )
     }
 
     /// 只连已配对或同账号绑定的设备一次。不建可重连的会话，不接入剪贴板；断线时不能推断成功，也不能重发。
@@ -868,6 +881,7 @@ impl ControllerService {
         link: Established,
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
+        camera_allowed: bool,
     ) -> Result<SessionInfo, Problem> {
         let (peer, safety) = (link.peer, link.safety.clone());
         let arrivals = Arc::new(Mutex::new(session::arrivals()));
@@ -876,6 +890,7 @@ impl ControllerService {
         let (tx, rx) = queue::channel();
         let (bulk_tx, bulk_rx) = mpsc::channel(BULK_QUEUE);
         let (mic_tx, mic_rx) = mpsc::channel(MIC_QUEUE);
+        let camera = crate::camera::Feed::new();
         let mic = Mic {
             tx: mic_tx,
             on: AtomicBool::new(false),
@@ -982,6 +997,7 @@ impl ControllerService {
                 task: direct,
             },
             mic: (grant.session_id, mic_rx, link.mic),
+            camera: (camera.clone(), link.camera),
             files: (files.clone(), files_task),
             remote: remote.clone(),
             stats,
@@ -1001,6 +1017,7 @@ impl ControllerService {
         sessions.insert(
             sid,
             SessionHandle {
+                camera_allowed,
                 session_id: grant.session_id,
                 tx,
                 bulk: bulk_tx,
@@ -1011,6 +1028,7 @@ impl ControllerService {
                 arrivals,
                 feedback,
                 mic,
+                camera,
                 files,
                 held: Arc::default(),
                 remote,
@@ -1088,6 +1106,15 @@ impl ControllerService {
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
                 s.mic.on.store(enabled, Ordering::Relaxed);
                 return s.tx.send(ControllerMsg::Mic { enabled });
+            }
+            Command::Camera { sid, generation } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if !s.camera_allowed {
+                    return Ok(());
+                }
+                s.camera.request(generation);
+                return s.tx.send(ControllerMsg::Camera { generation });
             }
             Command::Clipboard { sid, text } => {
                 let sessions = self.inner.sessions.lock().unwrap();
@@ -1291,6 +1318,15 @@ impl ControllerService {
         };
         s.feedback.ack(stream, seq, arrived);
         Ok(())
+    }
+
+    /// 不允许持有旧会话或旧开关代号的采集回调继续送图。
+    pub fn camera(&self, sid: u32, generation: u32, jpeg: Bytes) {
+        if let Some(s) = self.inner.sessions.lock().unwrap().get(&sid)
+            && s.camera_allowed
+        {
+            s.camera.push(generation, jpeg);
+        }
     }
 
     pub fn mic(&self, sid: u32, packet: Bytes) -> Result<(), Problem> {

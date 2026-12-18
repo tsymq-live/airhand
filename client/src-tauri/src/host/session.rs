@@ -9,7 +9,7 @@ use airhand_link::host::{
 };
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
-    ByeReason, DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, PrivacyState,
+    ByeReason, CameraState, DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, PrivacyState,
     QualitySettings, StreamView, VirtualDisplayConfig, VirtualDisplayState, stricter_short,
 };
 
@@ -66,6 +66,7 @@ use tokio::time::{Interval, MissedTickBehavior};
 use tracing::{info, warn};
 
 use super::audio::{self, AudioSubscription};
+use super::camera;
 use super::capture;
 use super::cursor::SharedCursor;
 use super::ending;
@@ -339,6 +340,7 @@ struct Desktop {
     display_tick: Interval,
     display_probe: BgTask<(Option<Vec<DisplayInfo>>, Option<String>)>,
     missing: (bool, bool),
+    camera: Option<camera::Camera>,
     mic: Mic,
     mic_probe: BgTask<mic::Status>,
     screens: Lease,
@@ -396,6 +398,7 @@ enum Tick {
     DisplaysProbed(Option<Vec<DisplayInfo>>, Option<String>),
     #[cfg(target_os = "linux")]
     Portal(wayland::Event),
+    Camera(CameraState),
     Mic(mic::Status),
     MicCheck,
     MicProbed(mic::Status),
@@ -449,6 +452,7 @@ impl Desktop {
             display_tick: ticker(DISPLAY_CHECK),
             display_probe: BgTask::default(),
             missing: (false, false),
+            camera: None,
             mic: Mic {
                 input: Arc::default(),
                 wanted: false,
@@ -740,6 +744,7 @@ impl Desktop {
             self.subscribe_audio()?;
         }
         if interactive {
+            self.offer_camera()?;
             self.offer_host_mute()?;
             self.start_mic_probe();
             self.start_gamepad_probe();
@@ -767,6 +772,16 @@ impl Desktop {
         }
         self.sound = Some(s);
         self.debug_state.lock().unwrap().audio_enabled = true;
+        Ok(())
+    }
+
+    fn offer_camera(&self) -> Result<()> {
+        if camera::SUPPORTED && !self.view_only && self.injector.is_some() {
+            self.out.send(&HostMsg::Camera {
+                generation: 0,
+                state: CameraState::Available,
+            })?;
+        }
         Ok(())
     }
 
@@ -968,6 +983,7 @@ impl Platform for Desktop {
         if self.view_only {
             return Ok(());
         }
+        self.offer_camera()?;
         self.offer_host_mute()?;
         self.send_virtual_display().await?;
         self.start_mic_probe();
@@ -1028,6 +1044,24 @@ impl Platform for Desktop {
         }
         match req {
             Request::Input(_) | Request::Mic(_) | Request::HostMute(_) if self.injector.is_none() => {}
+            Request::Camera(_) | Request::CameraFrame { .. }
+                if self.injector.is_none() || self.view_only => {}
+            Request::Camera(0) => self.camera = None,
+            Request::Camera(generation) => {
+                if self.camera.is_none() {
+                    match camera::Camera::webcam(generation) {
+                        Ok(device) => self.camera = Some(device),
+                        Err(state) => self.out.send(&HostMsg::Camera { generation, state })?,
+                    }
+                }
+            }
+            Request::CameraFrame { generation, jpeg } => {
+                if let Some(device) = &self.camera
+                    && generation == device.generation
+                {
+                    device.push(jpeg);
+                }
+            }
             Request::Annotate { generation, action } => {
                 self.sync_annotations(false)?;
                 self.annotations.apply(generation, action, &self.displays, &self.view);
@@ -1238,6 +1272,7 @@ impl Platform for Desktop {
             _ = self.display_tick.tick() => Tick::Displays,
             Ok((now, fill_in)) = self.display_probe.next() => Tick::DisplaysProbed(now, fill_in),
             event = portal => event,
+            state = camera::changed(&mut self.camera) => Tick::Camera(state),
             status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
             _ = self.mic.owner.changed(), if self.injector.is_some() && self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.injector.is_some() && self.mic.missing() => Tick::MicCheck,
@@ -1372,6 +1407,17 @@ impl Platform for Desktop {
                     self.send_virtual_display().await?;
                 }
             }
+            Tick::Camera(state) => {
+                if let Some(camera) = &self.camera {
+                    self.out.send(&HostMsg::Camera {
+                        generation: camera.generation,
+                        state,
+                    })?;
+                }
+                if !matches!(state, CameraState::Ready | CameraState::Streaming) {
+                    self.camera = None;
+                }
+            }
             Tick::Mic(status) => self.send_mic(status)?,
             Tick::Privacy => {
                 self.send_privacy()?;
@@ -1435,6 +1481,7 @@ impl Platform for Desktop {
     }
 
     async fn stop(mut self) {
+        self.camera = None;
         self.annotations = Default::default();
         if let Some(mut injector) = self.injector {
             injector.cancel();

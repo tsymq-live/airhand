@@ -282,6 +282,7 @@ impl Platform for Phone {
                 sh.audio.unsubscribe(self.id);
             }
             Request::Mic(_) => {}
+            Request::Camera(_) | Request::CameraFrame { .. } => {}
             Request::Privacy(_) | Request::VirtualDisplay { .. } | Request::HostMute(_) | Request::Annotate { .. } => {}
             Request::Terminal(_) | Request::Application(_) => {}
             Request::UnlockPin(_) => {

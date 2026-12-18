@@ -1,6 +1,8 @@
+import { OS } from "../lib/platform";
 import { AnnotationPanel, AnnotationToggle } from "./Annotation";
 import {
   type ReactNode, useCallback, useEffect,
+  useId,
   useRef, useState, useSyncExternalStore,
 } from "react";
 import { MAX_VIRTUAL_SESSIONS_PER_HOST, fmtCode, openSession, openVirtualScreen, switchDesktopMode, toggleFullscreen } from "../lib/actions";
@@ -16,7 +18,7 @@ import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import {
   IconAppWindow, IconArrowLeft, IconChevron, IconClipboard, IconClose, IconController, IconCpu, IconEye,
-  IconFit, IconGamepad, IconKeyboard, IconMic, IconMicOff, IconMonitor,
+  IconFit, IconGamepad, IconKeyboard, IconCamera, IconMic, IconMicOff, IconMonitor,
   IconMonitorPlus, IconMouse, IconPointer, IconPopIn, IconPopOut,
   IconShield, IconShieldOff, IconSliders, IconVirtualScreen,
   IconVolume, IconVolumeOff, IconWarn,
@@ -51,7 +53,7 @@ const combosFor = (platform: Platform | null, os: string) =>
   platform === "mac" ? MAC_COMBOS : platform === "linux" ? LINUX_COMBOS : platform === "windows" ? WINDOWS_COMBOS
     : (os === "" || /windows/i.test(os) ? WINDOWS_COMBOS : /^macos/i.test(os) ? MAC_COMBOS : LINUX_COMBOS);
 
-type Menu = null | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "gamepad" | "notices" | "sessions";
+type Menu = null | "camera" | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "gamepad" | "notices" | "sessions";
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
 
 function MenuToggle({ label, checked, disabled, onChange }: {
@@ -143,6 +145,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
   };
 
   const st = s.stats;
+  const canSendCamera = !s.viewOnly && s.cameraState !== null && s.cameraState !== "unsupported";
+  const canOutputScreen = api.kind === "desktop" && OS !== "mac" && !s.application;
+  const videoOn = s.cameraEnabled || s.screenEnabled;
+  const videoProblem = s.cameraError || [s.cameraState, s.screenState].some(
+    (state) => state && !["available", "ready", "streaming"].includes(state));
+  const videoLabel = t(s.cameraEnabled ? "camera.sharing" : s.screenEnabled ? "camera.outputOn" : "camera.title");
   const live = s.state === "live";
   const detachedApp = s.application && s.isPopped(0);
   useEffect(() => {
@@ -204,6 +212,22 @@ export function SessionView({ s }: { s: RemoteSession }) {
               title={t("session.modeReconnect")}>
               <IconEye size={15} /><span>{t(s.viewOnly ? "session.requestControl" : "session.switchView")}</span>
             </button>
+          )}
+          {live && (canSendCamera || canOutputScreen) && (
+            <div className="menu-anchor">
+              <button type="button" className={`tb-btn icon ${videoOn ? "on" : ""}`}
+                aria-expanded={menu === "camera"} aria-label={videoLabel} title={videoLabel}
+                onClick={() => toggleMenu("camera")}>
+                <IconCamera size={17} />
+                {videoProblem ? <span className="tb-dot warn" /> : videoOn && <span className="tb-dot" />}
+              </button>
+              {menu === "camera" && (
+                <Dropdown onClose={closeMenu} className="audio-menu">
+                  {canSendCamera && <CameraSwitch s={s} output={false} />}
+                  {canOutputScreen && <CameraSwitch s={s} output />}
+                </Dropdown>
+              )}
+            </div>
           )}
           <AnnotationToggle s={s} screen={s.screen} />
           {!s.application && <SystemShortcuts s={s} screen={s.screen} fullscreen={immersive} />}
@@ -787,3 +811,32 @@ function SwitcherItem({ s, active, onPick }: { s: Session; active: boolean; onPi
 
 const Dropdown = ({ children, onClose, className = "" }: { children: ReactNode; onClose: () => void; className?: string }) =>
   <Popover className={`dropdown ${className}`} onClose={onClose}>{children}</Popover>;
+
+function CameraSwitch({ s, output }: { s: RemoteSession; output: boolean }) {
+  const id = useId();
+  const state = output ? s.screenState : s.cameraState;
+  const on = output ? s.screenEnabled : s.cameraEnabled;
+  const hint = () => {
+    if (!output && s.cameraError) return t(`camera.local.${s.cameraError}` as const);
+    switch (state) {
+      case "ready": return t(output ? "camera.screenReady" : "camera.ready");
+      case "streaming": return t(output ? "camera.screenLive" : "camera.live");
+      case "noDriver": return t(output ? "camera.driverHere" : "camera.driverThere");
+      case "noPermission": return t(output ? "camera.permissionHere" : "camera.permissionThere");
+      case "busy": return t("camera.busy");
+      case "failed": return t("camera.failed");
+      default: return t(on ? "camera.starting" : output ? "camera.screenHint" : "camera.hint");
+    }
+  };
+  return (
+    <label className="dd-item toggle" htmlFor={id}>
+      <span>
+        <span id={`${id}-label`}>{t(output ? "camera.screen" : "camera.send")}</span>
+        <span id={`${id}-hint`} className="muted small block" aria-live="polite">{hint()}</span>
+      </span>
+      <input id={id} type="checkbox" className="switch" checked={on}
+        aria-labelledby={`${id}-label`} aria-describedby={`${id}-hint`}
+        onChange={(e) => output ? s.setScreenEnabled(e.target.checked) : s.setCameraEnabled(e.target.checked)} />
+    </label>
+  );
+}

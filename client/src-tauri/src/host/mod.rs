@@ -2,6 +2,7 @@
 mod application;
 mod annotation;
 pub(crate) mod audio;
+pub(crate) mod camera;
 pub mod capture;
 pub(crate) mod clock;
 mod cursor;

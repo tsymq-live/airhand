@@ -33,6 +33,7 @@ export interface ViewDebugStats {
 }
 
 export interface ViewOutput {
+  screenOutput(generation: number, state: import("./api").CameraState): void;
   size(stream: number, w: number, h: number, firstSeq?: number): void;
   cursor(pkt: Uint8Array): void;
   undecodable(codec: Codec): void;
@@ -44,6 +45,8 @@ export interface MediaView {
   readonly id: number;
   setSync(on: boolean): void;
   setAudio(port: MessagePort | null): void;
+  setCamera(generation: number, port: MessagePort | null): void;
+  setScreenOutput(generation: number): void;
   setMic(port: MessagePort | null): void;
   audioClock(hostUs: number, localMs: number, appliedMs: number): void;
   requestKeyframe(): void;
@@ -312,6 +315,9 @@ export class ConsoleLink {
       case "recovered":
         this.views.get(m.id)?.recovered(m.codec);
         return;
+      case "screenOutput":
+        this.views.get(m.id)?.screenOutput(m.generation, m.state);
+        return;
       case "stats":
         this.views.get(m.id)?.stats(m.decodeMs, m.sync, {
           decodeMaxMs: m.decodeMaxMs,
@@ -513,6 +519,8 @@ export class ConsoleLink {
       id,
       setSync: (on) => this.post({ t: "sync", id, on }),
       setAudio: (port) => this.post({ t: "audio", id, port }, port ? [port] : []),
+      setCamera: (generation, port) => this.post({ t: "camera", id, generation, port }, port ? [port] : []),
+      setScreenOutput: (generation) => this.post({ t: "screenOutput", id, generation }),
       setMic: (port) => this.post({ t: "mic", id, port }, port ? [port] : []),
       audioClock: (hostUs, localMs, appliedMs) =>
         this.post({ t: "clock", id, hostUs, at: performance.timeOrigin + localMs, appliedMs }),

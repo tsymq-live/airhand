@@ -386,6 +386,15 @@ fn show_console_window(app: &AppHandle) {
         let handle = app.clone();
         let builder =
             WebviewWindowBuilder::new(&app, CONSOLE, WebviewUrl::App("index.html".into()))
+                .on_permission_request(|view, kind| {
+                    if matches!(kind, PermissionKind::Microphone | PermissionKind::Camera)
+                        && console::is_console_page(&view)
+                    {
+                        PermissionResponse::Allow
+                    } else {
+                        PermissionResponse::Default
+                    }
+                })
                 .on_new_window(move |url, features| popout::on_new_window(&handle, url, features));
         // macOS 的 WKWebView 没有这个概念，隐私模式下不保存网页数据（WebKit 自己在系统临时目录里建的目录见 ephemeral）
         #[cfg(not(target_os = "macos"))]
@@ -469,6 +478,15 @@ fn show_remote_window(app: &AppHandle) {
         let handle = app.clone();
         let builder =
             WebviewWindowBuilder::new(&app, REMOTE, WebviewUrl::App("index.html".into()))
+                .on_permission_request(|view, kind| {
+                    if matches!(kind, PermissionKind::Microphone | PermissionKind::Camera)
+                        && console::is_console_page(&view)
+                    {
+                        PermissionResponse::Allow
+                    } else {
+                        PermissionResponse::Default
+                    }
+                })
                 .on_new_window(move |url, features| popout::on_new_window(&handle, url, features));
         #[cfg(not(target_os = "macos"))]
         let builder = builder.data_directory(shared_webview_dir(&app.state::<AppState>()));
@@ -2747,10 +2765,6 @@ pub fn run() {
             account,
             bind_lock: tokio::sync::Mutex::new(()),
             app_locked: AtomicBool::new(initial_locked),
-        })
-        .on_permission_request(|_, kind| match kind {
-            PermissionKind::Microphone => PermissionResponse::Allow,
-            _ => PermissionResponse::Default,
         })
         .invoke_handler(tauri::generate_handler![
             console_url,

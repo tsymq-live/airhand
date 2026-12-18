@@ -55,6 +55,7 @@ pub struct HostStreams {
 }
 
 pub struct ControllerReceiver {
+    camera: watch::Receiver<Option<crate::camera::Frame>>,
     control: mpsc::Receiver<Request>,
     bulk: mpsc::Receiver<Request>,
     bulk_open: bool,
@@ -70,6 +71,7 @@ impl ControllerReceiver {
         express: Express,
     ) -> Self {
         Self {
+            camera: express.camera.subscribe(),
             control,
             bulk,
             bulk_open: true,
@@ -86,6 +88,11 @@ impl ControllerReceiver {
                 m = self.bulk.recv(), if self.bulk_open => match m {
                     Some(m) => return Some(m),
                     None => self.bulk_open = false,
+                },
+                Ok(()) = self.camera.changed() => {
+                    if let Some((generation, jpeg)) = self.camera.borrow_and_update().clone() {
+                        return Some(Request::CameraFrame { generation, jpeg });
+                    }
                 }
             }
         }
@@ -112,6 +119,7 @@ impl ControllerReceiver {
 pub(crate) struct Express {
     pong: Arc<dyn Fn(u64) + Send + Sync>,
     acks: Arc<OnceLock<Arc<dyn Acks>>>,
+    camera: watch::Sender<Option<crate::camera::Frame>>,
     mic: Arc<OnceLock<Arc<dyn MicSink>>>,
     heard: Arc<Mutex<tokio::time::Instant>>,
     frames: Vec<Arc<FrameStreams>>,
@@ -123,6 +131,7 @@ impl Express {
             pong: Arc::new(pong),
             acks: Arc::default(),
             mic: Arc::default(),
+            camera: watch::Sender::new(None),
             heard: Arc::new(Mutex::new(tokio::time::Instant::now())),
             frames: Vec::new(),
         }
@@ -226,6 +235,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         }
         ControllerMsg::HostMute { on } => Request::HostMute(on),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
+        ControllerMsg::Camera { generation } => Request::Camera(generation),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         ControllerMsg::VirtualDisplay { on, width, height } => {
             Request::VirtualDisplay { on, width, height }
@@ -350,12 +360,16 @@ impl HostStreams {
         let frames: Vec<Arc<FrameStreams>> =
             (0..secured.video.len()).map(|_| Arc::default()).collect();
         let (out, ctl_rx, bulk_rx) = queue::channel();
-        let (video_tx, video): (Vec<_>, Vec<_>) = std::mem::take(&mut secured.video)
+        let (sealers, mut openers): (Vec<_>, Vec<_>) = std::mem::take(&mut secured.video)
+            .into_iter()
+            .map(|k| (k.sealer, k.opener))
+            .unzip();
+        let (video_tx, video): (Vec<_>, Vec<_>) = sealers
             .into_iter()
             .zip(&frames)
-            .map(|(keys, streams)| {
+            .map(|(sealer, streams)| {
                 let (tx, rx) = mpsc::channel(video_queue);
-                (tx, (streams.clone(), rx, keys.sealer))
+                (tx, (streams.clone(), rx, sealer))
             })
             .unzip();
         let (audio_tx, audio_rx) = mpsc::channel(audio_queue);
@@ -427,7 +441,12 @@ impl HostStreams {
                 debug: direct_debug.clone(),
             })))
         });
-        let reader = OwnedTask(tokio::spawn(read_all(Readers {
+        let camera = crate::camera::receive(
+            inbox.video.remove(0),
+            openers.remove(0),
+            express.camera.clone(),
+        );
+        let readers = Readers {
             session_id,
             control,
             bulk,
@@ -440,7 +459,13 @@ impl HostStreams {
             bulk_tx,
             answers: answers_tx,
             echoes: echoes_tx,
-        })));
+        };
+        let reader = OwnedTask(tokio::spawn(async move {
+            tokio::select! {
+                r = read_all(readers) => r,
+                () = camera => Ok(()),
+            }
+        }));
         Ok((
             Self {
                 out,

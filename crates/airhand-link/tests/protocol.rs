@@ -135,6 +135,13 @@ fn commands() -> Vec<(Value, Command)> {
             },
         ),
         (
+            json!({ "cmd": "camera", "sid": 3, "generation": 7 }),
+            Command::Camera {
+                sid: 3,
+                generation: 7,
+            },
+        ),
+        (
             json!({ "cmd": "privacy", "sid": 3, "on": true }),
             Command::Privacy { sid: 3, on: true },
         ),

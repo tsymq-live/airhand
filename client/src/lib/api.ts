@@ -278,7 +278,9 @@ export type Annotation =
   | { type: "stroke"; display: number; color: number; width: number; points: [number, number][] }
   | { type: "undo" | "clear" };
 
+export type CameraState = "unsupported" | "available" | "ready" | "streaming" | "busy" | "noDriver" | "noPermission" | "failed";
 export type SessionEvent =
+  | { type: "camera"; generation: number; state: CameraState }
   | { type: "annotation"; generation: number }
   | {
       type: "hello";
@@ -377,6 +379,7 @@ export interface FrontendTelemetry {
 }
 
 export type Command =
+  | { cmd: "camera"; sid: number; generation: number }
   | { cmd: "annotate"; sid: number; generation: number; action: Annotation }
   | { cmd: "input"; sid: number; events: InputEvent[] }
   | { cmd: "settings"; sid: number; settings: QualitySettings }

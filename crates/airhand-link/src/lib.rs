@@ -7,6 +7,8 @@ mod audio;
 #[cfg(feature = "client")]
 pub mod bypass;
 #[cfg(feature = "client")]
+mod camera;
+#[cfg(feature = "client")]
 mod clock;
 #[cfg(feature = "console")]
 pub mod console;

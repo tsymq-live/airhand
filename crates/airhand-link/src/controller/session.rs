@@ -248,8 +248,12 @@ pub enum SessionEvent {
         state: MicState,
         detail: Option<String>,
     },
-    /// 本会话请求静音被控端的状态；不支持时不发
+    Camera {
+        generation: u32,
+        state: airhand_proto::session::CameraState,
+    },
     Annotation { generation: u32 },
+    /// 本会话请求静音被控端的状态；不支持时不发
     HostMute { on: bool, failed: bool },
     Privacy {
         state: PrivacyState,
@@ -507,6 +511,7 @@ pub(super) struct SessionIo {
     pub feedback: Arc<Feedback>,
     pub paths: Paths,
     pub direct: Direct,
+    pub camera: (crate::camera::Feed, Sealer),
     pub mic: (u64, mpsc::Receiver<Bytes>, Sealer),
     pub files: (Files, OwnedTask<()>),
     pub remote: Arc<std::sync::Mutex<Option<RemoteOffer>>>,
@@ -561,6 +566,7 @@ pub(super) async fn run(
             task: direct_task,
         },
         mic: (session_id, mut mic_rx, mut mic_sealer),
+        camera: (camera, camera_sealer),
         files: (files, _files_task),
         remote,
         stats,
@@ -582,6 +588,8 @@ pub(super) async fn run(
     };
     let files_in = files.clone();
     let files_out = files.clone();
+    let camera_tx = camera.clone();
+    let camera_writer = camera_tx.send(session_id, paths.clone(), camera_sealer);
     let mic_paths = paths.clone();
     let (media_tx, mut media_rx) = watch::channel(false);
     let mic_media_rx = media_tx.subscribe();
@@ -912,6 +920,12 @@ pub(super) async fn run(
                     out.event(SessionEvent::Mic { state, detail })
                         .map_err(|_| ui_closed())?;
                 }
+                HostMsg::Camera { generation, state } => {
+                    if state.is_known() {
+                        camera.status(generation, state);
+                        let _ = out.event(SessionEvent::Camera { generation, state });
+                    }
+                }
                 HostMsg::Annotation { generation } => {
                     out.event(SessionEvent::Annotation { generation }).map_err(|_| ui_closed())?;
                 }
@@ -1229,6 +1243,7 @@ pub(super) async fn run(
         () = clip_applier => Ok(()),
         () = term_writer => Ok(()),
         () = direct => Ok(()),
+        () = camera_writer => Ok(()),
         () = mic => Ok(()),
         r = notices => r,
         () = pads => Ok(()),

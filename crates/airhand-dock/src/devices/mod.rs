@@ -1,3 +1,5 @@
+#[cfg(feature = "camera")]
+pub mod camera;
 #[cfg(feature = "hid")]
 pub mod hid;
 #[cfg(feature = "microphone")]

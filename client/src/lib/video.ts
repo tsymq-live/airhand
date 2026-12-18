@@ -31,6 +31,7 @@ interface PendingVideo {
   due: number;
 }
 interface VideoOptions {
+  presented?(): void;
   canvas: OffscreenCanvas;
   ctx: OffscreenCanvasRenderingContext2D;
   sync: AvSync;
@@ -82,6 +83,7 @@ export class VideoPlayer {
   private queuedBytes = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private last: VideoFrame | null = null;
+  private presented = false;
   private frameW = 0;
   private frameH = 0;
   private area: Area | null = null;
@@ -123,7 +125,12 @@ export class VideoPlayer {
     this.rawDecoded = 0;
   }
 
+  /** 借用到下一帧为止，不要 close。 */
+  get latest(): VideoFrame | null { return this.presented ? this.last : null; }
+
   reset() {
+    // 旧帧只允许在原画布上重画；重新绑定后的 USB 输出必须等本次连接自己的首帧。
+    this.presented = false;
     const decoder = this.decoder;
     this.decoder = null;
     if (decoder && decoder.state !== "closed") decoder.close();
@@ -455,7 +462,9 @@ export class VideoPlayer {
   }
 
   private armOutputTimer(decoder: VideoDecoder) {
-    if (this.pending.size === 0 || this.outputTimer !== undefined) return;
+    // 解码器已饱和时，首帧可能还未写入 pending，仍须检测无输出超时。
+    const waiting = () => this.pending.size > 0 || (this.decoded === 0 && decoder.decodeQueueSize > 8);
+    if (!waiting() || this.outputTimer !== undefined) return;
     const codec = this.codec;
     const base = this.options.firstFrameTimeoutMs ?? FIRST_FRAME_TIMEOUT_MS;
     const timeout =
@@ -464,7 +473,7 @@ export class VideoPlayer {
         : base;
     this.outputTimer = setTimeout(() => {
       this.outputTimer = undefined;
-      if (this.decoder !== decoder || !this.pending.size) return;
+      if (this.decoder !== decoder || !waiting()) return;
       if (this.decoded === 0) this.unsupported(codec);
       else {
         this.reset();
@@ -590,7 +599,7 @@ export class VideoPlayer {
             this.options.recovered(kind);
           }
           this.draw(frame);
-          if (this.decoder === decoder) this.armOutputTimer(decoder);
+          if (decoder && this.decoder === decoder) this.armOutputTimer(decoder);
         },
         error: (e) => {
           console.warn("video decoder error", e);
@@ -647,6 +656,8 @@ export class VideoPlayer {
       this.last = frame;
       stored = true;
       this.render(frame);
+      this.presented = true;
+      this.options.presented?.();
     } finally {
       if (!stored) frame.close();
     }

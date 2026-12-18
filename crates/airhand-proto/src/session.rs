@@ -11,6 +11,14 @@ use crate::terminal::{TermEvent, TermRequest};
 
 #[derive(Encode, Decode, Clone)]
 pub enum HostMsg {
+    /// 0 代的 Available 公布能力。只有收到本端请求那一代的 Streaming，控制端才送图。
+    #[n(26)]
+    Camera {
+        #[n(0)]
+        generation: u32,
+        #[n(1)]
+        state: CameraState,
+    },
     #[n(27)]
     Annotation { #[n(0)] generation: u32 },
     #[n(0)]
@@ -242,6 +250,7 @@ impl std::fmt::Debug for HostMsg {
                 .field("direct", direct)
                 .finish(),
             Self::DeviceAction(s) => f.debug_tuple("DeviceAction").field(s).finish(),
+            Self::Camera { generation, state } => f.debug_tuple("Camera").field(generation).field(state).finish(),
             Self::Annotation { generation } => f.debug_tuple("Annotation").field(generation).finish(),
             Self::HostMute { on, failed } => f
                 .debug_struct("HostMute")
@@ -461,6 +470,7 @@ impl HostMsg {
             | HostMsg::Direct(_)
             | HostMsg::MediaPath { .. }
             | HostMsg::Mic { .. }
+            | HostMsg::Camera { .. }
             | HostMsg::Annotation { .. }
             | HostMsg::HostMute { .. }
             | HostMsg::Privacy { .. }
@@ -710,6 +720,24 @@ impl Codec {
     }
 }
 
+open_enum! {
+    /// 反向摄像头。Ready 已插上但没有读者，Streaming 才有程序在读。
+    pub enum CameraState {
+        Unsupported = 0 => "unsupported",
+        Available = 1 => "available",
+        Ready = 2 => "ready",
+        Streaming = 3 => "streaming",
+        Busy = 4 => "busy",
+        NoDriver = 5 => "noDriver",
+        NoPermission = 6 => "noPermission",
+        Failed = 7 => "failed",
+    }
+}
+
+/// 反向 Video(0)：每条帧流的密文里是 `generation u32 LE | 一张 1280×720 的基线 JPEG`。
+/// 和正向屏幕不同方向的密钥、独立计数；只保留最新的完整帧。最大 512 KiB，不含代号。
+pub const MAX_CAMERA_JPEG: usize = 512 * 1024;
+
 /// 屏幕标注。每次落笔提交一条完整折线（箭头、方框等由控制端生成），不靠配对的按下 / 松开。
 /// 撤销和清空只影响本次会话，绝不注入键鼠。
 #[derive(Encode, Decode, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -753,6 +781,12 @@ impl Annotation {
 
 #[derive(Encode, Decode, Clone)]
 pub enum ControllerMsg {
+    /// 仅收到 Camera 能力后才能开启。每次开启用新的非零代号，0 表示关闭，旧帧不能跨代。
+    #[n(21)]
+    Camera {
+        #[n(0)]
+        generation: u32,
+    },
     #[n(22)]
     Annotate { #[n(0)] generation: u32, #[n(1)] action: Annotation },
     #[n(0)]
@@ -874,6 +908,7 @@ impl std::fmt::Debug for ControllerMsg {
                 .debug_struct("UnlockPin")
                 .field("pin", &"[REDACTED]")
                 .finish(),
+            Self::Camera { generation } => f.debug_tuple("Camera").field(generation).finish(),
             Self::Annotate { generation, .. } => f.debug_tuple("Annotate").field(generation).finish(),
             Self::HostMute { on } => f.debug_struct("HostMute").field("on", on).finish(),
             Self::Application { id } => f.debug_struct("Application").field("id", id).finish(),
@@ -897,6 +932,7 @@ impl ControllerMsg {
             | Self::HostMute { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
+            | Self::Camera { .. }
             | Self::Privacy { .. }
             | Self::Terminal(_)
             | Self::VirtualDisplay { .. }

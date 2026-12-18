@@ -1,5 +1,6 @@
 import { AckCoalescer, ackMessage } from "./ack";
-import type { Codec } from "./api";
+import type { CameraState, Codec } from "./api";
+import { ScreenOutput, WebcamEncoder } from "./usb-video";
 import { AudioStream } from "./audio-decoder";
 import { AvSync, type AvSyncStats } from "./avsync";
 import { applyDecoderProfiles, type DecoderProfiles } from "./codec";
@@ -11,6 +12,8 @@ import { VideoPlayer, type VideoDebugStats } from "./video";
 declare const self: DedicatedWorkerGlobalScope;
 
 export type ToWorker =
+  | { t: "camera"; id: number; generation: number; port: MessagePort | null }
+  | { t: "screenOutput"; id: number; generation: number }
   | { t: "open"; url: string }
   | { t: "suspend" }
   | { t: "close"; reason: string }
@@ -32,6 +35,7 @@ export type ToWorker =
   | { t: "decoderProfiles"; profiles: DecoderProfiles };
 
 export type FromWorker =
+  | { t: "screenOutput"; id: number; generation: number; state: CameraState }
   | { t: "open" }
   | { t: "closed" }
   | { t: "text"; text: string }
@@ -93,6 +97,8 @@ class View {
   });
   readonly screens = new Map<number, Screen>();
   chan: Chan | null = null;
+  camera: WebcamEncoder | null = null;
+  output: ScreenOutput | null = null;
 
   constructor(id: number, canvas: OffscreenCanvas) {
     this.id = id;
@@ -110,6 +116,9 @@ class View {
       unsupported: (codec) => post({ t: "undecodable", id, codec }),
       recovered: (codec) => post({ t: "recovered", id, codec }),
       resized: (w, h) => post({ t: "size", id, stream, w, h, firstSeq }),
+      presented: () => {
+        if (stream === 0) this.output?.update();
+      },
     });
     this.screens.set(stream, { video, keyAt: -Infinity, seen: false, firstSeq });
   }
@@ -329,6 +338,10 @@ function unbind(ch: number) {
   chans.delete(ch);
   for (const a of chan.acks.values()) a.dispose();
   if (chan.view.chan === chan) {
+    chan.view.camera?.close();
+    chan.view.camera = null;
+    chan.view.output?.close();
+    chan.view.output = null;
     chan.view.chan = null;
     chan.view.reset();
   }
@@ -376,7 +389,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   }
   const view = views.get(m.id);
   if (!view) {
-    if (m.t === "audio" || m.t === "mic") m.port?.close();
+    if (m.t === "audio" || m.t === "mic" || m.t === "camera") m.port?.close();
     return;
   }
   switch (m.t) {
@@ -405,6 +418,21 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       return;
     case "mic":
       view.mic.setPort(m.port);
+      return;
+    case "camera":
+      view.camera?.close();
+      view.camera = null;
+      if (m.port && ws && view.chan?.sid != null) {
+        view.camera = new WebcamEncoder(m.port, view.chan.sid, m.generation, ws);
+      } else m.port?.close();
+      return;
+    case "screenOutput":
+      view.output?.close();
+      view.output = null;
+      if (m.generation && ws && view.chan?.sid != null) {
+        view.output = new ScreenOutput(ws.url, () => view.screens.get(0)?.video.latest ?? null,
+          (state) => post({ t: "screenOutput", id: m.id, generation: m.generation, state }));
+      }
       return;
     case "clock":
       view.sync.onAudioClock(m.hostUs, m.at - performance.timeOrigin, m.appliedMs);

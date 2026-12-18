@@ -127,6 +127,15 @@ With clipboard sync on, desktop apps (Windows, macOS, Linux/X11) also sync scree
 
 Sound menu → **Mute host speakers** (session menu on phone/TV) mutes the host's default output without turning off remote playback; turning off playback or switching tabs does not unmute it. Off by default. Supported on Windows 11 (build 20348+), macOS, and Linux hosts (not view-only or mobile hosts). Last active controller releasing or disconnecting restores the prior mute state (reconnects re-request mute; brief audio may play in between). See [Limitations](limitations.md#general).
 
+### USB video
+
+Click the camera on the remote desktop toolbar. Both switches are off by default and reset on switching connections, disconnect or reconnect. Install the driver **where the camera should appear**: usbip-win2 on Windows, or `vhci-hcd`, `uvcvideo` and USB/IP attach privileges on Linux. The unprivileged `uinput` backend cannot attach cameras.
+
+- **Send this computer’s camera** requires support on both ends and control permission. Choose **Airhand Camera** in the remote app. The controller captures and sends encrypted 720p video at up to 30 fps only while an app reads it. The desktop console skips the extra permission prompt, but your operating system may still ask for access. On the web, your browser manages camera permissions and needs a secure context and WebCodecs. Switching to view-only stops forwarding.
+- **Use the remote screen as a local camera** is available on Windows and Linux desktop consoles. Add a Video Capture Device in OBS and choose **Airhand Screen** with device defaults. It includes the first remote display, not the toolbar, local pointer or other windows. The initial resolution is retained (up to 1080p60); later changes are scaled to fit. Minimizing the console does not pause the output. Decoded pixels stay local, with no second network stream.
+
+Other apps with camera access can also read these devices. Allow a few seconds for first-time setup. Each direction can be used by one connection at a time. For voice, enable the microphone separately.
+
 ### Microphone
 
 Toolbar mic toggles forwarding (`getUserMedia` AEC/NS/AGC → 48 kHz mono Opus) to **Airhand Plus Microphone** on Windows (`usbip-win2`), macOS 14.2+, or Linux (PipeWire). Exclusive to one controller at a time; Windows keeps the virtual mic attached silently between toggles until disconnect.

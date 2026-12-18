@@ -15,6 +15,7 @@ import {
   type SavedDevice,
   type SessionEvent,
   type MicState,
+  type CameraState,
   type Platform,
   type PrivacyState,
   type VirtualDisplayConfig,
@@ -32,6 +33,7 @@ import { download as downloadFiles, LocalFiles } from "./files";
 import * as media from "./media";
 import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
+import { CameraCapture, type CameraError } from "./camera";
 import { ConnectionAttempt } from "./connection-attempt";
 import { RemoteInput, physicalCode } from "./input";
 import type { ShortcutMode } from "./keyboard-lock";
@@ -229,6 +231,21 @@ export class RemoteSession implements GamepadTarget {
   clipboardSync = true;
   audioEnabled = true;
   /** 对方报告本会话的静音请求，null = 还没收到或不支持。和本机播放、标签页前后台无关。 */
+  /** 只属于本次连接；不写进设备偏好，不随重连恢复。 */
+  cameraState: CameraState | null = null;
+  cameraEnabled = false;
+  cameraError: CameraError | null = null;
+  screenState: CameraState | null = null;
+  screenEnabled = false;
+  private cameraGeneration = 0;
+  private screenGeneration = 0;
+  private readonly camera = new CameraCapture(
+    (generation, port) => this.view.setCamera(generation, port),
+    (error) => {
+      this.cameraError = error;
+      this.setCameraEnabled(false);
+    },
+  );
   annotationGeneration = 0;
   annotating = false;
   hostMute: boolean | null = null;
@@ -413,6 +430,7 @@ export class RemoteSession implements GamepadTarget {
     this.canvases.push(first);
     this.canvasHome.push(null);
     this.view = api.view(first, {
+      screenOutput: (generation, state) => this.onScreenStatus(generation, state),
       size: (stream, w, h, firstSeq) => {
         if (this.application && (firstSeq === undefined || firstSeq !== this.appFirstSeq)) return;
         this.frames[stream] = { w, h };
@@ -823,6 +841,8 @@ export class RemoteSession implements GamepadTarget {
 
   private scheduleRetry(reason: Problem | null) {
     if (this.disposed) return;
+    this.stopUsbVideo();
+    this.cameraState = this.cameraError = this.screenState = null;
     this.clearCodecWatch();
     this.sid = null;
     this.annotationGeneration = 0;
@@ -892,6 +912,7 @@ export class RemoteSession implements GamepadTarget {
 
   dispose() {
     if (this.disposed) return;
+    this.stopUsbVideo();
     this.disposed = true;
     this.annotationGeneration = 0;
     this.annotating = false;
@@ -989,6 +1010,20 @@ export class RemoteSession implements GamepadTarget {
         this.micState = ev.state;
         this.micDetail = ev.detail;
         this.syncMic();
+        break;
+      case "camera":
+        if (this.application || this.viewOnly || this.appLocked) return;
+        if (ev.generation === 0) {
+          if (!this.cameraEnabled && ev.state === "available") this.cameraState = ev.state;
+          break;
+        }
+        // 迟到的 Ready / Streaming 绝不能自行打开本机摄像头。
+        if (!this.cameraEnabled || ev.generation !== this.cameraGeneration || !this.foreground || this.sid === null) return;
+        if (this.cameraState === ev.state) return;
+        this.cameraState = ev.state;
+        if (ev.state === "streaming") void this.camera.start(ev.generation);
+        else if (ev.state === "ready") this.camera.stop();
+        else this.setCameraEnabled(false);
         break;
       case "privacy":
         if (locked) return;
@@ -1120,6 +1155,7 @@ export class RemoteSession implements GamepadTarget {
           this.scheduleRetry(ev.reason);
         } else {
           this.sid = null;
+          this.stopUsbVideo();
           this.syncAudio();
           this.syncMic();
           this.syncGamepads();
@@ -1626,6 +1662,8 @@ export class RemoteSession implements GamepadTarget {
         break;
       }
     }
+    // OBS 还在使用画面时，最小化控制台不能让它停在最后一帧。
+    if (this.screenEnabled) mode = "active";
     const previous = this.videoMode;
     if (mode === previous) return;
     this.videoMode = mode;
@@ -1636,6 +1674,7 @@ export class RemoteSession implements GamepadTarget {
 
   setForeground(v: boolean) {
     if (this.foreground === v) return;
+    if (!v) this.stopUsbVideo();
     this.foreground = v;
     this.syncAudio();
     this.syncMic();
@@ -1883,6 +1922,7 @@ export class RemoteSession implements GamepadTarget {
   setAppLocked(locked: boolean) {
     if (this.appLocked === locked) return;
     if (locked) this.setAnnotating(false);
+    if (locked) this.stopUsbVideo();
     this.appLocked = locked;
     this.input.interactive = this.interactive && !locked && !this.viewOnly;
     const live = !this.annotating && !this.viewOnly && this.state === "live" && !this.disposed && !locked && (!this.application || this.appInteractive);
@@ -1964,6 +2004,49 @@ export class RemoteSession implements GamepadTarget {
   }
 
   // ───────────────────────── 单窗口会话 ─────────────────────────
+
+  setCameraEnabled(on: boolean) {
+    if (on === this.cameraEnabled) return;
+    if (on && (this.disposed || !this.foreground || this.state !== "live" || this.sid === null ||
+      this.application || this.viewOnly || this.appLocked || !this.cameraState || this.cameraState === "unsupported")) return;
+    this.cameraEnabled = on;
+    if (on) {
+      this.cameraGeneration = (this.cameraGeneration + 1) >>> 0 || 1;
+      this.cameraError = null;
+      this.cameraState = "available";
+    } else {
+      this.camera.stop();
+      if (this.cameraState === "ready" || this.cameraState === "streaming") this.cameraState = "available";
+    }
+    if (this.sid !== null) {
+      this.command({ cmd: "camera", sid: this.sid, generation: on ? this.cameraGeneration : 0 });
+    }
+    this.emit();
+  }
+
+  setScreenEnabled(on: boolean) {
+    if (on === this.screenEnabled) return;
+    if (on && (api.kind !== "desktop" || this.appLocked || !this.foreground || this.disposed || this.application ||
+      this.state !== "live" || this.sid === null)) return;
+    this.screenEnabled = on;
+    this.screenState = null;
+    if (on) this.screenGeneration = (this.screenGeneration + 1) >>> 0 || 1;
+    this.view.setScreenOutput(on ? this.screenGeneration : 0);
+    this.syncVideo();
+    this.emit();
+  }
+
+  private onScreenStatus(generation: number, state: CameraState) {
+    if (!this.screenEnabled || generation !== this.screenGeneration) return;
+    if (state !== "ready" && state !== "streaming") this.setScreenEnabled(false);
+    this.screenState = state;
+    this.emit();
+  }
+
+  private stopUsbVideo() {
+    if (this.cameraEnabled) this.setCameraEnabled(false);
+    if (this.screenEnabled) this.setScreenEnabled(false);
+  }
 
   get canAnnotate() {
     return !this.application && !this.viewOnly && !this.appLocked && this.state === "live" && !this.disposed && this.sid !== null

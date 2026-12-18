@@ -1075,6 +1075,10 @@ function createRealSession(
       enable() { mediaEvents.push("audio:enable"); }
       disable() { mediaEvents.push("audio:disable"); }
     },
+    CameraCapture: class {
+      start(generation: number) { mediaEvents.push("camera:" + generation); }
+      stop() { mediaEvents.push("camera:stop"); }
+    },
     MicCapture: class { start() { return Promise.resolve(); } stop() {} },
     ViewScroll: class { attach() {} detach() {} },
     RemoteInput: class {
@@ -1103,6 +1107,7 @@ function createRealSession(
         onUndecodableCb = hooks?.undecodable;
         onRecoveredCb = hooks?.recovered;
         return {
+          setScreenOutput(g: number) { mediaEvents.push("screen:" + g); },
           setSync() {}, setAudio() {}, setMic() {}, setLayout() {}, dispose() {},
           addCanvas() {}, requestKeyframe() {}, audioClock() {},
         };
@@ -2167,4 +2172,41 @@ test("应用会话：不选屏，弹窗被拦截时在标签内接收，关闭�
     assert.deepEqual(plain(opts.view), []);
   }
   assert.equal(s.appWindow, null);
+});
+
+test("摄像头只响应当前开关的读取请求，锁定或切换连接即停止共享", () => {
+  const { session: s, mediaEvents } = createRealSession();
+  Object.assign(s, { state: "live", sid: 7, foreground: true });
+  const status = (generation: number, state: string) => s.onEvent({ type: "camera", generation, state });
+  status(0, "available");
+  s.setCameraEnabled(true);
+  status(1, "ready");
+  assert.ok(!mediaEvents.includes("camera:1"));
+  status(1, "streaming");
+  assert.ok(mediaEvents.includes("camera:1"));
+  s.setScreenEnabled(true);
+  s.setAppLocked(true);
+  assert.equal(s.cameraEnabled, false);
+  assert.equal(s.screenEnabled, false);
+  assert.ok(mediaEvents.includes("camera:stop") && mediaEvents.includes("screen:0"));
+  s.setAppLocked(false);
+  s.setCameraEnabled(true);
+  status(1, "streaming");
+  assert.equal(mediaEvents.filter(e => e === "camera:1").length, 1);
+  status(2, "streaming");
+  assert.ok(mediaEvents.includes("camera:2"));
+  s.setForeground(false);
+  assert.equal(s.cameraEnabled, false);
+  s.dispose();
+});
+
+test("仅观看和远程应用不能开启本机摄像头", () => {
+  for (const extra of [{ viewOnly: true }, { application: true }]) {
+    const { session: s } = createRealSession(undefined, { extra });
+    Object.assign(s, { state: "live", sid: 7, foreground: true });
+    s.onEvent({ type: "camera", generation: 0, state: "available" });
+    s.setCameraEnabled(true);
+    assert.equal(s.cameraEnabled, false);
+    s.dispose();
+  }
 });

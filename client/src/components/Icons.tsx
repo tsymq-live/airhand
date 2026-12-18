@@ -258,6 +258,11 @@ export function DeviceOsIcon({
   );
 }
 
+export const IconCamera = (p: P) => base(p, <>
+  <rect x="2.5" y="5.5" width="13" height="13" rx="3" />
+  <path d="M15.5 10 21.5 6.5v11L15.5 14" />
+</>);
+
 export const IconLine = (p: P) => base(p, <path d="M4 20 20 4" />);
 export const IconArrow = (p: P) => base(p, <path d="M4 20 20 4M9 4h11v11" />);
 export const IconRectangle = (p: P) => base(p, <rect x="3" y="5" width="18" height="14" rx="1" />);

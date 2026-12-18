@@ -287,6 +287,10 @@ impl Link {
         self.connected.load(Ordering::Acquire)
     }
 
+    pub(crate) fn has_pending_in(&self) -> bool {
+        self.pending.load(Ordering::Relaxed) != 0
+    }
+
     pub(crate) fn configuration(&self) -> u8 {
         self.configuration.load(Ordering::Acquire)
     }
@@ -360,7 +364,7 @@ impl Link {
 
     pub(crate) fn notify_in<D: UsbDevice + ?Sized>(&self, dev: &D, endpoint: u8) {
         fence(Ordering::SeqCst);
-        if self.pending.load(Ordering::Relaxed) == 0 {
+        if !self.has_pending_in() {
             return;
         }
         let mut tx = lock(&self.tx);

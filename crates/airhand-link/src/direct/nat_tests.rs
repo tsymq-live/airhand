@@ -514,6 +514,7 @@ async fn run_nat_scenario(
         .outbound(45000, reflectors()[0]);
 
     let host_task = OwnedTask(tokio::spawn(super::host::run(super::host::Session {
+        prefer_direct: false,
         link: HostLink {
             hub: hub.clone(),
             observed: host_initial_obs,
@@ -778,6 +779,7 @@ async fn dual_direct_hot_standby_and_failover() {
         .outbound(45000, reflectors()[0]);
 
     let host_task = OwnedTask(tokio::spawn(super::host::run(super::host::Session {
+        prefer_direct: false,
         link: HostLink {
             hub: hub.clone(),
             observed: host_initial_obs,
@@ -1014,6 +1016,7 @@ async fn unidirectional_host_to_controller_reverse_direct_succeeds() {
         .outbound(45000, reflectors()[0]);
 
     let host_task = OwnedTask(tokio::spawn(super::host::run(super::host::Session {
+        prefer_direct: false,
         link: HostLink {
             hub: hub.clone(),
             observed: host_initial_obs,
@@ -1201,6 +1204,7 @@ async fn slow_system_tun_does_not_abort_low_latency_physical_bypass() {
         .outbound(45000, reflectors()[0]);
 
     let host_task = OwnedTask(tokio::spawn(super::host::run(super::host::Session {
+        prefer_direct: false,
         link: HostLink {
             hub: hub.clone(),
             observed: host_initial_obs,
@@ -1419,6 +1423,7 @@ async fn background_upgrade_promotes_physical_bypass_without_dropping_live_syste
         .outbound(45000, reflectors()[0]);
 
     let host_task = OwnedTask(tokio::spawn(super::host::run(super::host::Session {
+        prefer_direct: false,
         link: HostLink {
             hub: hub.clone(),
             observed: host_initial_obs,
@@ -1857,6 +1862,7 @@ async fn cross_paired_slow_vpn_does_not_block_unknown_nat_birthday_bypass_upgrad
         .outbound(45000, single_reflector[0]);
 
     let host_task = OwnedTask(tokio::spawn(super::host::run(super::host::Session {
+        prefer_direct: false,
         link: HostLink {
             hub: hub.clone(),
             observed: host_initial_obs,
@@ -2267,6 +2273,7 @@ async fn exhaustive_round_does_not_terminate_early_and_picks_fastest_of_all_path
     let host_debug = Arc::new(Mutex::new(HostDirectState::default()));
 
     let host_task = OwnedTask(tokio::spawn(super::host::run(super::host::Session {
+        prefer_direct: false,
         link: HostLink {
             hub: hub.clone(),
             observed: SocketAddr::new(IpAddr::V4(HOST_BYPASS_SLOW_IP), HOST_SLOW_PORT),
@@ -2703,6 +2710,7 @@ async fn remembered_optimal_path_is_prioritized_on_reconnect_while_full_check_st
         let host_debug = Arc::new(Mutex::new(HostDirectState::default()));
 
         let host_task = OwnedTask(tokio::spawn(super::host::run(super::host::Session {
+            prefer_direct: false,
             link: HostLink {
                 hub: hub.clone(),
                 observed: SocketAddr::new(IpAddr::V4(HOST_BYPASS_A_IP), HOST_A_PORT),
@@ -2892,6 +2900,7 @@ async fn remembered_optimal_path_is_prioritized_on_reconnect_while_full_check_st
         let host_debug = Arc::new(Mutex::new(HostDirectState::default()));
 
         let host_task = OwnedTask(tokio::spawn(super::host::run(super::host::Session {
+            prefer_direct: false,
             link: HostLink {
                 hub: hub.clone(),
                 observed: SocketAddr::new(IpAddr::V4(HOST_BYPASS_A_IP), HOST_A_PORT),

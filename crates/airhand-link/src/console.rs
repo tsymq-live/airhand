@@ -39,6 +39,19 @@ const MAX_LOCAL_PENDING: usize = 128;
 const MAX_KNOWN_FILES: usize = airhand_proto::files::MAX_TREE;
 
 const BINARY_ACK: u8 = 1;
+/// `4 | sid u32 LE | generation u32 LE | baseline JPEG`
+const BINARY_CAMERA: u8 = 4;
+fn parse_camera(b: &Bytes) -> Option<(u32, u32, Bytes)> {
+    if b.first() != Some(&BINARY_CAMERA)
+        || !(10..=9 + airhand_proto::session::MAX_CAMERA_JPEG).contains(&b.len())
+    {
+        return None;
+    }
+    let sid = u32::from_le_bytes(b[1..5].try_into().ok()?);
+    let generation = u32::from_le_bytes(b[5..9].try_into().ok()?);
+    Some((sid, generation, b.slice(9..)))
+}
+
 const BINARY_MIC: u8 = 2;
 const BINARY_FILE: u8 = 3;
 pub const FILE_CHANNEL: u32 = u32::MAX;
@@ -434,6 +447,8 @@ where
                                 let _ = console.svc.ack(sid, stream, seq);
                             } else if let Some((sid, packet)) = parse_mic(&b) {
                                 let _ = console.svc.mic(sid, packet);
+                            } else if let Some((sid, generation, jpeg)) = parse_camera(&b) {
+                                console.svc.camera(sid, generation, jpeg);
                             } else if let Some((req, data)) = parse_file(&b) {
                                 console.local.reply(req, Reply::Data(data));
                             }
