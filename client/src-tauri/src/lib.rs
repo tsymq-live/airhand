@@ -1107,6 +1107,23 @@ fn popout_fullscreen(app: AppHandle, label: String) -> Result<bool, Problem> {
 }
 
 #[tauri::command]
+fn popout_app_minimized(app: AppHandle, label: String, minimized: bool) -> Result<bool, Problem> {
+    if !label.starts_with("popout-app-") {
+        return Ok(false);
+    }
+    let Some(w) = popout::window(&app, &label) else { return Ok(false) };
+    if w.is_minimized().map_err(Problem::failed)? == minimized {
+        return Ok(false);
+    }
+    if minimized {
+        w.minimize().map_err(Problem::failed)?;
+    } else {
+        w.unminimize().map_err(Problem::failed)?;
+    }
+    Ok(true)
+}
+
+#[tauri::command]
 fn popout_focus(app: AppHandle, label: String) -> Result<(), Problem> {
     if let Some(w) = popout::window(&app, &label) {
         let _ = w.unminimize();
@@ -1987,6 +2004,7 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
             disable_usb_input: stored.disable_usb_input,
             host_route: stored.host_route,
             force_view_only: stored.force_view_only,
+            remember_wayland: stored.remember_wayland,
             allow_clipboard_sync,
             dnd_enabled: stored.dnd_enabled,
             dnd_start: stored.dnd_start,
@@ -2162,6 +2180,7 @@ async fn settings_set_security(
     next.disable_usb_input = patch.disable_usb_input;
     next.host_route = patch.host_route;
     next.force_view_only = patch.force_view_only;
+    next.remember_wayland = patch.remember_wayland;
     next.allow_clipboard_sync = patch.allow_clipboard_sync;
     next.dnd_enabled = patch.dnd_enabled;
     next.dnd_start = patch.dnd_start;
@@ -2748,6 +2767,7 @@ pub fn run() {
             set_keyboard_capture,
             popout_set_fullscreen,
             popout_fullscreen,
+            popout_app_minimized,
             popout_focus,
             popout_close,
             devices_load,

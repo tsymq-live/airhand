@@ -13,6 +13,7 @@
 
 - **X11**：直接采集和控制显示器，无需每次连接弹窗授权。
 - **Wayland**：通过 `xdg-desktop-portal`（`ScreenCast` + `RemoteDesktop`）、`PipeWire` 与 `gstreamer1.0-pipewire` 工作。控制端握手确认后，被控端本机将弹出桌面门户对话框供选择屏幕并授予键鼠控制权限（**仅观看**会话只请求录屏，不申请输入控制）。请确保已安装 `pipewire`、`gstreamer1.0-pipewire` 与对应桌面门户后端（如 `xdg-desktop-portal-gnome`、`xdg-desktop-portal-kde`）；Linux 剪贴板同步仍依赖 X11/XWayland（`DISPLAY`）。
+  Linux 被控端的「设置 → 安全 → 记住 Wayland 共享授权」默认关闭。开启后，支持 ScreenCast v4 或 RemoteDesktop v2 的门户可为已配对控制端记住本机授权，观看与控制分别授权。关闭该选项会清除保存的授权。
 
 ## Windows 安装版
 
@@ -138,6 +139,8 @@ fusermount3 -uz "$XDG_RUNTIME_DIR"/airhand-plus-clip/* 2>/dev/null; rm -rf "$XDG
 最多转发 4 个手柄（含手机[游戏按键](android.zh-CN.md#游戏按键)）为有线 Xbox 360 手柄并回传震动，支持 Windows（安装包默认附装 `usbip-win2`，可用 `/NOUSBIP` 跳过）和 Linux（`vhci-hcd` 或 `/dev/uinput` udev 规则 `KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"`），断线保活 30 秒。
 
 ### 远程应用
+
+桌面端独立窗口会跟随远程应用最小化和恢复。手动在本地最小化的窗口不会自动恢复。
 
 桌面版和网页控制台可以单独操作 Windows 被控端上**已经打开的一个窗口**。需要支持 Windows Graphics Capture 窗口采集的 Windows 10（1903 或更高版本）或 Windows 11，两端的 Airhand Plus 都要更新。两种安装方式都支持。请先在被控端登录 Windows 并解锁桌面；为所有用户安装时，窗口采集也以登录用户的身份运行。
 

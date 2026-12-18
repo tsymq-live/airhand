@@ -344,6 +344,8 @@ const en: Record<MsgKey, Msg> = {
   "terminal.exited": (p) =>
     p.code === undefined ? "Terminal process exited" : `Terminal process exited (code ${p.code})`,
   "terminal.failed": "Can't open terminal",
+  "settings.security.rememberWayland": "Remember Wayland sharing permissions",
+  "settings.security.rememberWaylandHint": "Requires a supported portal and a paired device. Viewing and control are approved separately. Turning this off clears saved permissions.",
   "settings.security.forceViewOnly": "Allow view-only sessions only",
   "settings.security.forceViewOnlyHint": "Disconnects control, remote app and terminal sessions and blocks device actions. Controllers can reconnect in View only mode.",
   "session.requestControl": "Request control",

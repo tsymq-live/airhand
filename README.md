@@ -38,7 +38,7 @@ See [How it works → Video](docs/architecture.md#video).
 |---|:-:|:-:|---|
 | Windows 10/11 | ✅ | ✅ | System service when installed for all users |
 | macOS 13+ | ✅ | ✅ | Needs Screen Recording & Accessibility permissions |
-| Linux | ✅ | ✅ | X11 and [Wayland](docs/usage.md#linux) (local approval per connection; RemoteDesktop portal for input); GStreamer VA-API/NVENC + OpenH264 |
+| Linux | ✅ | ✅ | X11 and [Wayland](docs/usage.md#linux) (local approval by default, optional remembered grants; RemoteDesktop portal for input); GStreamer VA-API/NVENC + OpenH264 |
 | Android 7+ | ✅ | ✅ | Accessibility needed for touch injection; 1 controller session at a time |
 | Android TV / Google TV | — | View only | Remote-controlled UI |
 | iOS / iPadOS 17+ | View only | ✅ | Screen sharing via ReplayKit broadcast extension |

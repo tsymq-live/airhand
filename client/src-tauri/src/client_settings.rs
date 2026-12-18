@@ -426,6 +426,8 @@ pub struct StoredSecurityConfig {
     pub host_route: airhand_link::direct::HostRoute,
     #[serde(default)]
     pub force_view_only: bool,
+    #[serde(default)]
+    pub remember_wayland: bool,
     pub allow_clipboard_sync: bool,
     pub dnd_enabled: bool,
     pub dnd_start: String,
@@ -444,6 +446,7 @@ impl Default for StoredSecurityConfig {
             disable_usb_input: false,
             host_route: Default::default(),
             force_view_only: false,
+            remember_wayland: false,
             allow_clipboard_sync: true,
             dnd_enabled: false,
             dnd_start: "22:00".into(),
@@ -468,6 +471,7 @@ impl StoredSecurityConfig {
             disable_usb_input: self.disable_usb_input,
             host_route: self.host_route,
             force_view_only: self.force_view_only,
+            remember_wayland: self.remember_wayland,
             allow_clipboard_sync: self.allow_clipboard_sync,
             dnd_enabled: self.dnd_enabled,
             dnd_start: normalize_hhmm(&self.dnd_start, "22:00"),
@@ -496,6 +500,8 @@ pub struct SecuritySettingsView {
     pub host_route: airhand_link::direct::HostRoute,
     #[serde(default)]
     pub force_view_only: bool,
+    #[serde(default)]
+    pub remember_wayland: bool,
     pub allow_clipboard_sync: bool,
     pub dnd_enabled: bool,
     pub dnd_start: String,
@@ -524,6 +530,8 @@ pub struct SecuritySettingsPatch {
     pub host_route: airhand_link::direct::HostRoute,
     #[serde(default)]
     pub force_view_only: bool,
+    #[serde(default)]
+    pub remember_wayland: bool,
     pub allow_clipboard_sync: bool,
     pub dnd_enabled: bool,
     pub dnd_start: String,

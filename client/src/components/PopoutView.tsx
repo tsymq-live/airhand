@@ -45,6 +45,10 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
     : `${host} · ${t("session.display", { n: display + 1 })}${s.viewOnly ? ` · ${t("connect.viewOnly")}` : ""}`;
   useEffect(() => p.setTitle(title), [p, title]);
   useEffect(() => {
+    if (!s.application || appLocked || s.state !== "live" || !s.appState) return;
+    p.followAppMinimize(s.appState === "minimized");
+  }, [p, s.application, s.appState, s.state, appLocked]);
+  useEffect(() => {
     p.host.style.visibility = appLocked ? "hidden" : "";
     return () => {
       p.host.style.visibility = "";

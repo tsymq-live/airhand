@@ -18,6 +18,8 @@ use glib::Variant;
 use glib::variant::{Handle, ObjectPath};
 use tokio::sync::mpsc;
 
+use crate::config::wayland::Grant;
+
 const BUS: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const DESKTOP: &str = "org.freedesktop.portal.RemoteDesktop";
@@ -66,7 +68,7 @@ impl Portal {
         }
     }
 
-    pub fn confirmed(&mut self) {
+    pub fn confirmed(&mut self, controller: Option<[u8; 32]>) {
         let (tx, rx) = mpsc::unbounded_channel();
         self.events = Some(rx);
         let view_only = self.view_only;
@@ -74,7 +76,8 @@ impl Portal {
             .name("airhand-portal".into())
             .spawn(move || {
                 let context = glib::MainContext::new();
-                let result = context.block_on(run(&tx, view_only));
+                let remember = controller.filter(|_| crate::config::security_config().remember_wayland);
+                let result = context.block_on(run(&tx, view_only, remember));
                 if let Err(e) = result {
                     tracing::warn!("can't share the Wayland desktop: {e:#}");
                     let _ = tx.send(Event::Failed);
@@ -281,7 +284,7 @@ fn token() -> Variant {
     format!("airhand_{:016x}", rand::random::<u64>()).to_variant()
 }
 
-async fn run(tx: &mpsc::UnboundedSender<Event>, view_only: bool) -> Result<()> {
+async fn run(tx: &mpsc::UnboundedSender<Event>, view_only: bool, remember: Option<[u8; 32]>) -> Result<()> {
     gstreamer::init()?;
     ensure!(
         gstreamer::ElementFactory::find("pipewiresrc").is_some(),
@@ -320,12 +323,18 @@ async fn run(tx: &mpsc::UnboundedSender<Event>, view_only: bool) -> Result<()> {
         biased;
         _ = tx.closed() => Ok(()),
         _ = end.recv() => { let _ = tx.send(Event::Closed); Ok(()) },
-        r = share(&bus, closed, view_only) => match r {
-            Ok(Some(session)) => {
+        r = share(&bus, closed, view_only, remember) => match r {
+            Ok(Some((session, grant))) => {
                 let handle = session.handle.clone();
                 let _ = tx.send(Event::Started(Arc::new(session)));
                 tokio::select! {
-                    _ = end.recv() => { let _ = tx.send(Event::Closed); }
+                    _ = end.recv() => {
+                        let _ = tx.send(Event::Closed);
+                        // 本机停止共享、门户退出：下一次需要重新批准。
+                        if let Some(grant) = grant && grant.replace(None).is_err() {
+                            tracing::warn!("can't forget the Wayland grant");
+                        }
+                    }
                     _ = tx.closed() => {
                         let _ = bus.call_sync(Some(BUS), &handle, SESSION, "Close", None, None,
                             DBusCallFlags::NONE, 1000, gio::Cancellable::NONE);
@@ -342,11 +351,33 @@ async fn run(tx: &mpsc::UnboundedSender<Event>, view_only: bool) -> Result<()> {
     result
 }
 
+fn persistence_supported(interface: &str, version: u32) -> bool {
+    matches!(interface, CAST if version >= 4) || matches!(interface, DESKTOP if version >= 2)
+}
+
+// 合并会话只能在 RemoteDesktop.SelectDevices 里传，不能再给 ScreenCast.SelectSources。
+fn persistence_options(
+    options: &mut HashMap<&str, Variant>,
+    interface: &str,
+    step: &str,
+    grant: Option<&Grant>,
+) {
+    if interface == step
+        && let Some(grant) = grant
+    {
+        options.insert("persist_mode", 2u32.to_variant());
+        if let Some(token) = &grant.token {
+            options.insert("restore_token", token.to_variant());
+        }
+    }
+}
+
 async fn share(
     bus: &DBusConnection,
     closed: mpsc::UnboundedSender<()>,
     view_only: bool,
-) -> Result<Option<Session>> {
+    remember: Option<[u8; 32]>,
+) -> Result<Option<(Session, Option<Grant>)>> {
     let devices = if view_only {
         0
     } else {
@@ -377,8 +408,20 @@ async fn share(
             let _ = closed.send(());
         },
     );
+    let grant = if let Some(key) = remember
+        && persistence_supported(interface, property(bus, interface, "version").unwrap_or(0))
+    {
+        Grant::take(&key, view_only, devices != 0).unwrap_or_else(|_| {
+            tracing::warn!("can't load the Wayland grant; requesting a fresh one-time share");
+            None
+        })
+    } else {
+        None
+    };
     if devices != 0 {
-        let options = HashMap::from([("types", devices.to_variant()), ("handle_token", token())]);
+        let mut options =
+            HashMap::from([("types", devices.to_variant()), ("handle_token", token())]);
+        persistence_options(&mut options, interface, DESKTOP, grant.as_ref());
         if request(
             bus,
             DESKTOP,
@@ -399,6 +442,7 @@ async fn share(
     if embedded {
         options.insert("cursor_mode", EMBEDDED.to_variant());
     }
+    persistence_options(&mut options, interface, CAST, grant.as_ref());
     if request(bus, CAST, "SelectSources", (&handle, options).to_variant())
         .await?
         .is_none()
@@ -434,13 +478,19 @@ async fn share(
             .map(|(node, props)| Stream::new(node, props))
             .collect(),
     };
+    if let Some(grant) = &grant
+        && let Some(token) = result.get("restore_token").and_then(Variant::str)
+        && grant.replace(Some(token)).is_err()
+    {
+        tracing::warn!("can't save the new Wayland grant");
+    }
     tracing::info!(
         screens = session.streams.len(),
         devices = session.devices,
         embedded,
         "Wayland desktop shared"
     );
-    Ok(Some(session))
+    Ok(Some((session, grant)))
 }
 
 #[cfg(test)]
@@ -470,7 +520,7 @@ mod tests {
     #[ignore]
     async fn wayland_capture() {
         let mut portal = Portal::new(Vec::new(), false, false);
-        portal.confirmed();
+        portal.confirmed(None);
         let Event::Started(session) = portal.next().await else {
             panic!("no portal session")
         };

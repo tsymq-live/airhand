@@ -202,6 +202,20 @@ export class Popout {
     return this.win.devicePixelRatio || 1;
   }
 
+  private minimizedByHost = false;
+  private appWindowChange = Promise.resolve();
+
+  followAppMinimize(minimized: boolean) {
+    const change = api.popouts?.setAppMinimized;
+    if (!change || !this.label.startsWith("popout-app-")) return;
+    // Serialize rapid minimize/restore events. Leave manually minimized windows alone.
+    this.appWindowChange = this.appWindowChange.then(async () => {
+      if (this.closed || this.minimizedByHost === minimized) return;
+      const changed = await change(this.label, minimized);
+      this.minimizedByHost = minimized && changed;
+    }).catch((error) => console.warn("Cannot synchronize remote app window", error));
+  }
+
   setTitle(title: string) {
     if (this.ready && !this.closed && this.doc.title !== title) this.doc.title = title;
   }

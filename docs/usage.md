@@ -13,6 +13,7 @@ Launch Airhand Plus to show the tray/menu-bar icon (grey = offline, colored = co
 
 - **X11**: captures and controls monitors directly without per-connection prompts.
 - **Wayland**: uses `xdg-desktop-portal` (`ScreenCast` + `RemoteDesktop`) with `PipeWire` and `gstreamer1.0-pipewire`. After a controller connects, the host shows the desktop portal dialog so a local user can choose screen(s) to share and approve keyboard/mouse control (`View only` connections request capture only without input devices). Install a desktop portal backend (such as `xdg-desktop-portal-gnome` or `xdg-desktop-portal-kde`) alongside `pipewire` and `gstreamer1.0-pipewire`. Clipboard sync on Linux uses X11/XWayland (`DISPLAY`).
+  In Settings → Security on the Linux host, enable **Remember Wayland sharing permissions** to let a supported portal remember local approval for a paired controller. ScreenCast v4 or RemoteDesktop v2 is required. Viewing and control have separate grants. Turning this option off clears saved approvals.
 
 ## Windows installation
 
@@ -139,6 +140,8 @@ Toolbar shield (mobile menu switch) hides the remote desktop locally and by defa
 Forwards up to 4 controllers (and mobile [Game keys](android.md#game-keys)) as wired Xbox 360 pads with rumble to Windows (`usbip-win2`, installed by default; skip with `/NOUSBIP`) and Linux (`vhci-hcd` or `/dev/uinput` udev rule `KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"`). Persists 30 s across drops.
 
 ### Remote app
+
+On desktop, the separate window follows the remote app when it minimizes and restores. A window you minimized locally stays minimized.
 
 From the desktop or web console, control **one already-open window** on a Windows host. Both ends need an updated Airhand Plus. The host needs Windows 10 (1903 or later) or 11 with Windows Graphics Capture support. Both installation types work. Sign in to Windows and unlock the host desktop first. Window capture runs as the signed-in user even with an all-users installation.
 

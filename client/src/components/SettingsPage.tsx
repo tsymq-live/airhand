@@ -1048,6 +1048,7 @@ function formatTimestamp(unixSecs: number): string {
 }
 
 const secPatchOf = (s: SecuritySettingsPatch, partial: Partial<SecuritySettingsPatch>): SecuritySettingsPatch => ({
+  rememberWayland: s.rememberWayland ?? false,
   hostRoute: s.hostRoute ?? "auto", forceViewOnly: s.forceViewOnly ?? false,
   allowRemoteControl: s.allowRemoteControl, pairingRefresh: s.pairingRefresh, allowClipboardSync: s.allowClipboardSync, disableUsbInput: s.disableUsbInput ?? false,
   dndEnabled: s.dndEnabled, dndStart: s.dndStart, dndEnd: s.dndEnd, appLockEnabled: s.appLockEnabled,
@@ -1223,6 +1224,8 @@ function SecuritySettingsTab() {
                 <div className="am-hint">{t("settings.security.routeHint")}</div>
               </div>
             )}
+            {!web && OS === "linux" && <SwitchRow label={t("settings.security.rememberWayland")} hint={t("settings.security.rememberWaylandHint")}
+              checked={sec.rememberWayland ?? false} disabled={busy} onChange={(v) => updateSec({ rememberWayland: v })} />}
             {!web && <SwitchRow label={t("settings.security.forceViewOnly")} hint={t("settings.security.forceViewOnlyHint")}
               checked={sec.forceViewOnly ?? false} disabled={busy} onChange={(v) => updateSec({ forceViewOnly: v })} />}
             <SwitchRow label={t("settings.security.remoteTerminal")} checked={sec.remoteTerminal} disabled={busy} onChange={(v) => updateSec({ remoteTerminal: v })} />

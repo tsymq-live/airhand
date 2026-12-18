@@ -950,12 +950,14 @@ impl Platform for Desktop {
     }
 
     fn confirmed(&mut self) {
+        #[cfg(target_os = "linux")]
+        let controller = self.identity.as_ref().map(|(_, _, a)| a.key);
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
         }
         #[cfg(target_os = "linux")]
         if let Some(portal) = &mut self.portal {
-            portal.confirmed();
+            portal.confirmed(controller);
             return;
         }
         if self.view_only {

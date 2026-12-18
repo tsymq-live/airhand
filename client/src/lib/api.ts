@@ -397,6 +397,7 @@ export type Command =
   | { cmd: "telemetry"; sid: number; telemetry: FrontendTelemetry };
 
 export interface PopoutFrames {
+  setAppMinimized?(label: string, minimized: boolean): Promise<boolean>;
   setFullscreen(label: string, on: boolean): Promise<void>;
   isFullscreen(label: string): Promise<boolean>;
   focus(label: string): Promise<void>;
@@ -518,6 +519,7 @@ export interface SecuritySettingsView {
   pairingRefresh: PairingRefresh;
   disableUsbInput?: boolean;
   forceViewOnly?: boolean;
+  rememberWayland?: boolean;
   hostRoute?: "auto" | "preferDirect" | "relayOnly";
   allowClipboardSync: boolean;
   dndEnabled: boolean;
@@ -540,6 +542,7 @@ export interface SecuritySettingsPatch {
   pairingRefresh: PairingRefresh;
   disableUsbInput?: boolean;
   forceViewOnly?: boolean;
+  rememberWayland?: boolean;
   hostRoute?: "auto" | "preferDirect" | "relayOnly";
   allowClipboardSync: boolean;
   dndEnabled: boolean;

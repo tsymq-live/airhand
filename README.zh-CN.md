@@ -38,7 +38,7 @@ Airhand Plus 将**被控端**与**控制端**合二为一，通过自建**中转
 |---|:-:|:-:|---|
 | Windows 10/11 | ✅ | ✅ | 为所有用户安装时作为系统服务运行 |
 | macOS 13+ | ✅ | ✅ | 需“屏幕与系统录音”及“辅助功能”权限 |
-| Linux | ✅ | ✅ | X11 与 [Wayland](docs/usage.zh-CN.md#linux)（每次连接需本机授权，键鼠需 RemoteDesktop 门户）；GStreamer VA-API/NVENC + OpenH264 |
+| Linux | ✅ | ✅ | X11 与 [Wayland](docs/usage.zh-CN.md#linux)（默认逐次授权，可选择记住授权，键鼠需 RemoteDesktop 门户）；GStreamer VA-API/NVENC + OpenH264 |
 | Android 7+ | ✅ | ✅ | 需无障碍权限注入触控；一次连接一台设备 |
 | Android TV / Google TV | — | 只看画面 | 遥控器操作 |
 | iOS / iPadOS 17+ | 只能被看 | ✅ | 通过 ReplayKit 屏幕广播共享 |

@@ -327,6 +327,8 @@ export default {
   "terminal.exited": (p) =>
     p.code === undefined ? "终端进程已退出" : `终端进程已退出（退出码 ${p.code}）`,
   "terminal.failed": "无法打开终端",
+  "settings.security.rememberWayland": "记住 Wayland 共享授权",
+  "settings.security.rememberWaylandHint": "仅对已配对设备生效，需桌面门户支持。观看与控制分别授权。关闭后清除保存的授权。",
   "settings.security.forceViewOnly": "只允许观看",
   "settings.security.forceViewOnlyHint": "启用后会断开控制、远程应用和终端会话，并拒绝设备操作。对方可选择仅观看重新连接。",
   "session.requestControl": "申请控制",
