@@ -177,8 +177,8 @@ object Commands {
     fun hostMute(sid: Int, on: Boolean): JSONObject = cmd("hostMute", sid).put("on", on)
 
     fun privacy(sid: Int, on: Boolean): JSONObject = cmd("privacy", sid).put("on", on)
-    fun virtualDisplay(sid: Int, on: Boolean, width: Int = 0, height: Int = 0): JSONObject =
-        cmd("virtualDisplay", sid).put("on", on).put("width", width).put("height", height)
+    fun virtualDisplay(sid: Int, on: Boolean, width: Int = 0, height: Int = 0, scale: Int = 0): JSONObject =
+        cmd("virtualDisplay", sid).apply { if (on && scale > 0) put("scale", scale) }.put("on", on).put("width", width).put("height", height)
     fun clipboard(sid: Int, text: String): JSONObject = cmd("clipboard", sid).put("text", text)
     fun clipboardSync(sid: Int, enabled: Boolean): JSONObject = cmd("clipboardSync", sid).put("enabled", enabled)
     fun disconnect(sid: Int): JSONObject = cmd("disconnect", sid)

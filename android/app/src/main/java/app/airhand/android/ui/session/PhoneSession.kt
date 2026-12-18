@@ -1691,6 +1691,18 @@ private fun VirtualDisplaySection(session: RemoteSession) {
 
     if (s.usable) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp)) {
+            val host by session.hello.collectAsState()
+            if (host?.platform == OsKind.WINDOWS) {
+                val scale by session.virtualScale.collectAsState()
+                Text(stringResource(R.string.virtual_scale), style = MaterialTheme.typography.titleSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (percent in listOf(0, 100, 125, 150, 175, 200)) {
+                        FilterChip(selected = scale == percent, onClick = { session.setVirtualScale(percent) },
+                            enabled = s != VirtualDisplayState.STARTING,
+                            label = { Text(if (percent == 0) stringResource(R.string.virtual_auto) else "$percent%") })
+                    }
+                }
+            }
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1825,6 +1837,9 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
             .clickable(enabled = usable) { session.setPrivacy(!s.active) }
             .padding(horizontal = 8.dp),
     )
+    val auto by session.privacyOnConnect.collectAsState()
+    ToggleRow(stringResource(R.string.auto_privacy), stringResource(R.string.auto_privacy_hint),
+        checked = auto, enabled = usable || auto, onChange = session::setPrivacyOnConnect)
     if (usable) {
         HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
         Text(

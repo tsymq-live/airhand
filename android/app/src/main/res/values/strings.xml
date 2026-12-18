@@ -828,4 +828,7 @@
     <string name="on_screen_controls_section">Session controls</string>
     <string name="auto_host_mute">Mute host speakers when connecting</string>
     <string name="auto_host_mute_hint">Applies on the next connection. Local playback is independent.</string>
+    <string name="virtual_scale">Display scaling</string>
+    <string name="auto_privacy">Start privacy mode automatically</string>
+    <string name="auto_privacy_hint">Applies the next time you connect to this device</string>
 </resources>

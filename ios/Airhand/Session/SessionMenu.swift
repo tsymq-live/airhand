@@ -442,6 +442,14 @@ struct VirtualDisplayPage: View {
                     .disabled(!s.usable)
                 }
                 if s.usable {
+                    if session.os == .windows {
+                        Picker(L.t("virtual_scale"), selection: Binding(get: { session.virtualScale }, set: { session.setVirtualScale($0) })) {
+                            ForEach([0, 100, 125, 150, 175, 200], id: \.self) { value in
+                                Text(value == 0 ? L.t("virtual_auto") : "\(value)%").tag(value)
+                            }
+                        }
+                        .disabled(s == .starting)
+                    }
                     Section {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 102), spacing: 8)], spacing: 8) {
                             if let auto = VirtualDisplayRes.presets.first {
@@ -614,6 +622,8 @@ struct PrivacyPage: View {
                         }
                     }
                     .disabled(!usable)
+                    Toggle(L.t("auto_privacy"), isOn: Binding(get: { session.privacyOnConnect }, set: { session.setPrivacyOnConnect($0) }))
+                        .disabled(!usable && !session.privacyOnConnect)
                 } footer: {
                     if usable { Text(L.t("privacy_note")) }
                 }

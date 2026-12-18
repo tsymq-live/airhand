@@ -159,7 +159,9 @@ class RemoteSession(
     val privacyDetail = MutableStateFlow<String?>(null)
 
     @Volatile
-    private var privacyPref = initialPrefs?.privacy ?: false
+    private var privacyPref = initialPrefs?.autoPrivacy ?: initialPrefs?.privacy ?: false
+    val privacyOnConnect = MutableStateFlow(privacyPref)
+    val virtualScale = MutableStateFlow(initialPrefs?.virtualScale ?: 0)
 
     @Volatile
     private var privacyWanted = if (mode == Mode.CONTROL) privacyPref else false
@@ -268,6 +270,8 @@ class RemoteSession(
         return DevicePrefs(
             privacy = privacyPref,
             autoHostMute = autoHostMute.value,
+            autoPrivacy = privacyOnConnect.value,
+            virtualScale = virtualScale.value,
             virtualDisplay = if (hasVirtual) virtualDisplayPref else null,
             virtualWidth = vRes?.first,
             virtualHeight = vRes?.second,
@@ -318,7 +322,9 @@ class RemoteSession(
             autoHostMute.value = it
             hostMuteWanted = mode == Mode.CONTROL && it
         }
-        latest.privacy?.let {
+        latest.virtualScale?.let { virtualScale.value = it }
+        (latest.autoPrivacy ?: latest.privacy)?.let {
+            privacyOnConnect.value = it
             privacyPref = it
             if (mode == Mode.CONTROL) privacyWanted = it
         }
@@ -520,7 +526,7 @@ class RemoteSession(
                     val cfg = if (wantVirtual) {
                         val res = effectiveVirtualResolution()
                         lastSentVirtualRes = res
-                        VirtualDisplayConfig(on = true, width = res.first, height = res.second)
+                        VirtualDisplayConfig(on = true, width = res.first, height = res.second, scale = virtualScale.value)
                     } else {
                         lastSentVirtualRes = null
                         null
@@ -1136,7 +1142,20 @@ class RemoteSession(
         syncLinkedScreenMode()
     }
 
-    private fun sendVirtualDisplay(on: Boolean) {
+    fun setVirtualScale(scale: Int) {
+        if (mode != Mode.CONTROL || scale == virtualScale.value) return
+        virtualScale.value = scale
+        persistPrefs()
+        if (virtualDisplayState.value == VirtualDisplayState.ON) sendVirtualDisplay(true, true)
+    }
+
+    fun setPrivacyOnConnect(on: Boolean) {
+        if (mode != Mode.CONTROL) return
+        privacyOnConnect.value = on
+        persistPrefs()
+    }
+
+    private fun sendVirtualDisplay(on: Boolean, force: Boolean = false) {
         if (virtualDisplayState.value == null || handle == 0L || sid < 0 || closed) return
         synchronized(screenResLock) {
             screenResJob?.cancel()
@@ -1144,7 +1163,7 @@ class RemoteSession(
         }
         if (on) {
             val res = effectiveVirtualResolution()
-            if (virtualDisplayState.value == VirtualDisplayState.ON &&
+            if (!force && virtualDisplayState.value == VirtualDisplayState.ON &&
                 res.first > 0 && res.second > 0 &&
                 virtualDisplayWidth.value == res.first &&
                 virtualDisplayHeight.value == res.second
@@ -1153,7 +1172,7 @@ class RemoteSession(
                 return
             }
             lastSentVirtualRes = res
-            command { Commands.virtualDisplay(it, true, res.first, res.second) }
+            command { Commands.virtualDisplay(it, true, res.first, res.second, virtualScale.value) }
             virtualDisplayDetail.value = null
             virtualDisplayState.value = VirtualDisplayState.STARTING
         } else {

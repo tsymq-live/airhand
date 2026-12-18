@@ -819,4 +819,7 @@
     <string name="on_screen_controls_section">快捷按键与虚拟控件</string>
     <string name="auto_host_mute">连接此设备时自动静音被控端</string>
     <string name="auto_host_mute_hint">下次连接时生效，不影响本机播放。</string>
+    <string name="virtual_scale">显示缩放</string>
+    <string name="auto_privacy">连接时自动防窥</string>
+    <string name="auto_privacy_hint">仅影响下次连接此设备</string>
 </resources>

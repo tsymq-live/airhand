@@ -376,8 +376,12 @@ struct VirtualDisplayConfig: Equatable {
     var width: Int = 0
     var height: Int = 0
 
+    var scale: Int = 0
+
     var json: JSON {
-        ["on": on, "width": width, "height": height]
+        var value: JSON = ["on": on, "width": width, "height": height]
+        if on && scale > 0 { value["scale"] = scale }
+        return value
     }
 }
 

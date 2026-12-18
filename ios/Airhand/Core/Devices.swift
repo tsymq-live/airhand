@@ -4,6 +4,8 @@ import Observation
 struct DevicePrefs: Codable, Equatable {
     var privacy: Bool? = nil
     var autoHostMute: Bool? = nil
+    var autoPrivacy: Bool? = nil
+    var virtualScale: Int? = nil
     var virtualDisplay: Bool? = nil
     var virtualWidth: Int? = nil
     var virtualHeight: Int? = nil
@@ -23,6 +25,8 @@ struct DevicePrefs: Codable, Equatable {
     var isEmpty: Bool {
         privacy == nil &&
         autoHostMute == nil &&
+        autoPrivacy == nil &&
+        virtualScale == nil &&
             virtualDisplay == nil &&
             VirtualDisplayRes.sanitize(width: virtualWidth, height: virtualHeight) == nil &&
             virtualMatchScreen == nil &&
@@ -42,6 +46,8 @@ struct DevicePrefs: Codable, Equatable {
         var o: JSON = [:]
         if let privacy { o["privacy"] = privacy }
         if let autoHostMute { o["autoHostMute"] = autoHostMute }
+        if let autoPrivacy { o["autoPrivacy"] = autoPrivacy }
+        if let virtualScale { o["virtualScale"] = virtualScale }
         if let virtualDisplay { o["virtualDisplay"] = virtualDisplay }
         if let vr = VirtualDisplayRes.sanitize(width: virtualWidth, height: virtualHeight) {
             o["virtualWidth"] = vr.width
@@ -91,6 +97,8 @@ struct DevicePrefs: Codable, Equatable {
         let p = DevicePrefs(
             privacy: o.optBool("privacy"),
             autoHostMute: o.optBool("autoHostMute"),
+            autoPrivacy: o.optBool("autoPrivacy"),
+            virtualScale: optRoundedInt(o, "virtualScale").flatMap { [0, 100, 125, 150, 175, 200].contains($0) ? $0 : nil },
             virtualDisplay: o.optBool("virtualDisplay"),
             virtualWidth: virtualRes?.width,
             virtualHeight: virtualRes?.height,
@@ -125,6 +133,8 @@ struct DevicePrefs: Codable, Equatable {
         let merged = DevicePrefs(
             privacy: primary.privacy ?? secondary.privacy,
             autoHostMute: primary.autoHostMute ?? secondary.autoHostMute,
+            autoPrivacy: primary.autoPrivacy ?? secondary.autoPrivacy,
+            virtualScale: primary.virtualScale ?? secondary.virtualScale,
             virtualDisplay: primary.virtualDisplay ?? secondary.virtualDisplay,
             virtualWidth: mergedRes?.width,
             virtualHeight: mergedRes?.height,
@@ -148,6 +158,8 @@ struct DevicePrefs: Codable, Equatable {
         var out = existing ?? [:]
         if let privacy = next.privacy { out["privacy"] = privacy }
         if let autoHostMute = next.autoHostMute { out["autoHostMute"] = autoHostMute }
+        if let autoPrivacy = next.autoPrivacy { out["autoPrivacy"] = autoPrivacy }
+        if let virtualScale = next.virtualScale { out["virtualScale"] = virtualScale }
         if let virtualDisplay = next.virtualDisplay { out["virtualDisplay"] = virtualDisplay }
         if let vr = VirtualDisplayRes.sanitize(width: next.virtualWidth, height: next.virtualHeight) {
             out["virtualWidth"] = vr.width

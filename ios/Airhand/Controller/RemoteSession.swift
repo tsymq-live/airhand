@@ -39,6 +39,8 @@ final class RemoteSession {
     private(set) var hostMute: Bool?
     private(set) var hostMuteFailed = false
     private(set) var autoHostMute = false
+    private(set) var privacyOnConnect = false
+    private(set) var virtualScale = 0
     @ObservationIgnored private var hostMuteWanted = false
     private(set) var avSyncOn: Bool
     var mouseLock = false
@@ -160,7 +162,9 @@ final class RemoteSession {
         preferredTouchMode = merged?.touchMode
         autoHostMute = merged?.autoHostMute == true
         hostMuteWanted = !isViewOnly && merged?.autoHostMute == true
-        privacyPref = merged?.privacy ?? false
+        privacyPref = merged?.autoPrivacy ?? merged?.privacy ?? false
+        privacyOnConnect = privacyPref
+        virtualScale = merged?.virtualScale ?? 0
         privacyWanted = isViewOnly ? false : privacyPref
         let savedRes = VirtualDisplayRes.sanitize(width: merged?.virtualWidth, height: merged?.virtualHeight)
         virtualDisplayTouched = merged?.virtualDisplay != nil || savedRes != nil
@@ -228,6 +232,8 @@ final class RemoteSession {
         return DevicePrefs(
             privacy: privacyPref,
             autoHostMute: autoHostMute,
+            autoPrivacy: privacyOnConnect,
+            virtualScale: virtualScale,
             virtualDisplay: hasVirtual ? virtualDisplayPref : nil,
             virtualWidth: vRes?.width,
             virtualHeight: vRes?.height,
@@ -295,7 +301,9 @@ final class RemoteSession {
             autoHostMute = mute
             hostMuteWanted = !viewOnly && mute
         }
-        if let priv = latest.privacy {
+        if let scale = latest.virtualScale { virtualScale = scale }
+        if let priv = latest.autoPrivacy ?? latest.privacy {
+            privacyOnConnect = priv
             privacyPref = priv
             if !viewOnly { privacyWanted = priv }
         }
@@ -423,7 +431,7 @@ final class RemoteSession {
                 if wantVirtual {
                     let res = self.effectiveVirtualResolution()
                     self.lastSentVirtualRes = res
-                    cfg = VirtualDisplayConfig(on: true, width: res.width, height: res.height)
+                    cfg = VirtualDisplayConfig(on: true, width: res.width, height: res.height, scale: self.virtualScale)
                 } else {
                     self.lastSentVirtualRes = nil
                     cfg = nil
@@ -1176,20 +1184,34 @@ final class RemoteSession {
         syncLinkedScreenMode()
     }
 
-    private func sendVirtualDisplay(_ on: Bool) {
+    func setVirtualScale(_ scale: Int) {
+        guard !viewOnly, scale != virtualScale else { return }
+        virtualScale = scale
+        persistPrefs()
+        if virtualDisplayState == .on { sendVirtualDisplay(true, force: true) }
+    }
+
+    func setPrivacyOnConnect(_ on: Bool) {
+        guard !viewOnly else { return }
+        privacyOnConnect = on
+        persistPrefs()
+    }
+
+    private func sendVirtualDisplay(_ on: Bool, force: Bool = false) {
         guard virtualDisplayState != nil, handle != 0, sid >= 0, !closed else { return }
         screenResWork?.cancel()
         screenResWork = nil
         if on {
             let res = effectiveVirtualResolution()
-            if virtualDisplayState == .on &&
+            if !force && virtualDisplayState == .on &&
                 res.width > 0 && res.height > 0 &&
                 virtualDisplayWidth == res.width && virtualDisplayHeight == res.height {
                 lastSentVirtualRes = res
                 return
             }
             lastSentVirtualRes = res
-            command { Commands.virtualDisplay($0, on: true, width: res.width, height: res.height) }
+            let scale = virtualScale
+            command { Commands.virtualDisplay($0, on: true, width: res.width, height: res.height, scale: scale) }
             virtualDisplayDetail = nil
             virtualDisplayState = .starting
         } else {

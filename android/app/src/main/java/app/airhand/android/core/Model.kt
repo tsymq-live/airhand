@@ -348,8 +348,10 @@ data class VirtualDisplayConfig(
     val on: Boolean = true,
     val width: Int = 0,
     val height: Int = 0,
+    val scale: Int = 0,
 ) {
     fun toJson(): JSONObject = JSONObject()
+        .apply { if (on && scale > 0) put("scale", scale) }
         .put("on", on)
         .put("width", width)
         .put("height", height)
