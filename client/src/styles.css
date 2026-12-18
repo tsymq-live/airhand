@@ -4970,7 +4970,7 @@ input[type="range"].settings-range {
   border-radius: 16px;
   padding: 12px;
 }
-.support-search { width: 100%; }
+.support-search { width: 100%; flex: 0 0 40px; }
 .support-filter-row {
   display: flex;
   gap: 6px;
