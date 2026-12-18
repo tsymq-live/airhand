@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-link"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "airhand-proto",
  "anyhow",
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-plus"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "airhand-dock",
  "airhand-link",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-proto"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "minicbor",
  "serde",
@@ -6258,7 +6258,7 @@ dependencies = [
 
 [[package]]
 name = "zlib-rs"
-version = "0.6.8"
+version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
 
