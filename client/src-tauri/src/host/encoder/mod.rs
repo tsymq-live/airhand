@@ -26,6 +26,7 @@ use super::capture::{Frame, GpuFrame};
 
 const MAX_LONG: u32 = 3840;
 const MAX_SHORT: u32 = 2160;
+const MIN_SIDE: u32 = 64;
 
 const MIN_STRIPE_ROWS: u32 = 128;
 
