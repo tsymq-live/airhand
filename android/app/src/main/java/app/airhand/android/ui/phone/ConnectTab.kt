@@ -490,7 +490,7 @@ fun ConnectTab(
                             waiting = waiting,
                             error = if (connectError?.first == d.code) connectError.second else null,
                             onClick = {
-                                if (!waiting && !connecting) onConnect(d.code, desktopMode, d.hostKey, null)
+                                if (!waiting && !connecting) onConnect(d.code, if (osKind == OsKind.IOS) RemoteSession.Mode.VIEW_ONLY else desktopMode, d.hostKey, null)
                             },
                             onControl = {
                                 if (!waiting && !connecting) onConnect(d.code, RemoteSession.Mode.CONTROL, d.hostKey, null)
@@ -534,7 +534,7 @@ fun ConnectTab(
                             waiting = waiting,
                             error = if (connectError?.first == d.code) connectError.second else null,
                             onClick = {
-                                if (!waiting && !connecting) onConnect(d.code, desktopMode, d.hostKey, d.resume)
+                                if (!waiting && !connecting) onConnect(d.code, if (osKind == OsKind.IOS) RemoteSession.Mode.VIEW_ONLY else desktopMode, d.hostKey, d.resume)
                             },
                             onControl = {
                                 if (!waiting && !connecting) onConnect(d.code, RemoteSession.Mode.CONTROL, d.hostKey, d.resume)
@@ -574,7 +574,7 @@ fun ConnectTab(
                             error = if (connectError?.first == d.code) connectError.second else null,
                             onClick = {
                                 if (waiting || connecting) return@DeviceRow
-                                onConnect(d.code, desktopMode, null, null)
+                                onConnect(d.code, if (osKind == OsKind.IOS) RemoteSession.Mode.VIEW_ONLY else desktopMode, null, null)
                             },
                             onControl = {
                                 if (waiting || connecting) return@DeviceRow

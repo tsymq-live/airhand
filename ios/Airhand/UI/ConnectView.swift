@@ -492,7 +492,7 @@ struct ConnectView: View {
                 subtitle: [Code.format(d.code), L.t(d.online ? "account_online" : "account_offline"), d.displayOs]
                     .filter { !$0.isEmpty }.joined(separator: " · "),
                 online: d.online,
-                onConnect: { app.connect(code: d.code, hostKey: d.hostKey, viewOnly: false) },
+                onConnect: { app.connect(code: d.code, hostKey: d.hostKey, viewOnly: d.os == .ios) },
                 onTerminal: { openTerminal(d.code, hostKey: d.hostKey) },
                 menu: { ownedMenu(d) }
             )
@@ -507,7 +507,7 @@ struct ConnectView: View {
                 subtitle: [Code.format(d.code), d.hostOs]
                     .filter { !$0.isEmpty }.joined(separator: " · "),
                 online: nil,
-                onConnect: { app.connect(code: d.code, hostKey: d.hostKey, resume: d.resume, viewOnly: false) },
+                onConnect: { app.connect(code: d.code, hostKey: d.hostKey, resume: d.resume, viewOnly: OsKind.of(d.hostOs) == .ios) },
                 onTerminal: { openTerminal(d.code, hostKey: d.hostKey, resume: d.resume) },
                 menu: { savedMenu(d) }
             )
@@ -771,7 +771,7 @@ struct DeviceRow: View {
         HStack(spacing: 10) {
             Button {
                 if waiting { return }
-                app.connect(code: device.code, viewOnly: false)
+                app.connect(code: device.code, viewOnly: OsKind.of(device.hostOs) == .ios)
             } label: {
                 HStack(spacing: 12) {
                     DeviceIcon(osString: device.hostOs, hostname: device.name, name: device.alias)
