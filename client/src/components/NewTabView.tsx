@@ -16,8 +16,8 @@ import { DEFAULT_PRESET, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, store, useSession, useStore, type Draft } from "../lib/store";
 import {
-  DeviceOsIcon, IconAppWindow, IconBolt, IconClose, IconExternalLink, IconEye, IconFolder, IconGridFilled,
-  IconLock, IconPlay, IconPlus, IconRefresh, IconSearch, IconTerminal, IconUser, IconWarn,
+  DeviceOsIcon, IconAppWindow, IconMonitor, IconClose, IconExternalLink, IconEye, IconFolder, IconGridFilled,
+  IconLock, IconPlay, IconMonitorPlus, IconRefresh, IconSearch, IconTerminal, IconUser, IconWarn,
 } from "./Icons";
 
 const EMPTY_GROUPS: DeviceGroup[] = [];
@@ -38,6 +38,7 @@ export function NewTabView() {
   const localHostCode = useStore((s) => s.settings?.host.code ?? null);
   const localHostKey = useStore((s) => s.settings?.host.hostKey ?? null);
 
+  const [helpOpen, setHelpOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
   const [refreshing, setRefreshing] = useState(false);
@@ -209,7 +210,7 @@ export function NewTabView() {
         <header className="newtab-head">
           <div className="newtab-head-main">
             <span className="newtab-head-icon" aria-hidden>
-              <IconPlus size={20} />
+              <IconMonitorPlus size={20} />
             </span>
             <div className="newtab-head-text">
               <h1>{t("tabs.new")}</h1>
@@ -221,147 +222,20 @@ export function NewTabView() {
               <IconExternalLink size={14} />
               <span>{t("newTab.openMain")}</span>
             </button>
-            <button
-              type="button"
-              className="dl-refresh-btn"
-              title={t("home.refresh")}
-              aria-label={t("home.refresh")}
-              onClick={() => void handleRefresh()}
-            >
-              <IconRefresh size={16} className={refreshing || cloudLoading ? "spin" : undefined} />
-            </button>
           </div>
         </header>
 
         <div className="newtab-grid">
-          <section className="nt-card newtab-devices-card" aria-label={t("newTab.devicesTitle")}>
-            <div className="newtab-card-head">
-              <div className="newtab-card-title-row">
-                <h2>{t("newTab.devicesTitle")}</h2>
-                <span className="newtab-count-badge">{filtered.length}</span>
-              </div>
-            </div>
-
-            <div className="newtab-filter-bar">
-              <label className="dl-search-pill">
-                <IconSearch size={16} />
-                <input
-                  value={query}
-                  placeholder={t("home.searchPlaceholder")}
-                  onChange={(e) => setQuery(e.target.value)}
-                  onKeyDown={(e) => e.key === "Escape" && setQuery("")}
-                />
-                {query && (
-                  <button
-                    type="button"
-                    className="dl-search-clear"
-                    aria-label={t("connect.clear")}
-                    onClick={() => setQuery("")}
-                  >
-                    <IconClose size={13} />
-                  </button>
-                )}
-              </label>
-
-              {groups.length > 0 && (
-                <div className="newtab-groups" role="group" aria-label={t("cloud.group")}>
-                  <button
-                    type="button"
-                    className={`dl-chip ${groupFilter === "all" ? "active" : ""}`}
-                    onClick={() => setGroupFilter("all")}
-                  >
-                    <IconGridFilled size={13} />
-                    <span>{t("home.allDevices")}</span>
-                  </button>
-                  {groups.map((g) => (
-                    <button
-                      key={g.id}
-                      type="button"
-                      className={`dl-chip ${groupFilter === g.id ? "active" : ""}`}
-                      onClick={() => setGroupFilter(g.id)}
-                    >
-                      <IconFolder size={13} />
-                      <span>{g.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {cloudErrorText && (
-              <div className="undo-bar" role="status">
-                <span>{cloudErrorText}</span>
-                <button type="button" className="text-btn" onClick={() => void loadCloudDevices()}>
-                  {t("cloud.retry")}
-                </button>
-              </div>
-            )}
-
-            <div className="newtab-device-list" role="list">
-              {cloudLoading && allRows.length === 0 ? (
-                <div className="newtab-empty">
-                  <span className="spinner large" />
-                </div>
-              ) : allRows.length === 0 ? (
-                <div className="newtab-empty">
-                  <div className="newtab-empty-title">{t("newTab.emptyTitle")}</div>
-                  <p className="muted small">{t("newTab.emptyHint")}</p>
-                  {!signedIn && api.account && (
-                    <button
-                      type="button"
-                      className="primary-btn small"
-                      onClick={() => store.openAuth("login")}
-                    >
-                      <IconUser size={15} />
-                      <span>{t("newTab.signInSync")}</span>
-                    </button>
-                  )}
-                </div>
-              ) : filtered.length === 0 ? (
-                <div className="newtab-empty">
-                  <div className="muted small">{t("devices.noMatch")}</div>
-                  {(query || groupFilter !== "all") && (
-                    <button
-                      type="button"
-                      className="secondary-btn small"
-                      onClick={() => {
-                        setQuery("");
-                        setGroupFilter("all");
-                      }}
-                    >
-                      {t("newTab.clearFilter")}
-                    </button>
-                  )}
-                </div>
-              ) : (
-                filtered.map((row) => (
-                  <QuickDeviceRow
-                    key={row.key}
-                    row={row}
-                    session={row.code ? openSessions.get(row.code) : undefined}
-                    busy={busy}
-                    connectingDesktop={busy && draft.mode === "desktop" && code === row.code}
-                    connectingViewOnly={busy && draft.mode === "viewOnly" && code === row.code}
-                    connectingApp={busy && draft.mode === "application" && code === row.code}
-                    connectingTerminal={busy && draft.mode === "terminal" && code === row.code}
-                    onlineServer={online}
-                    locale={locale}
-                    onConnect={() => connectRow(row)}
-                    onViewOnly={() => connectRowViewOnly(row)}
-                    onApp={() => connectRowApp(row)}
-                    onTerminal={() => connectRowTerminal(row)}
-                  />
-                ))
-              )}
-            </div>
-          </section>
-
           <section className="nt-card newtab-code-card" aria-label={t("newTab.codeTitle")}>
-            <div className="assist-section-head">
+            <div className="newtab-code-head">
               <h2>{t("newTab.codeTitle")}</h2>
-              <p className="muted">{t("connect.hint")}</p>
+              <button type="button" className="text-btn" aria-expanded={helpOpen}
+                aria-controls="newtab-help" onClick={() => setHelpOpen(!helpOpen)}>
+                {t("newTab.help")}
+              </button>
             </div>
 
+            <p id="newtab-help" hidden={!helpOpen}>{t("connect.hint")}</p>
             <div className="nt-field">
               <div className="nt-label">
                 <span>
@@ -385,7 +259,7 @@ export function NewTabView() {
               </div>
 
               <div
-                className={`code-inputs ${error ? "invalid" : ""}`}
+                className={`code-inputs ${error && !pairingProblem ? "invalid" : ""}`}
                 onPaste={(e) => {
                   e.preventDefault();
                   setFrom(0, e.clipboardData.getData("text"));
@@ -493,9 +367,9 @@ export function NewTabView() {
                 disabled={!ready || busy || !online}
                 onClick={connectByCode}
               >
-                {busy && draft.mode === "desktop" ? <span className="spinner" /> : <IconBolt size={18} />}
+                {busy && draft.mode === "desktop" ? <span className="spinner" /> : <IconMonitor size={18} />}
                 <span>
-                  {busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}
+                  {busy && draft.mode === "desktop" ? t("connect.busy") : !online ? t("connect.waitServer") : t("newTab.desktop")}
                 </span>
               </button>
               <button
@@ -535,7 +409,140 @@ export function NewTabView() {
               )}
             </div>
 
-            <div className="newtab-code-foot muted small">{t("newTab.shortcutEnter")}</div>
+            <div className="newtab-code-foot muted small"><kbd>Enter ↵</kbd>{t("newTab.shortcutEnter")}</div>
+          </section>
+
+          <section className="nt-card newtab-devices-card" aria-label={t("newTab.devicesTitle")}>
+            <div className="newtab-card-head">
+              <div className="newtab-card-title-row">
+                <h2>{t("newTab.devicesTitle")}</h2>
+                <span className="newtab-count-badge">{filtered.length}</span>
+              </div>
+              <button
+                type="button"
+                className="dl-refresh-btn"
+                title={t("home.refresh")}
+                aria-label={t("home.refresh")}
+                onClick={() => void handleRefresh()}
+              >
+                <IconRefresh size={16} className={refreshing || cloudLoading ? "spin" : undefined} />
+              </button>
+            </div>
+
+            <div className="newtab-filter-bar">
+              <label className="dl-search-pill">
+                <IconSearch size={16} />
+                <input
+                  value={query}
+                  aria-label={t("home.searchPlaceholder")}
+                  placeholder={t("home.searchPlaceholder")}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+                />
+                {query && (
+                  <button
+                    type="button"
+                    className="dl-search-clear"
+                    aria-label={t("connect.clear")}
+                    onClick={() => setQuery("")}
+                  >
+                    <IconClose size={13} />
+                  </button>
+                )}
+              </label>
+
+              {groups.length > 0 && (
+                <div className="newtab-groups" role="group" aria-label={t("cloud.group")}>
+                  <button
+                    type="button"
+                    className={`dl-chip ${groupFilter === "all" ? "active" : ""}`}
+                    onClick={() => setGroupFilter("all")}
+                  >
+                    <IconGridFilled size={13} />
+                    <span>{t("home.allDevices")}</span>
+                  </button>
+                  {groups.map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      className={`dl-chip ${groupFilter === g.id ? "active" : ""}`}
+                      onClick={() => setGroupFilter(g.id)}
+                    >
+                      <IconFolder size={13} />
+                      <span>{g.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {cloudErrorText && (
+              <div className="undo-bar" role="status">
+                <span>{cloudErrorText}</span>
+                <button type="button" className="text-btn" onClick={() => void loadCloudDevices()}>
+                  {t("cloud.retry")}
+                </button>
+              </div>
+            )}
+
+            <div className="newtab-device-list" role="list">
+              {cloudLoading && allRows.length === 0 ? (
+                <div className="newtab-empty">
+                  <span className="spinner large" />
+                </div>
+              ) : allRows.length === 0 ? (
+                <div className="newtab-empty">
+                  <span className="newtab-empty-icon"><IconMonitor size={30} /></span>
+                  <div className="newtab-empty-title">{t("newTab.emptyTitle")}</div>
+                  <p className="muted small">{t("newTab.emptyHint")}</p>
+                  {!signedIn && api.account && (
+                    <button
+                      type="button"
+                      className="primary-btn small"
+                      onClick={() => store.openAuth("login")}
+                    >
+                      <IconUser size={15} />
+                      <span>{t("newTab.signInSync")}</span>
+                    </button>
+                  )}
+                </div>
+              ) : filtered.length === 0 ? (
+                <div className="newtab-empty">
+                  <div className="muted small">{t("devices.noMatch")}</div>
+                  {(query || groupFilter !== "all") && (
+                    <button
+                      type="button"
+                      className="secondary-btn small"
+                      onClick={() => {
+                        setQuery("");
+                        setGroupFilter("all");
+                      }}
+                    >
+                      {t("newTab.clearFilter")}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                filtered.map((row) => (
+                  <QuickDeviceRow
+                    key={row.key}
+                    row={row}
+                    session={row.code ? openSessions.get(row.code) : undefined}
+                    busy={busy}
+                    connectingDesktop={busy && draft.mode === "desktop" && code === row.code}
+                    connectingViewOnly={busy && draft.mode === "viewOnly" && code === row.code}
+                    connectingApp={busy && draft.mode === "application" && code === row.code}
+                    connectingTerminal={busy && draft.mode === "terminal" && code === row.code}
+                    onlineServer={online}
+                    locale={locale}
+                    onConnect={() => connectRow(row)}
+                    onViewOnly={() => connectRowViewOnly(row)}
+                    onApp={() => connectRowApp(row)}
+                    onTerminal={() => connectRowTerminal(row)}
+                  />
+                ))
+              )}
+            </div>
           </section>
         </div>
       </div>
