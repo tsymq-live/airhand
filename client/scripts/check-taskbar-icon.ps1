@@ -7,11 +7,11 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class ShellResources {
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     public static extern uint ExtractIconExW(string path, int index, out IntPtr large, out IntPtr small, uint count);
     [DllImport("user32.dll")]
     public static extern bool DestroyIcon(IntPtr icon);
-    [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
+    [DllImport("shlwapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     public static extern int SHLoadIndirectString(string path, StringBuilder output, uint size, IntPtr reserved);
 }
 '@
@@ -20,7 +20,11 @@ function Read-IconHashes([int]$index) {
     $large = $small = [IntPtr]::Zero
     try {
         $count = [ShellResources]::ExtractIconExW($exe, $index, [ref]$large, [ref]$small, 1)
-        if ($count -ne 1) { throw "Cannot extract icon $index from $exe" }
+        # A single group can yield two icons when both output sizes are requested.
+        Write-Host "Icon index $index returned $count icons"
+        if ($count -eq 0 -or $count -eq [uint32]::MaxValue) {
+            throw "Cannot extract icon $index from $exe (result $count)"
+        }
         foreach ($handle in @($large, $small)) {
             if ($handle -eq [IntPtr]::Zero) { throw "Missing icon size for $index" }
             $bitmap = [Drawing.Icon]::FromHandle($handle).ToBitmap()
@@ -41,7 +45,10 @@ function Read-IconHashes([int]$index) {
 }
 
 $main = Read-IconHashes 0
-$remote = Read-IconHashes -32513
+$remote = Read-IconHashes -index (-32513)
+if ($main.Count -ne 2 -or $remote.Count -ne 2) {
+    throw 'Expected both large and small icons for each group'
+}
 if ($main[0] -eq $remote[0] -or $main[1] -eq $remote[1]) {
     throw 'Remote and default icons must differ at both sizes'
 }
