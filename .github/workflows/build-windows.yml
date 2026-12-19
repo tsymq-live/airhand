@@ -125,6 +125,10 @@ jobs:
           npm ci --no-audit --no-fund
           npx tauri build
 
+      - name: Verify Windows taskbar resources
+        shell: pwsh
+        run: ./client/scripts/check-taskbar-icon.ps1
+
       - name: Collect
         env:
           VERSION: ${{ steps.meta.outputs.version }}
