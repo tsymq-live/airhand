@@ -30,6 +30,7 @@ mod tray;
 #[cfg(target_os = "macos")]
 mod uninstall;
 mod update;
+mod window_size;
 #[cfg(windows)]
 mod winsvc;
 
@@ -340,6 +341,7 @@ fn finish_console_ready(app: &AppHandle) {
 }
 
 fn hide_console_window(app: &AppHandle) {
+    window_size::save(app);
     let state = app.state::<AppState>();
     state.console_want_visible.store(false, Ordering::Release);
     state.console_visible.store(false, Ordering::Release);
@@ -402,6 +404,7 @@ fn show_console_window(app: &AppHandle) {
         #[cfg(not(target_os = "macos"))]
         let builder = builder.data_directory(shared_webview_dir(&app.state::<AppState>()));
         let locked = app.state::<AppState>().is_app_locked();
+        let size = window_size::initial(&app);
         let builder = builder
             .title(console_title())
             .initialization_script(format!(
@@ -410,7 +413,7 @@ fn show_console_window(app: &AppHandle) {
                 CONSOLE,
                 locked,
             ))
-            .inner_size(960.0, 620.0)
+            .inner_size(size.width, size.height)
             .min_inner_size(760.0, 520.0)
             .maximizable(false)
             .center()
@@ -3056,6 +3059,9 @@ pub fn run() {
                 api.prevent_close();
                 hide_console_window(window.app_handle());
             }
+            WindowEvent::Resized(size) if window.label() == CONSOLE => {
+                window_size::resized(window, *size);
+            }
             WindowEvent::Destroyed => {
                 keyboard_hook::on_window_destroyed(window.label());
                 match window.label() {
@@ -3090,6 +3096,7 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => open_console(app),
         RunEvent::Exit => {
+            window_size::save(app);
             EXITING.store(true, Ordering::Release);
             keyboard_hook::shutdown();
             let state = app.state::<AppState>();
