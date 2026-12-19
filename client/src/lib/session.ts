@@ -430,7 +430,7 @@ export class RemoteSession implements GamepadTarget {
     this.micPref = p?.mic ?? false;
     this.micEnabled = !locked && this.micPref;
     this.savedClipboardSync = p?.clipboardSync ?? (store.get().settings?.security.allowClipboardSync ?? true);
-    this.clipboardSync = !locked && this.savedClipboardSync;
+    this.clipboardSync = !this.viewOnly && this.savedClipboardSync;
     this.savedGamepadEnabled = p?.gamepad ?? true;
     this.gamepadEnabled = !locked && this.savedGamepadEnabled;
     this.savedMouseMode = p?.mouse ?? saved?.mouse ?? "auto";
@@ -512,7 +512,7 @@ export class RemoteSession implements GamepadTarget {
       ...(this.audioExplicit ? { audio: this.application ? this.savedAudioEnabled : this.audioEnabled } : {}),
       avSync: this.application ? this.savedAvSync : this.avSync,
       mic: this.micPref,
-      clipboardSync: locked ? this.savedClipboardSync : this.clipboardSync,
+      clipboardSync: this.viewOnly ? this.savedClipboardSync : this.clipboardSync,
       gamepad: locked ? this.savedGamepadEnabled : this.gamepadEnabled,
       scaleMode: this.scaleMode,
       zoom: this.zoom,
@@ -708,7 +708,7 @@ export class RemoteSession implements GamepadTarget {
       this.onInputSettingsChange?.(this);
       this.markPrefsChanged();
     };
-    if (api.kind === "web" && !this.application) {
+    if (api.kind === "web" && !this.viewOnly) {
       input.onPaste = (e) => {
         const files = LocalFiles.fromDataTransfer(e.clipboardData);
         if (files && this.offerFiles(files)) e.preventDefault();
@@ -799,7 +799,7 @@ export class RemoteSession implements GamepadTarget {
         },
         this.view,
         onEvent,
-        !this.viewOnly && !this.application && this.clipboardSync,
+        !this.viewOnly && this.clipboardSync,
       );
     } catch (e) {
       if (!this.attempt.accepts(gen) || this.disposed) return;
@@ -2493,7 +2493,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setClipboardSync(v: boolean) {
-    if (this.viewOnly || this.application || this.disposed || this.clipboardSync === v) return;
+    if (this.viewOnly || this.disposed || this.clipboardSync === v) return;
     this.clipboardSync = v;
     if (this.sid !== null) this.command({ cmd: "clipboardSync", sid: this.sid, enabled: v });
     this.markPrefsChanged();
@@ -2501,7 +2501,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   offerFiles(files: LocalFiles): boolean {
-    if (this.viewOnly || this.application || this.sid === null || !this.clipboardSync) return false;
+    if (this.viewOnly || this.sid === null || !this.clipboardSync) return false;
     api.offerFiles(this.sid, files).catch((e) => {
       this.pushToast({ kind: "filesUnsupported" });
       console.warn("can't offer the files", e);

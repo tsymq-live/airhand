@@ -400,13 +400,10 @@ impl HostStreams {
         let (answers_tx, answers) = mpsc::channel(4);
         let (echoes_tx, echoes) = mpsc::channel(ECHO_QUEUE);
         let started = Arc::new(Notify::new());
-        // 文件消息在读任务里直接处理，不经过平台请求的过滤。仅观看、应用会话和设备操作不接入文件通道。
+        // 文件消息在读任务里直接处理，不经过平台请求的过滤。仅观看和设备操作不接入文件通道。
         let action_only = matches!(admitted.mode, SessionMode::DeviceAction(_));
         let (files, files_task) = (!action_only
-            && !matches!(
-                admitted.mode,
-                SessionMode::ViewOnly | SessionMode::Application
-            ))
+            && !matches!(admitted.mode, SessionMode::ViewOnly))
         .then(|| {
             Files::start(
                 session_id,

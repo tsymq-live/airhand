@@ -1,17 +1,23 @@
-//! 单窗口会话。与桌面会话共用编码、拥塞控制和输入队列，但没有显示器采集、全局剪贴板、
+//! 单窗口会话。与桌面会话共用编码、拥塞控制、输入队列和剪贴板，但没有显示器采集、
 //! 系统混音或虚拟外设。换窗口、锁屏、断线都先撤掉旧的输入目标。
 
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use airhand_link::controller::Clip;
 use airhand_link::host::{Acks, Admitted, Flows, Platform, Request, Senders, Start};
 use airhand_proto::session::{
     AppWindow, ApplicationState as State, ByeReason, HostHello, HostMsg, QualitySettings,
     stricter_short,
 };
 use anyhow::Result;
-use tokio::time::{Interval, MissedTickBehavior};
+use tokio::{
+    sync::watch,
+    task::JoinHandle,
+    time::{Interval, MissedTickBehavior},
+};
+use tracing::warn;
 
 use super::capture::{
     Source,
@@ -21,6 +27,12 @@ use super::gate::DesktopGate;
 use super::input::InjectorThread;
 use super::pipeline::{self, Pipeline};
 use super::{desktop, ending, power, session};
+use crate::clipboard::{self, ClipSync};
+
+enum Event {
+    Refresh,
+    Clipboard,
+}
 
 struct Selected {
     target: Arc<Target>,
@@ -41,6 +53,10 @@ pub(super) struct Application {
     settings: QualitySettings,
     limit: u16,
     tick: Interval,
+    clip: Option<ClipSync>,
+    clip_changes: Option<watch::Receiver<u64>>,
+    clip_tick: Interval,
+    clip_offer: Option<JoinHandle<()>>,
     _awake: Option<power::Awake>,
     next_id: u32,
     choices: Vec<(Window, AppWindow)>,
@@ -58,6 +74,8 @@ impl Application {
     ) -> Self {
         let mut tick = tokio::time::interval(Duration::from_millis(300));
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut clip_tick = tokio::time::interval(clipboard::POLL);
+        clip_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         Self {
             session_id,
             senders,
@@ -67,6 +85,10 @@ impl Application {
             settings: QualitySettings::default(),
             limit: 0,
             tick,
+            clip: None,
+            clip_changes: None,
+            clip_tick,
+            clip_offer: None,
             _awake: None,
             next_id: 0,
             choices: Vec::new(),
@@ -215,10 +237,64 @@ impl Application {
         }
         Ok(())
     }
+
+    fn clipboard_event(&mut self) {
+        if !crate::client_settings::allow_clipboard_sync() {
+            if let Some(task) = self.clip_offer.take() {
+                task.abort();
+            }
+            if let Some(clip) = &mut self.clip {
+                clip.skip_current();
+            }
+            if let Some(files) = &self.senders.files {
+                files.remote_cleared();
+            }
+            return;
+        }
+        let Some(clip) = &mut self.clip else {
+            return;
+        };
+        match clip.poll() {
+            Some(Clip::Text(text)) => {
+                if let Some(task) = self.clip_offer.take() {
+                    task.abort();
+                }
+                if let Some(files) = &self.senders.files {
+                    files.withdraw();
+                }
+                if let Err(e) = self.senders.out.send(&HostMsg::Clipboard { text }) {
+                    warn!(session_id = self.session_id, "dropped a clipboard update: {e:#}");
+                }
+            }
+            Some(Clip::Image { png, .. }) => {
+                if let Some(task) = self.clip_offer.take() {
+                    task.abort();
+                }
+                if let Some(files) = &self.senders.files {
+                    files.offer_image(png);
+                }
+            }
+            Some(Clip::Files(paths)) => {
+                if let Some(files) = self.senders.files.clone() {
+                    if let Some(task) = self.clip_offer.take() {
+                        task.abort();
+                    }
+                    self.clip_offer = Some(tokio::spawn(async move {
+                        if let Some(provider) = super::clip_provider(paths).await
+                            && crate::client_settings::allow_clipboard_sync()
+                        {
+                            files.offer(provider);
+                        }
+                    }));
+                }
+            }
+            None => {}
+        }
+    }
 }
 
 impl Platform for Application {
-    type Event = ();
+    type Event = Event;
 
     fn acks(&self) -> Arc<dyn Acks> {
         self.flows.clone()
@@ -249,6 +325,9 @@ impl Platform for Application {
             let _ = self.presence.confirmed(self.session_id, false);
             self._awake = Some(power::keep_awake());
             self.tick.reset_immediately();
+            let clip = ClipSync::new();
+            self.clip_changes = Some(clip.changes());
+            self.clip = Some(clip);
         }
     }
 
@@ -293,17 +372,39 @@ impl Platform for Application {
                     p.request_keyframe(req.map(|(_, after)| after));
                 }
             }
-            Request::ClipboardFiles(offer) => offer.ready(),
+            Request::Clipboard(text) => {
+                if crate::client_settings::allow_clipboard_sync()
+                    && let Some(clip) = &mut self.clip
+                {
+                    clip.apply(text);
+                }
+            }
+            Request::ClipboardFiles(offer) => {
+                if crate::client_settings::allow_clipboard_sync()
+                    && let Some(clip) = &mut self.clip
+                {
+                    clip.apply_files(offer);
+                } else {
+                    offer.ready();
+                }
+            }
             _ => {}
         }
         Ok(())
     }
 
-    async fn next_event(&mut self) {
-        self.tick.tick().await;
+    async fn next_event(&mut self) -> Event {
+        tokio::select! {
+            _ = self.tick.tick() => Event::Refresh,
+            _ = self.clip_tick.tick(), if self.clip.is_some() => Event::Clipboard,
+            _ = clipboard_changed(&mut self.clip_changes) => Event::Clipboard,
+        }
     }
 
-    async fn event(&mut self, (): ()) -> Result<Option<ByeReason>> {
+    async fn event(&mut self, event: Event) -> Result<Option<ByeReason>> {
+        if matches!(event, Event::Clipboard) {
+            self.clipboard_event();
+        }
         if self.identity.is_none() {
             self.refresh().await?;
         }
@@ -316,5 +417,15 @@ impl Platform for Application {
 
     async fn stop(mut self) {
         self.clear().await;
+    }
+}
+
+async fn clipboard_changed(changes: &mut Option<watch::Receiver<u64>>) {
+    if let Some(changes) = changes {
+        if changes.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    } else {
+        std::future::pending::<()>().await;
     }
 }
