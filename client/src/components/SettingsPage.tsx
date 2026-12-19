@@ -1,3 +1,4 @@
+import { LocalTerminals } from "./LocalTerminals";
 import { Wallpaper } from "./Wallpaper";
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { api, type DriverInstallState, type DriverRunState, type DriverStatus, type HostSettingsAction, type PairingRefresh, type PrivacySettings, type PrivacySettingsChange, type ProxyMode, type ProxySettingsInput, type ProxyTestResult, type SecuritySettingsPatch } from "../lib/api";
@@ -1239,7 +1240,7 @@ function SecuritySettingsTab() {
               checked={sec.rememberWayland ?? false} disabled={busy} onChange={(v) => updateSec({ rememberWayland: v })} />}
             {!web && <SwitchRow label={t("settings.security.forceViewOnly")} hint={t("settings.security.forceViewOnlyHint")}
               checked={sec.forceViewOnly ?? false} disabled={busy} onChange={(v) => updateSec({ forceViewOnly: v })} />}
-            <SwitchRow label={t("settings.security.remoteTerminal")} checked={sec.remoteTerminal} disabled={busy} onChange={(v) => updateSec({ remoteTerminal: v })} />
+            <SwitchRow label={t("settings.security.remoteTerminal")} extra={!web && sec.remoteTerminal ? <LocalTerminals /> : undefined} checked={sec.remoteTerminal} disabled={busy} onChange={(v) => updateSec({ remoteTerminal: v })} />
             {host?.supportsPrivacyMode && (
               <div className="am-row am-stack">
                 <div className="am-row-line">

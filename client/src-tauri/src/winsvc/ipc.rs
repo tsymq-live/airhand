@@ -63,6 +63,10 @@ pub struct AgentStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ToAgent {
+    LocalTerminals {
+        number: Option<u32>,
+        offset: u64,
+    },
     KickAll,
     NewCode,
     SetAutostart {
@@ -196,7 +200,8 @@ pub struct Agent {
 }
 
 const MAX_IPC_LINE_BYTES: usize = 256 * 1024;
-const MAX_TO_AGENT_LINE_BYTES: usize = airhand_proto::files::MAX_CLIPBOARD_PNG.div_ceil(3) * 4 + 4096;
+const MAX_TO_AGENT_LINE_BYTES: usize =
+    airhand_proto::files::MAX_CLIPBOARD_PNG.div_ceil(3) * 4 + 4096;
 const MAX_IPC_CONNS: usize = 16;
 
 async fn read_line_limited<R: tokio::io::AsyncBufRead + Unpin>(
@@ -260,7 +265,7 @@ pub(crate) fn verify_authenticode(path: &std::path::Path) -> bool {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Security::WinTrust::{
         WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
-        WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_REVOCATION_CHECK_NONE, WTD_STATEACTION_CLOSE,
+        WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_NONE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
         WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
     };
     use windows::core::PCWSTR;
@@ -357,9 +362,7 @@ fn process_image_path(proc: HANDLE) -> Result<std::path::PathBuf> {
                 let s = std::ffi::OsString::from_wide(&buf[..len as usize]);
                 return Ok(std::path::PathBuf::from(s));
             }
-            Err(e)
-                if e.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult() && buf.len() < 32768 =>
-            {
+            Err(e) if e.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult() && buf.len() < 32768 => {
                 buf.resize(buf.len() * 2, 0);
             }
             Err(e) => return Err(e).context("QueryFullProcessImageNameW"),
@@ -375,7 +378,8 @@ pub(super) fn verify_pipe_client(pipe: HANDLE, expected_session: u32) -> Result<
         anyhow::bail!("pipe client session {client_session} != expected {expected_session}");
     }
     let mut pid = 0u32;
-    unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) }.context("GetNamedPipeClientProcessId")?;
+    unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) }
+        .context("GetNamedPipeClientProcessId")?;
     if pid == 0 {
         anyhow::bail!("pipe client PID is 0");
     }
@@ -503,6 +507,10 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
             line = read_line_limited(&mut reader, &mut line_buf, MAX_TO_AGENT_LINE_BYTES) => {
                 let Some(line) = line? else { return Ok(()) };
                 match serde_json::from_str::<ToAgent>(&line) {
+                    Ok(ToAgent::LocalTerminals { number, offset }) => {
+                        let reply = crate::host::terminal::local_view(number, offset);
+                        send_line(&mut w, &reply).await?;
+                    }
                     Ok(msg) => handle(msg, &agent, &hub).await,
                     Err(e) => warn!("invalid message from the tray: {e}"),
                 }
@@ -514,6 +522,7 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
 async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
     let (cmds, autostart) = (&agent.cmds, &agent.autostart);
     match msg {
+        ToAgent::LocalTerminals { .. } => unreachable!("handled by serve_tray"),
         ToAgent::KickAll => {
             let _ = cmds.send(HostCmd::KickAll);
         }
@@ -765,7 +774,11 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
     }
 }
 
+type TerminalReply = tokio::sync::oneshot::Sender<crate::host::terminal::LocalView>;
+type TerminalQuery = (Option<u32>, u64, TerminalReply);
+
 pub struct AgentLink {
+    queries: mpsc::Sender<TerminalQuery>,
     tx: mpsc::UnboundedSender<ToAgent>,
     task: JoinHandle<()>,
 }
@@ -773,8 +786,19 @@ pub struct AgentLink {
 impl AgentLink {
     pub fn start(hub: StatusHub, on_stopped: impl FnOnce() + Send + 'static) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        let task = tauri::async_runtime::spawn(run(hub, rx, on_stopped));
-        Self { tx, task }
+        let (queries, reads) = mpsc::channel(1);
+        let task = tauri::async_runtime::spawn(run(hub, rx, reads, on_stopped));
+        Self { tx, task, queries }
+    }
+
+    pub(crate) fn terminals(
+        &self,
+        number: Option<u32>,
+        offset: u64,
+    ) -> tokio::sync::oneshot::Receiver<crate::host::terminal::LocalView> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = self.queries.try_send((number, offset, tx));
+        rx
     }
 
     pub fn send(&self, msg: ToAgent) {
@@ -791,6 +815,7 @@ impl Drop for AgentLink {
 async fn run(
     hub: StatusHub,
     mut rx: mpsc::UnboundedReceiver<ToAgent>,
+    mut reads: mpsc::Receiver<TerminalQuery>,
     on_stopped: impl FnOnce() + Send + 'static,
 ) {
     let name = pipe_name(my_session());
@@ -803,7 +828,9 @@ async fn run(
             Ok(pipe) => {
                 last_open_err = None;
                 let first = [lang.take(), update.take()];
-                if let Err(e) = talk(pipe, &hub, &mut rx, &mut seen_running, first).await {
+                if let Err(e) =
+                    talk(pipe, &hub, &mut rx, &mut reads, &mut seen_running, first).await
+                {
                     debug!("lost the connection to the host: {e:#}");
                 }
                 hub.send_modify(|s| {
@@ -911,19 +938,33 @@ async fn talk(
     pipe: NamedPipeClient,
     hub: &StatusHub,
     rx: &mut mpsc::UnboundedReceiver<ToAgent>,
+    reads: &mut mpsc::Receiver<TerminalQuery>,
     seen_running: &mut bool,
     first: [Option<ToAgent>; 2],
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut reader = BufReader::new(r);
     let mut line_buf = Vec::new();
+    let mut pending: Option<TerminalReply> = None;
     for msg in first.into_iter().flatten() {
         send_line(&mut w, &msg).await?;
     }
     loop {
         tokio::select! {
+            Some((number, offset, reply)) = reads.recv(), if pending.is_none() => {
+                if !reply.is_closed() {
+                    send_line(&mut w, &ToAgent::LocalTerminals { number, offset }).await?;
+                    pending = Some(reply);
+                }
+            }
             line = read_line_limited(&mut reader, &mut line_buf, MAX_IPC_LINE_BYTES) => {
                 let Some(line) = line? else { return Ok(()) };
+                if pending.is_some()
+                    && let Ok(view) = serde_json::from_str::<crate::host::terminal::LocalView>(&line)
+                {
+                    let _ = pending.take().unwrap().send(view);
+                    continue;
+                }
                 let st: AgentStatus = serde_json::from_str(&line)?;
                 *seen_running = true;
                 if let Some(server) = &st.server {

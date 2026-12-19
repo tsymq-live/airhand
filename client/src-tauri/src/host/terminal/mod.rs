@@ -45,6 +45,32 @@ pub fn host() -> Arc<TermHost> {
         .clone()
 }
 
+/// Requested only by the unlocked local console. Never attach output to host status.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct LocalView {
+    pub terminals: Vec<(u32, bool)>,
+    pub chunk: Option<(TermSize, u64, String, bool)>,
+}
+
+pub(crate) fn local_view(number: Option<u32>, offset: u64) -> LocalView {
+    use base64::Engine;
+    let host = host();
+    let chunk = number
+        .and_then(|id| host.local_read(id, offset))
+        .map(|(size, at, bytes, more)| {
+            (
+                size,
+                at,
+                base64::engine::general_purpose::STANDARD.encode(bytes),
+                more,
+            )
+        });
+    LocalView {
+        terminals: host.local_list(),
+        chunk,
+    }
+}
+
 pub fn kill_all() {
     host().kill_all();
 }

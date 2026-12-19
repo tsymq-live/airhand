@@ -86,6 +86,9 @@ struct Attach {
 
 #[derive(Default)]
 struct State {
+    // Independent scrollback for the local, read-only host view. Never use it for remote ACKs.
+    history: VecDeque<u8>,
+    size: TermSize,
     buf: VecDeque<u8>,
     start: u64,
     sent: u64,
@@ -121,6 +124,7 @@ enum Feed {
 }
 
 struct Term {
+    number: u32,
     token: TermToken,
     controller: PublicKey,
     control: Arc<dyn PtyControl>,
@@ -152,6 +156,7 @@ impl Term {
             s.killed = true;
             s.attached = None;
             s.buf.clear();
+            s.history.clear();
         }
         self.control.kill();
         self.changed();
@@ -184,6 +189,9 @@ fn read_output(term: Arc<Term>, mut reader: Box<dyn Read + Send>) {
             if s.killed {
                 break;
             }
+            s.history.extend(&chunk[..n]);
+            let discard = s.history.len().saturating_sub(KEEP);
+            s.history.drain(..discard);
             s.buf.extend(&chunk[..n]);
             if s.attached.is_none() && s.buf.len() > KEEP {
                 let over = (s.buf.len() - KEEP) as u64;
@@ -289,6 +297,44 @@ impl TermHost {
         }
     }
 
+    /// Local console identifiers contain neither resume credentials nor controller keys.
+    pub fn local_list(&self) -> Vec<(u32, bool)> {
+        let terms: Vec<_> = self.table().terms.values().cloned().collect();
+        let mut list: Vec<_> = terms
+            .into_iter()
+            .filter_map(|t| {
+                let s = t.lock();
+                (!s.killed).then_some((t.number, s.attached.is_some()))
+            })
+            .collect();
+        list.sort_unstable();
+        list
+    }
+
+    pub fn local_read(&self, number: u32, offset: u64) -> Option<(TermSize, u64, Vec<u8>, bool)> {
+        let term = self
+            .table()
+            .terms
+            .values()
+            .find(|t| t.number == number)?
+            .clone();
+        let s = term.lock();
+        if s.killed {
+            return None;
+        }
+        let end = s.end();
+        let start = end - s.history.len() as u64;
+        let offset = offset.clamp(start, end);
+        let from = (offset - start) as usize;
+        let to = (from + CHUNK).min(s.history.len());
+        Some((
+            s.size,
+            offset,
+            s.history.range(from..to).copied().collect(),
+            to < s.history.len(),
+        ))
+    }
+
     pub fn count(&self) -> usize {
         self.table().terms.len()
     }
@@ -310,7 +356,11 @@ impl TermHost {
 
     fn remove(&self, t: &Term) {
         let mut tbl = self.table();
-        if tbl.terms.get(&t.token).is_some_and(|x| std::ptr::eq(&**x, t)) {
+        if tbl
+            .terms
+            .get(&t.token)
+            .is_some_and(|x| std::ptr::eq(&**x, t))
+        {
             tbl.terms.remove(&t.token);
         }
     }
@@ -332,12 +382,17 @@ impl TermHost {
             .await
             .map_err(SpawnError::failed)??;
         let (feed, feed_rx) = std::sync::mpsc::sync_channel(FEED_QUEUE);
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         let term = Arc::new(Term {
+            number: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             token: rand::random(),
             controller,
             control: pty.control.clone(),
             feed,
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                size: size.sanitized(),
+                ..State::default()
+            }),
             cond: Condvar::new(),
             wake: Notify::new(),
         });
@@ -461,7 +516,9 @@ impl SessionTerms {
                 if let Some((t, _)) = self.open.get(&id)
                     && t.lock().attached_to(self.attach(id))
                 {
-                    let _ = t.feed.try_send(Feed::Resize(size.sanitized()));
+                    if t.feed.try_send(Feed::Resize(size.sanitized())).is_ok() {
+                        t.lock().size = size.sanitized();
+                    }
                 }
             }
             TermRequest::Ack { id, offset } => {
@@ -572,7 +629,9 @@ impl SessionTerms {
         };
         term.changed();
         if want.is_some() {
-            let _ = term.feed.try_send(Feed::Resize(size.sanitized()));
+            if term.feed.try_send(Feed::Resize(size.sanitized())).is_ok() {
+                term.lock().size = size.sanitized();
+            }
             info!(
                 session_id = self.session,
                 id, offset, "a remote terminal was resumed"
@@ -693,14 +752,7 @@ async fn pump(term: Arc<Term>, host: Arc<TermHost>, out: Outbox, a: Attach) {
             }
             Step::Exit(code) => {
                 info!(id = a.id, ?code, "a remote terminal exited");
-                send_reliable(
-                    &out,
-                    TermEvent::Exited {
-                        id: a.id,
-                        code,
-                    },
-                )
-                .await;
+                send_reliable(&out, TermEvent::Exited { id: a.id, code }).await;
                 term.kill();
                 host.remove(&term);
                 return;

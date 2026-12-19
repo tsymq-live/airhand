@@ -1130,6 +1130,31 @@ fn popout_fullscreen(app: AppHandle, label: String) -> Result<bool, Problem> {
 }
 
 #[tauri::command]
+async fn local_terminals(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    number: Option<u32>,
+    offset: u64,
+) -> Result<host::terminal::LocalView, Problem> {
+    if window.label() != CONSOLE {
+        return Err(Problem::failed("local console only"));
+    }
+    state.ensure_unlocked()?;
+    #[cfg(windows)]
+    if state.service_mode {
+        let reply = match &state.services.lock().unwrap().host {
+            Some(Hosting::Service(link)) => link.terminals(number, offset),
+            _ => return Err(Problem::failed("host unavailable")),
+        };
+        let view = tokio::time::timeout(Duration::from_secs(3), reply)
+            .await.map_err(Problem::failed)?.map_err(Problem::failed)?;
+        state.ensure_unlocked()?;
+        return Ok(view);
+    }
+    Ok(host::terminal::local_view(number, offset))
+}
+
+#[tauri::command]
 fn popout_app(app: AppHandle, label: String, action: popout::AppAction) -> Result<(), Problem> {
     popout::app_action(&app, &label, action).map_err(Problem::failed)
 }
@@ -2795,6 +2820,7 @@ pub fn run() {
             popout_app_minimized,
             popout_focus,
             popout_close,
+            local_terminals,
             popout_app,
             devices_load,
             devices_save,

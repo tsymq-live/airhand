@@ -5467,3 +5467,14 @@ input[type="range"].settings-range {
 .wallpaper-row { flex-wrap: wrap; gap: 8px; }
 .wallpaper-row .am-label { flex: 1 1 190px; }
 .dd-item.toggle + .dd-item.toggle { margin-top: 8px; }
+
+.local-terms {
+  margin: auto; width: min(90vw, 960px); max-height: 88vh; padding: 16px;
+  border: 0; border-radius: 16px; color: inherit; box-shadow: 0 20px 60px #0003;
+}
+.local-terms::backdrop { background: rgb(10 20 30 / 38%); }
+.local-terms header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.local-terms header strong { flex: 1; }
+.local-terms p { margin: 24px 0; text-align: center; }
+.local-term-output { overflow: auto; max-height: 68vh; margin-top: 14px; padding: 10px; background: #000; border-radius: 8px; }
+.local-term-output .xterm { width: max-content; }
