@@ -839,10 +839,10 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         "quit" => {
             let state = app.state::<AppState>();
             #[cfg(windows)]
-            if state.service_mode
-                && let Err(e) = winsvc::stop()
-            {
-                warn!("can't stop the Airhand Plus service: {e:#}");
+            if state.service_mode {
+                let handle = app.clone();
+                winsvc::quit(move || handle.exit(0));
+                return;
             }
             let mut sv = state.services.lock().unwrap();
             sv.host = None;

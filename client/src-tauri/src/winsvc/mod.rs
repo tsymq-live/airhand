@@ -4,6 +4,7 @@ pub mod ipc;
 mod service;
 
 static AGENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn is_agent() -> bool {
     AGENT.load(std::sync::atomic::Ordering::Relaxed)
@@ -16,6 +17,7 @@ use anyhow::{Context, Result};
 use tracing::{info, warn};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING,
+    ERROR_SERVICE_CANNOT_ACCEPT_CTRL,
     ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE,
     HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
 };
@@ -293,17 +295,55 @@ pub fn stop() -> Result<()> {
     }
 }
 
+/// Stop the service before closing the tray. Keep the app alive when the stop cannot be confirmed.
+pub fn quit(on_stopped: impl FnOnce() + Send + 'static) {
+    if QUITTING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let result = (|| -> Result<()> {
+            let Some(svc) = open_service(SERVICE_STOP | SERVICE_QUERY_STATUS)? else {
+                return Ok(());
+            };
+            stop_and_wait(&svc, Duration::from_secs(15))
+        })();
+        if let Err(e) = result {
+            warn!("can't confirm that the Airhand Plus service stopped: {e:#}");
+            use windows::Win32::UI::WindowsAndMessaging::{
+                MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+            };
+            let text = HSTRING::from(format!(
+                "Couldn't confirm that the Airhand Plus service stopped. This computer may still be controlled remotely. Try quitting again or stop Airhand Plus in Windows Services.\n\n{e:#}"
+            ));
+            unsafe {
+                MessageBoxW(None, &text, w!("Airhand Plus"), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+            }
+            QUITTING.store(false, std::sync::atomic::Ordering::Release);
+        } else {
+            on_stopped();
+        }
+    });
+}
+
 fn stop_and_wait(svc: &Sc, timeout: Duration) -> Result<()> {
     let mut st = SERVICE_STATUS::default();
-    match unsafe { ControlService(svc.0, SERVICE_CONTROL_STOP, &mut st) } {
-        Err(e) if e.code() == ERROR_SERVICE_NOT_ACTIVE.to_hresult() => return Ok(()),
-        r => r.context("ControlService(STOP)")?,
-    }
+    let mut requested = false;
     let deadline = Instant::now() + timeout;
     loop {
         unsafe { QueryServiceStatus(svc.0, &mut st) }.context("QueryServiceStatus")?;
-        if st.dwCurrentState == SERVICE_STOPPED {
-            return Ok(());
+        match st.dwCurrentState {
+            SERVICE_STOPPED => return Ok(()),
+            SERVICE_START_PENDING | SERVICE_STOP_PENDING => {}
+            _ if !requested => {
+                match unsafe { ControlService(svc.0, SERVICE_CONTROL_STOP, &mut st) } {
+                    Ok(()) => requested = true,
+                    Err(e)
+                        if e.code() == ERROR_SERVICE_NOT_ACTIVE.to_hresult()
+                            || e.code() == ERROR_SERVICE_CANNOT_ACCEPT_CTRL.to_hresult() => {}
+                    Err(e) => return Err(e).context("ControlService(STOP)"),
+                }
+            }
+            _ => {}
         }
         anyhow::ensure!(Instant::now() < deadline, "the service didn't stop in time");
         std::thread::sleep(Duration::from_millis(200));
