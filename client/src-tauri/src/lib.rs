@@ -2743,6 +2743,10 @@ pub fn run() {
     }
     let update_target = update::Target::detect(service_mode);
     let background = std::env::args().skip(1).any(|a| a == BACKGROUND_ARG);
+    #[cfg(windows)]
+    if service_mode && background && !config::settings().autostart {
+        return;
+    }
     let Some(instance) = single_instance::acquire(!background) else {
         return;
     };

@@ -427,56 +427,86 @@ pub(super) async fn create_first_with_retry(name: &str) -> Result<NamedPipeServe
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("can't create {name}")))
 }
 
-pub async fn serve(hub: StatusHub, agent: Agent) {
-    serve_on(pipe_name(my_session()), hub, agent).await
+pub(super) struct Listener {
+    name: String,
+    server: NamedPipeServer,
+    first: Option<NamedPipeServer>,
 }
 
-async fn serve_on(name: String, hub: StatusHub, agent: Agent) {
-    let session = my_session();
-    let mut server = match create_first_with_retry(&name).await {
-        Ok(s) => s,
-        Err(e) => {
-            warn!("the tray can't reach the host: {e:#}");
-            return;
+impl Listener {
+    pub(super) async fn listen(autostart: bool) -> Result<Self> {
+        Self::listen_on(pipe_name(my_session()), autostart).await
+    }
+
+    async fn listen_on(name: String, autostart: bool) -> Result<Self> {
+        let server = create_first_with_retry(&name).await?;
+        info!("listening on {name}");
+        let mut listener = Self {
+            name,
+            server,
+            first: None,
+        };
+        if !autostart {
+            // 托盘每 500 ms 重试一次。服务被单独启动、或者注销时被控端被系统结束又被服务拉起，
+            // 都不能无限等下去。等待期间只监听本地管道。
+            listener.first = Some(
+                tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                    .await
+                    .context("no Airhand tray in this session")?,
+            );
         }
-    };
-    let limit = Arc::new(tokio::sync::Semaphore::new(MAX_IPC_CONNS));
-    info!("listening on {name}");
-    loop {
-        if let Err(e) = server.connect().await {
-            warn!("pipe connect failed: {e}");
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            continue;
+        Ok(listener)
+    }
+
+    async fn accept(&mut self) -> NamedPipeServer {
+        loop {
+            if let Err(e) = self.server.connect().await {
+                warn!("pipe connect failed: {e}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+            // 先开好下一个实例给后面的托盘，再处理这一个
+            let next = loop {
+                match create(&self.name, false) {
+                    Ok(s) => break s,
+                    Err(e) => {
+                        warn!("{e:#}");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            };
+            let client = std::mem::replace(&mut self.server, next);
+            use std::os::windows::io::AsRawHandle;
+            if verify_pipe_client(HANDLE(client.as_raw_handle()), my_session()).is_ok() {
+                return client;
+            }
+            warn!("rejected a pipe client that isn't this session's Airhand tray");
         }
-        let next = loop {
-            match create(&name, false) {
-                Ok(s) => break s,
-                Err(e) => {
-                    warn!("{e:#}");
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+
+    /// 最后一个托盘断开时看最新的开关，而不是进程启动时的 config::settings()。
+    /// 锁屏、睡眠和关掉主窗口不会断开管道；注销、快速关机和托盘进程崩溃会。
+    pub(super) async fn serve(mut self, hub: StatusHub, agent: Agent) {
+        let mut trays = tokio::task::JoinSet::new();
+        let mut next = self.first.take();
+        loop {
+            if let Some(client) = next.take() {
+                if trays.len() < MAX_IPC_CONNS {
+                    trays.spawn(serve_tray(client, hub.clone(), agent.clone()));
                 }
             }
-        };
-        let client = std::mem::replace(&mut server, next);
-        let check = {
-            use std::os::windows::io::AsRawHandle;
-            verify_pipe_client(HANDLE(client.as_raw_handle()), session)
-        };
-        if let Err(e) = check {
-            warn!("rejected unauthorized IPC tray client: {e:#}");
-            continue;
-        }
-        let Ok(permit) = limit.clone().try_acquire_owned() else {
-            warn!("too many concurrent IPC tray connections, rejecting");
-            continue;
-        };
-        let (hub, agent) = (hub.clone(), agent.clone());
-        tokio::spawn(async move {
-            let _permit = permit;
-            if let Err(e) = serve_tray(client, hub, agent).await {
-                debug!("tray disconnected: {e:#}");
+            if trays.is_empty() && !*agent.autostart.borrow() {
+                return;
             }
-        });
+            tokio::select! {
+                result = trays.join_next(), if !trays.is_empty() => {
+                    if let Some(Ok(Err(e))) = result {
+                        debug!("tray disconnected: {e:#}");
+                    }
+                }
+                client = self.accept() => next = Some(client),
+            }
+        }
     }
 }
 

@@ -194,6 +194,12 @@ fn supervise(stop: &Owned, session_changed: &Owned) {
         let console = unsafe { WTSGetActiveConsoleSessionId() };
         if let Some(a) = &agent {
             if a.exited() {
+                let mut code = 0;
+                if unsafe { windows::Win32::System::Threading::GetExitCodeProcess(a.process.0, &mut code) }.is_ok()
+                    && code == super::agent::NO_TRAY as u32
+                {
+                    return;
+                }
                 let ran = a.started.elapsed();
                 warn!(session = a.session, "the host exited after {:.0?}", ran);
                 if ran > Duration::from_secs(60) {
