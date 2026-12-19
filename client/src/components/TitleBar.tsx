@@ -4,7 +4,7 @@ import { api } from "../lib/api";
 import { MAX_VIRTUAL_SESSIONS_PER_HOST, closeTab, fmtCode, lockApp, openVirtualScreen } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
-import { IS_REMOTE_WINDOW, NATIVE_WINDOW_BUTTONS } from "../lib/platform";
+import { IS_REMOTE_WINDOW, NATIVE_WINDOW_BUTTONS, OS } from "../lib/platform";
 import { isDesktop, showGrid, store, useSession, useSessionBadge, useSessionTitle, useStore, type Session } from "../lib/store";
 import { AccountButton } from "./AccountMenu";
 import { ServerIndicator, SettingsButton } from "./AppMenu";
@@ -12,6 +12,7 @@ import {
   IconAppWindow, IconClose, IconEye, IconGrid, IconLock, IconMonitor, IconMonitorPlus, IconPlus,
   IconRefresh, IconTerminal, IconWarn, IconWinClose, IconWinMaximize, IconWinMinimize, IconWinRestore,
 } from "./Icons";
+import remoteIcon from "../assets/remote-window.png";
 import { Logo } from "./Logo";
 
 const DRAG_THRESHOLD = 4;
@@ -49,7 +50,13 @@ export function TitleBar({ maximizable = false }: { maximizable?: boolean }) {
   const canLock = useStore((s) => Boolean(s.settings?.security.appLockEnabled && s.settings?.security.hasLockPassword));
   return (
     <header className={`titlebar ${NATIVE_WINDOW_BUTTONS ? "native-buttons" : ""}`} data-tauri-drag-region="deep">
-      {!NATIVE_WINDOW_BUTTONS && <div className="brand" aria-hidden><Logo size={20} /></div>}
+      {!NATIVE_WINDOW_BUTTONS && (
+        <div className="brand" aria-hidden>
+          {IS_REMOTE_WINDOW && OS === "win" ? (
+            <img src={remoteIcon} alt="" width={20} height={20} draggable={false} />
+          ) : <Logo size={20} />}
+        </div>
+      )}
       <TabStrip />
       <div className="title-actions">
         <BeingControlledBadge />

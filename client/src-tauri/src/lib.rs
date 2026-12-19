@@ -26,6 +26,8 @@ mod popout;
 mod single_instance;
 pub mod status;
 mod sysinfo;
+#[cfg(windows)]
+mod taskbar;
 mod tray;
 #[cfg(target_os = "macos")]
 mod uninstall;
@@ -526,6 +528,8 @@ fn show_remote_window(app: &AppHandle) {
                 if EXITING.load(Ordering::Acquire) {
                     let _ = w.destroy();
                 } else {
+                    #[cfg(windows)]
+                    taskbar::configure_remote(&w);
                     #[cfg(target_os = "macos")]
                     metal::clear_webview_background(&w);
                     let fallback_app = app.clone();
