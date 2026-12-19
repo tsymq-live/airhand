@@ -85,7 +85,21 @@ fn main() {
         }
         _ => {}
     }
-    tauri_build::build()
+    if target.contains("windows") {
+        // Tauri 的默认图标是 32512。远控图标排在它后面，避免替换主程序图标。
+        println!("cargo:rerun-if-changed=icons/remote-window.ico");
+        let windows = tauri_build::WindowsAttributes::new().append_rc_content(
+            r#"32513 ICON "icons/remote-window.ico"
+STRINGTABLE
+BEGIN
+    32514 "Airhand Plus Remote"
+END"#,
+        );
+        tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
+            .expect("build Windows resources");
+    } else {
+        tauri_build::build();
+    }
 }
 
 fn awdl_helper() {
