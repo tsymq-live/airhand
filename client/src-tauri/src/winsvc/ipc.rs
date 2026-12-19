@@ -1036,7 +1036,8 @@ mod tests {
             gate: gate.clone(),
             sync: crate::host::BindingSync::for_test(cmd_tx, gate, hub.clone()),
         };
-        tokio::spawn(serve_on(name.clone(), hub.clone(), agent));
+        let listener = Listener::listen_on(name.clone(), true).await.unwrap();
+        tokio::spawn(listener.serve(hub.clone(), agent));
 
         let pipe = loop {
             match open_pipe(&name, false) {

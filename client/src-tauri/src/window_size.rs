@@ -2,7 +2,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalSize, Window};
+use tauri::{AppHandle, LogicalSize, PhysicalSize, Window};
 
 const DEFAULT: LogicalSize<u32> = LogicalSize::new(960, 620);
 static SIZE: LazyLock<Mutex<(LogicalSize<u32>, bool)>> = LazyLock::new(|| {
