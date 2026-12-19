@@ -277,6 +277,9 @@ fn service_is_mine() -> Result<bool> {
 }
 
 pub fn start() -> Result<()> {
+    if QUITTING.load(std::sync::atomic::Ordering::Acquire) {
+        return Ok(());
+    }
     let svc = open_service(SERVICE_START)?.context("the Airhand Plus service isn't installed")?;
     match unsafe { StartServiceW(svc.0, None) } {
         Err(e) if e.code() == ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => Ok(()),
@@ -527,12 +530,14 @@ fn install() -> Result<()> {
     }
 
     set_run_key(autostart)?;
-    match unsafe { StartServiceW(svc.0, None) } {
-        Err(e) if e.code() == ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => {}
-        r => r.context("StartService")?,
+    if autostart {
+        match unsafe { StartServiceW(svc.0, None) } {
+            Err(e) if e.code() == ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => {}
+            r => r.context("StartService")?,
+        }
     }
     info!(
-        "the Airhand Plus service is installed and running ({}, autostart {})",
+        "the Airhand Plus service is installed ({}, autostart {})",
         exe.display(),
         if autostart { "on" } else { "off" }
     );

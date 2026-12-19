@@ -2,7 +2,7 @@
 ;
 ; 安装方式（tauri.conf.json 的 installMode 为 perMachine）：
 ; * 统一以管理员身份（RequestExecutionLevel admin）为所有用户安装到 Program Files，并安装/更新：
-;   1. Airhand Plus 系统服务（--install，SYSTEM 权限，支持锁屏、登录界面与 UAC 界面控制）；
+;   1. Airhand Plus 系统服务（--install，SYSTEM 权限，支持锁屏、登录界面与 UAC 界面控制；仅在开机自动启动开启时立即启动）；
 ;   2. 虚拟显示器驱动 MttVDD（--install-vdd，SignPath 签名，x64 系统默认安装）；
 ;   3. 虚拟 USB 设备驱动 usbip-win2（--install-usbip，微软 WHCP 签名，Win10 1903+ x64 默认安装）。
 ; * 交互安装采用默认一键流程：不在安装前弹出确认对话框（不显示欢迎页、安装目录页和驱动询问弹窗），
@@ -522,7 +522,7 @@ FunctionEnd
   Pop $0
   ${If} $0 == 0
     StrCpy $AirhandServiceStatus "$(AirhandStatusServiceOk)"
-    DetailPrint "Airhand Plus system service installed and running"
+    DetailPrint "Airhand Plus system service installed"
   ${Else}
     StrCpy $AirhandServiceStatus "$(AirhandStatusFailCode)"
     StrCpy $AirhandHasFailure 1
