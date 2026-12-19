@@ -29,7 +29,7 @@ use super::pipeline::{self, Pipeline};
 use super::{desktop, ending, power, session};
 use crate::clipboard::{self, ClipSync};
 
-enum Event {
+pub(super) enum Event {
     Refresh,
     Clipboard,
 }
