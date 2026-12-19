@@ -122,6 +122,19 @@ fn crop_only((src_w, src_h): (u32, u32), (w, h): (u32, u32)) -> bool {
     src_w >= w && src_h >= h && src_w - w <= 1 && src_h - h <= 1
 }
 
+fn codec_size(codec: Codec, src: (u32, u32), max_short: u16) -> (u32, u32) {
+    let (src_w, src_h) = src;
+    let (w, h) = target_size(src_w, src_h, max_short);
+    let aligned_h = h / 8 * 8;
+    if codec != Codec::AV1 || aligned_h == h || crop_only(src, (w, h)) {
+        return (w, h);
+    }
+    // 竖屏也对齐高度而不是短边。按原图比例取最接近的偶数宽度，不超过原来的上限。
+    let width = src_w as f64 * aligned_h as f64 / src_h as f64;
+    let aligned_w = (width / 2.0).round() as u32 * 2;
+    (aligned_w.clamp(MIN_SIDE, w), aligned_h)
+}
+
 pub fn target_size(src_w: u32, src_h: u32, max_short: u16) -> (u32, u32) {
     if src_w == 0 || src_h == 0 {
         return (64, 64);
@@ -241,11 +254,7 @@ pub fn on_gpu_preference_changed() {
     prewarm();
 }
 
-pub(crate) fn should_retry_probed(
-    retry_at: Option<Instant>,
-    now: Instant,
-    retries: u8,
-) -> bool {
+pub(crate) fn should_retry_probed(retry_at: Option<Instant>, now: Instant, retries: u8) -> bool {
     matches!(retry_at, Some(t) if now >= t && retries < MAX_PROBE_TIMEOUT_RETRIES)
 }
 
@@ -302,7 +311,12 @@ pub fn available_codecs() -> Vec<Codec> {
         }
         let retry_at = (had_timeout && prev_retries < MAX_PROBE_TIMEOUT_RETRIES)
             .then(|| Instant::now() + PROBE_RETRY_DELAY);
-        info!(?list, gpu_gen = cur_gen, retry = retry_at.is_some(), "available codecs");
+        info!(
+            ?list,
+            gpu_gen = cur_gen,
+            retry = retry_at.is_some(),
+            "available codecs"
+        );
         *cache.lock().unwrap_or_else(|e| e.into_inner()) =
             Some((cur_gen, list.clone(), retry_at, prev_retries));
         return list
@@ -330,14 +344,12 @@ pub fn prewarm() {
                     .unwrap()
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                let cached_gen = PROBED
-                    .get()
-                    .and_then(|m| {
-                        m.lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .as_ref()
-                            .map(|(x, ..)| *x)
-                    });
+                let cached_gen = PROBED.get().and_then(|m| {
+                    m.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                        .map(|(x, ..)| *x)
+                });
                 if cached_gen == Some(super::gpu::generation()) {
                     *g = false;
                     break;
@@ -493,12 +505,8 @@ pub(crate) fn run_probe_command(mut cmd: Command, timeout: Duration) -> Result<O
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait()? {
-            let stdout = stdout_rx
-                .and_then(|h| h.join().ok())
-                .unwrap_or_default();
-            let stderr = stderr_rx
-                .and_then(|h| h.join().ok())
-                .unwrap_or_default();
+            let stdout = stdout_rx.and_then(|h| h.join().ok()).unwrap_or_default();
+            let stderr = stderr_rx.and_then(|h| h.join().ok()).unwrap_or_default();
             return Ok(Output {
                 status,
                 stdout,
@@ -671,7 +679,7 @@ impl Encoder {
         let gpu_gen = super::gpu::generation();
         let allow_hw = allow_hw && !super::gpu::is_software();
         let (src_w, src_h) = (frame.width, frame.height);
-        let (w, h) = target_size(src_w, src_h, s.max_short);
+        let size = |codec| codec_size(codec, (src_w, src_h), s.max_short);
         let gpu = frame.gpu.as_ref().filter(|_| allow_gpu);
         #[allow(unused_mut)]
         let mut inner: Option<Box<dyn VideoEncoder>> = None;
@@ -684,12 +692,11 @@ impl Encoder {
                 order.push(Codec::H264);
             }
             for codec in order {
-                if codec != Codec::H264
-                    && (!probed.contains(&codec) || is_codec_blacklisted(codec))
+                if codec != Codec::H264 && (!probed.contains(&codec) || is_codec_blacklisted(codec))
                 {
                     continue;
                 }
-                match hardware_encoder(codec, (w, h), s.fps, kbps, gpu) {
+                match hardware_encoder(codec, size(codec), s.fps, kbps, gpu) {
                     Ok(e) => {
                         inner = Some(e);
                         break;
@@ -709,13 +716,14 @@ impl Encoder {
         let inner = match inner {
             Some(e) => e,
             None => {
+                let (w, h) = size(Codec::H264);
                 Box::new(software::OpenH264Encoder::new(w, h, s.fps, kbps).context("OpenH264")?)
             }
         };
         let gpu = gpu.is_some() && inner.takes_gpu();
         let i = inner.info();
         let took_ms = started.elapsed().as_millis() as u64;
-        info!(encoder = %i.name, hw = i.hardware, gpu, codec = ?i.codec, src_w, src_h, w, h, kbps, took_ms, "encoder created");
+        info!(encoder = %i.name, hw = i.hardware, gpu, codec = ?i.codec, src_w, src_h, w = i.width, h = i.height, kbps, took_ms, "encoder created");
         Ok(Self {
             inner,
             resizers: (0..resize_threads()).map(|_| fir::Resizer::new()).collect(),
@@ -1103,7 +1111,9 @@ pub(crate) fn extract_parameter_sets(codec: Codec, data: &[u8]) -> Option<Vec<u8
         let Some(&hdr) = data.get(hdr_pos) else {
             continue;
         };
-        let nal_end = nals.get(idx + 1).map_or(data.len(), |&(next_sc, _)| next_sc);
+        let nal_end = nals
+            .get(idx + 1)
+            .map_or(data.len(), |&(next_sc, _)| next_sc);
         let nal_type = if hevc { (hdr >> 1) & 0x3f } else { hdr & 0x1f };
         let is_param = if hevc {
             match nal_type {
@@ -1363,7 +1373,9 @@ mod tests {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     #[test]
     fn hardware_all() {
-        let _guard = BLACKLIST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = BLACKLIST_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         for c in available_codecs() {
             match check(c, true) {
                 Some(name) => println!("{c:?}: {name}"),
@@ -1380,7 +1392,14 @@ mod tests {
             (Codec::H265, None, None)
         );
         assert_eq!(
-            parse_probe_args(&s(&["av1", "--luid", "0x0000000100020003", "--vendor", "10de"])).unwrap(),
+            parse_probe_args(&s(&[
+                "av1",
+                "--luid",
+                "0x0000000100020003",
+                "--vendor",
+                "10de"
+            ]))
+            .unwrap(),
             (Codec::AV1, Some(0x0000_0001_0002_0003), Some(0x10de))
         );
         assert_eq!(
@@ -1396,7 +1415,9 @@ mod tests {
 
     #[test]
     fn gpu_preference_switching_clears_blacklist_and_forces_h264() {
-        let _guard = BLACKLIST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = BLACKLIST_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         struct Restore;
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -1436,10 +1457,14 @@ mod tests {
         let ps = extract_parameter_sets(Codec::H265, &hevc).unwrap();
         assert_eq!(ps, &hevc[..20]);
 
-        let missing_pps = [0, 0, 0, 1, 0x40, 0x01, 0, 0, 0, 1, 0x42, 0x01, 0, 0, 0, 1, 0x26, 0x01];
+        let missing_pps = [
+            0, 0, 0, 1, 0x40, 0x01, 0, 0, 0, 1, 0x42, 0x01, 0, 0, 0, 1, 0x26, 0x01,
+        ];
         assert!(extract_parameter_sets(Codec::H265, &missing_pps).is_none());
 
-        let h264 = [0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1, 0x65, 0x88];
+        let h264 = [
+            0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1, 0x65, 0x88,
+        ];
         let ps264 = extract_parameter_sets(Codec::H264, &h264).unwrap();
         assert_eq!(ps264, &h264[..12]);
 
@@ -1452,10 +1477,7 @@ mod tests {
             decide_async_wait(1, 0, 1, false),
             AsyncWaitAction::PullOutput
         );
-        assert_eq!(
-            decide_async_wait(0, 1, 1, false),
-            AsyncWaitAction::PumpMore
-        );
+        assert_eq!(decide_async_wait(0, 1, 1, false), AsyncWaitAction::PumpMore);
         assert_eq!(
             decide_async_wait(0, 1, 1, true),
             AsyncWaitAction::ReturnNoneForMoreInput
@@ -1477,7 +1499,9 @@ mod tests {
 
     #[test]
     fn codec_diagnostics_records_entries_and_blacklist() {
-        let _guard = BLACKLIST_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = BLACKLIST_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         clear_blacklist_for_test();
         if let Some(diag) = DIAGNOSTICS.get() {
             diag.lock().unwrap_or_else(|e| e.into_inner()).clear();
