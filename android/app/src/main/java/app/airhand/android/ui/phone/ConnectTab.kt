@@ -177,8 +177,7 @@ fun ConnectTab(
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
     val termBusyCode = terminals.find { phases[it] is RemoteSession.Phase.Connecting }?.code
     val waitingTerminals = terminals.filter { !it.presented && phases[it] is RemoteSession.Phase.WaitingHost }.associateBy { it.code }
-    val settings by app.settings.flow.collectAsState()
-    val desktopMode = if (settings.preferViewOnly) RemoteSession.Mode.VIEW_ONLY else RemoteSession.Mode.CONTROL
+    val desktopMode = RemoteSession.Mode.CONTROL
 
     LazyColumn(modifier, contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
