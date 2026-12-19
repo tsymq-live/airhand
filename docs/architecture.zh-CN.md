@@ -84,7 +84,7 @@ Linux Wayland 会话通过 `xdg-desktop-portal`（`ScreenCast` + PipeWire + `gst
 
 ## Windows 服务
 
-同一 `airhand-plus.exe` 按参数切换角色（`client/src-tauri/src/winsvc/`）：默认（托盘/控制台）、`--service`（`AirhandPlus` SYSTEM 守护）、`--agent`（控制台会话 SYSTEM 被控端，经 `host/desktop.rs` 切 `Winlogon` 安全桌面，并在 `dxgi/hybrid.rs` 替换 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 解决双显卡 `0x887A0004`）、`--install`、`--stop`/`--uninstall`、`--terminal`（登录用户终端助手）及 `--capture-window`（登录用户[远程应用](#远程应用)窗口采集助手；带 `probe` 参数时只检测支持情况）。托盘与服务经带权限校验的命名管道（`airhand-plus-host-<sid>`、`airhand-plus-clip-<sid>`）通信。物理控制台会话确认握手后会经 `airhand-dock`（`usbip-win2`）接入共用虚拟 USB HID 键鼠，未就绪、无驱动、拦截本机键鼠期间、Unicode 文本与多屏绝对定位则回退带标记 `SendInput`（`host/input/windows.rs`）。
+同一 `airhand-plus.exe` 按参数切换角色（`client/src-tauri/src/winsvc/`）：默认（托盘/控制台）、`--service`（`AirhandPlus` SYSTEM 守护）、`--agent`（控制台会话 SYSTEM 被控端，经 `host/desktop.rs` 切 `Winlogon` 安全桌面，并在 `dxgi/hybrid.rs` 替换 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 解决双显卡 `0x887A0004`）、`--install`、`--stop`/`--uninstall`、`--terminal`（登录用户终端助手）及 `--capture-window`（登录用户[远程应用](#远程应用)窗口采集助手；带 `probe` 参数时只检测支持情况）。托盘与服务经带权限校验的命名管道（`airhand-plus-host-<sid>`、`airhand-plus-clip-<sid>`）通信。关闭开机自动启动时，被控端会等经过校验的托盘连接，并在最后一个托盘断开后正常退出；因此 Windows 快速启动只恢复服务时不会让本机重新开放远程访问。物理控制台会话确认握手后会经 `airhand-dock`（`usbip-win2`）接入共用虚拟 USB HID 键鼠，未就绪、无驱动、拦截本机键鼠期间、Unicode 文本与多屏绝对定位则回退带标记 `SendInput`（`host/input/windows.rs`）。
 
 ### 虚拟显示器、防窥模式、不熄屏
 
