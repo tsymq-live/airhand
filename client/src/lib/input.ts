@@ -1,6 +1,7 @@
 import type { InputEvent, MouseButton, MouseMode, NativeKeyEvent } from "./api";
 import { isPasteKey } from "./files.ts";
 import { pageFullscreen } from "./keyboard-lock.ts";
+import { LocalIme } from "./local-ime.ts";
 import type { HotkeyAction } from "./keyboard-settings.ts";
 
 type Point = Pick<MouseEvent, "clientX" | "clientY">;
@@ -61,6 +62,7 @@ export class RemoteInput {
   readonly cursor: LocalCursor;
   private canvas: HTMLElement;
   private readonly doc: Document | null;
+  private readonly ime?: LocalIme;
   private locate: Locate | null;
   private send: (events: InputEvent[]) => void;
   private connected: () => boolean;
@@ -130,17 +132,19 @@ export class RemoteInput {
   onPaste: ((e: ClipboardEvent) => void) | null = null;
   onReleaseAll: (() => void) | null = null;
 
-  constructor(canvas: HTMLElement, connected: () => boolean, send: (events: InputEvent[]) => void, locate?: Locate) {
+  constructor(canvas: HTMLElement, connected: () => boolean, send: (events: InputEvent[]) => void, locate?: Locate, imeLabel?: string) {
     this.cursor = new LocalCursor(canvas);
     this.canvas = canvas; this.connected = connected; this.send = send;
     this.locate = locate ?? null;
     this.doc = canvas.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+    if (imeLabel && canvas.ownerDocument) this.ime = new LocalIme(canvas, imeLabel, this.abort.signal, text => this.sendText(text));
     this.bind();
   }
 
   get interactive() { return this._interactive; }
   set interactive(v: boolean) {
     this._interactive = v;
+    if (this.ime) { if (!v) this.ime.reset(); this.ime.field.readOnly = !v; }
     if (!v) this.cursor.leave();
     if (!v) {
       this.captionPress = null;
@@ -201,6 +205,7 @@ export class RemoteInput {
   }
 
   reset() {
+    this.ime?.reset();
     this.captionPress = null;
     this.generation++;
     clearTimeout(this.timer);
@@ -226,7 +231,7 @@ export class RemoteInput {
     this.syncCapture();
     this.unlock();
   }
-  dispose() { this.reset(); this.abort.abort(); }
+  dispose() { this.reset(); this.abort.abort(); this.ime?.field.remove(); }
   releaseAll() {
     this.captionPress = null;
     this.cancelEscHold();
@@ -240,7 +245,11 @@ export class RemoteInput {
     this.settleRemoteCursor();
     this.onReleaseAll?.();
   }
-  focus() { this.canvas.focus({ preventScroll: true }); }
+  focus() { (this.ime?.field ?? this.canvas).focus({ preventScroll: true }); }
+  private sendText(text: string) {
+    const chars = Array.from(text.replace(/\r\n/g, "\n").replace(/\n/g, "\r"));
+    for (let i = 0; i < chars.length; i += 1024) this.enqueue([{ type: "text", text: chars.slice(i, i + 1024).join("") }], true);
+  }
   repoint(at?: Point) {
     if (at) this.lastPointer = { clientX: at.clientX, clientY: at.clientY };
     if (!this._interactive || this.relative || this.gamePaused || !this.lastPointer) return;
@@ -584,6 +593,7 @@ export class RemoteInput {
     }, { passive: false });
     on("paste", e => { if (this._interactive) this.onPaste?.(e); });
     on("keydown", e => {
+      if (this.ime?.handles(e)) return;
       if (!this._interactive) {
         this.swallowed.add(physicalCode(e));
         return;
@@ -694,7 +704,8 @@ export class RemoteInput {
       this._focused = true;
       this.syncCapture();
     });
-    on("blur", () => {
+    on("blur", e => {
+      if (this.ime && (e.relatedTarget === this.canvas || e.relatedTarget === this.ime.field)) return;
       if (!this._interactive && !this._focused) return;
       this._focused = false;
       this.syncCapture();

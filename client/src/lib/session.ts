@@ -663,6 +663,7 @@ export class RemoteSession implements GamepadTarget {
         if (this.sid !== null) this.command({ cmd: "input", sid: this.sid, events });
       },
       locate,
+      this.application ? "Remote application" : undefined,
     );
     input.allowGame = !this.application;
     input.onModeChange = () => {

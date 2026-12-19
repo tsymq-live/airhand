@@ -5478,3 +5478,5 @@ input[type="range"].settings-range {
 .local-terms p { margin: 24px 0; text-align: center; }
 .local-term-output { overflow: auto; max-height: 68vh; margin-top: 14px; padding: 10px; background: #000; border-radius: 8px; }
 .local-term-output .xterm { width: max-content; }
+
+.remote-ime { position: absolute; width: 1px; height: 1px; opacity: .01; resize: none; overflow: hidden; z-index: 3; }
