@@ -1765,18 +1765,13 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                 None
             }
             () = &mut upgrade_timer, if !dual_window_open && upgrade_rx.is_none() => {
-                let has_bypass = primary_slot
-                    .as_ref()
-                    .is_some_and(|sl| sl.kind == PathKind::PhysicalBypass)
-                    || alt_slot
-                        .as_ref()
-                        .is_some_and(|sl| sl.kind == PathKind::PhysicalBypass);
-                let missing_bypass = s.link.hub.alt_endpoint().is_some() && !has_bypass;
-                let best_direct_rtt =
-                    effective_direct_rtt_ms(&sel, primary_slot.as_ref(), alt_slot.as_ref());
-                let high_latency = best_direct_rtt.is_some_and(|r| r >= UPGRADE_HIGH_RTT_MS);
-
-                if missing_bypass || high_latency {
+                // A local bypass can terminate on the peer's system/TUN endpoint.
+                // Keep exploring a missing second transport, with bounded backoff.
+                let missing_pair = s.link.hub.alt_endpoint().is_some()
+                    && !matches!((&primary_slot, &alt_slot), (Some(p), Some(a)) if p.kind != a.kind);
+                let best_score = best_direct_score(&sel, primary_slot.as_ref(), alt_slot.as_ref());
+                if missing_pair || best_score.is_none_or(|cost| cost >= UPGRADE_HIGH_RTT_MS) {
+                    debug!(session_id = s.session_id, missing_pair, ?best_score, "retrying direct path exploration");
                     *round += 1;
                     let up_round = *round;
                     let (ans_tx, mut ans_rx) = mpsc::channel::<DirectOffer>(8);
@@ -1873,52 +1868,21 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                         (None, _) => Some(Via::Direct),
                         (_, None) => Some(Via::DirectAlt),
                         (Some(p), Some(a)) => {
-                            let slot_rtt = |via: Via, sl: &ActiveSlot| -> f64 {
-                                sel.rtt(via).unwrap_or_else(|| {
-                                    (sl.conn.rtt().as_secs_f64() * 1000.0).max(0.1)
-                                })
-                            };
-                            let est_rtt = (est_up.conn.rtt().as_secs_f64() * 1000.0).max(0.1);
-                            let media = sel.media();
-                            if media == Via::Direct {
-                                let a_rtt = slot_rtt(Via::DirectAlt, a);
-                                if a.kind != PathKind::PhysicalBypass
-                                    || est_up.kind == PathKind::PhysicalBypass
-                                    || est_rtt + 25.0 < a_rtt
-                                {
-                                    Some(Via::DirectAlt)
-                                } else {
-                                    None
-                                }
-                            } else if media == Via::DirectAlt {
-                                let p_rtt = slot_rtt(Via::Direct, p);
-                                if p.kind != PathKind::PhysicalBypass
-                                    || est_up.kind == PathKind::PhysicalBypass
-                                    || est_rtt + 25.0 < p_rtt
-                                {
-                                    Some(Via::Direct)
-                                } else {
-                                    None
-                                }
+                            // The controller has already qualified this candidate. Replace
+                            // its closed counterpart first, otherwise protect live media.
+                            let via = if p.conn.close_reason().is_some() {
+                                Via::Direct
+                            } else if a.conn.close_reason().is_some() {
+                                Via::DirectAlt
                             } else {
-                                let p_eff = slot_rtt(Via::Direct, p)
-                                    - if p.kind == PathKind::PhysicalBypass {
-                                        30.0
-                                    } else {
-                                        0.0
-                                    };
-                                let a_eff = slot_rtt(Via::DirectAlt, a)
-                                    - if a.kind == PathKind::PhysicalBypass {
-                                        30.0
-                                    } else {
-                                        0.0
-                                    };
-                                if p_eff >= a_eff {
-                                    Some(Via::Direct)
-                                } else {
-                                    Some(Via::DirectAlt)
+                                match sel.media() {
+                                    Via::Direct => Via::DirectAlt,
+                                    Via::DirectAlt => Via::Direct,
+                                    Via::Relay if slot_cost(&sel, Via::Direct, p) >= slot_cost(&sel, Via::DirectAlt, a) => Via::Direct,
+                                    Via::Relay => Via::DirectAlt,
                                 }
-                            }
+                            };
+                            Some(via)
                         }
                     };
                     if let Some(via) = target_via {
@@ -2054,17 +2018,10 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                     );
                 }
 
-                let has_bypass_now = primary_slot
-                    .as_ref()
-                    .is_some_and(|sl| sl.kind == PathKind::PhysicalBypass)
-                    || alt_slot
-                        .as_ref()
-                        .is_some_and(|sl| sl.kind == PathKind::PhysicalBypass);
-                let best_direct_rtt_now =
-                    effective_direct_rtt_ms(&sel, primary_slot.as_ref(), alt_slot.as_ref());
                 if attached
-                    && has_bypass_now
-                    && best_direct_rtt_now.is_some_and(|r| r < UPGRADE_HIGH_RTT_MS)
+                    && primary_slot.is_some() && alt_slot.is_some()
+                    && best_direct_score(&sel, primary_slot.as_ref(), alt_slot.as_ref())
+                        .is_some_and(|cost| cost < UPGRADE_HIGH_RTT_MS)
                 {
                     upgrade_step = 0;
                 } else {
@@ -2245,16 +2202,6 @@ fn save_best_host_hint(
     primary_slot: Option<&ActiveSlot>,
     alt_slot: Option<&ActiveSlot>,
 ) {
-    let slot_score = |via: Via, sl: &ActiveSlot| -> f64 {
-        let rtt = sel
-            .rtt(via)
-            .unwrap_or_else(|| (sl.conn.rtt().as_secs_f64() * 1000.0).max(0.1));
-        rtt - if sl.kind == PathKind::PhysicalBypass {
-            30.0
-        } else {
-            0.0
-        }
-    };
     let chosen = match sel.media() {
         Via::Direct => primary_slot
             .map(|sl| (Via::Direct, sl))
@@ -2264,7 +2211,7 @@ fn save_best_host_hint(
             .or_else(|| primary_slot.map(|sl| (Via::Direct, sl))),
         Via::Relay => match (primary_slot, alt_slot) {
             (Some(p), Some(a)) => {
-                if slot_score(Via::Direct, p) <= slot_score(Via::DirectAlt, a) {
+                if slot_cost(sel, Via::Direct, p) <= slot_cost(sel, Via::DirectAlt, a) {
                     Some((Via::Direct, p))
                 } else {
                     Some((Via::DirectAlt, a))
@@ -2286,18 +2233,19 @@ fn save_best_host_hint(
     }
 }
 
-fn effective_direct_rtt_ms(
+fn slot_cost(sel: &Selector, via: Via, slot: &ActiveSlot) -> f64 {
+    sel.score_ms(via, Instant::now())
+        .unwrap_or_else(|| super::select::connection_score(&slot.conn))
+}
+
+fn best_direct_score(
     sel: &Selector,
-    primary_slot: Option<&ActiveSlot>,
-    alt_slot: Option<&ActiveSlot>,
+    primary: Option<&ActiveSlot>,
+    alt: Option<&ActiveSlot>,
 ) -> Option<f64> {
-    let p_rtt = sel
-        .rtt(Via::Direct)
-        .or_else(|| primary_slot.map(|sl| (sl.conn.rtt().as_secs_f64() * 1000.0).max(0.1)));
-    let a_rtt = sel
-        .rtt(Via::DirectAlt)
-        .or_else(|| alt_slot.map(|sl| (sl.conn.rtt().as_secs_f64() * 1000.0).max(0.1)));
-    [p_rtt, a_rtt].into_iter().flatten().reduce(f64::min)
+    [primary.map(|p| slot_cost(sel, Via::Direct, p)),
+     alt.map(|a| slot_cost(sel, Via::DirectAlt, a))]
+        .into_iter().flatten().reduce(f64::min)
 }
 
 fn update_host_debug(

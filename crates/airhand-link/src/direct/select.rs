@@ -10,11 +10,11 @@ pub const PROBE_EVERY: Duration = Duration::from_millis(250);
 pub const SAMPLES: usize = 40;
 const MIN_SAMPLES: usize = 3;
 pub const PREFER_DIRECT_MS: f64 = 2.0;
-const PREFER_BYPASS_MS: f64 = 25.0;
+const PREFER_BYPASS_MS: f64 = PREFER_DIRECT_MS + 0.5;
 const QUEUE_TOLERANCE_MS: f64 = 40.0;
 const QUEUE_WEIGHT: f64 = 1.25;
 const EWMA_ALPHA: f64 = 0.25;
-const LOSS_FREE_THRESHOLD: f64 = 0.05;
+const LOSS_FREE_THRESHOLD: f64 = 0.01;
 const LOSS_PENALTY_SCALE: f64 = 1500.0;
 const PROBE_WINDOW: usize = 20;
 const MIN_LOSS_SAMPLES: usize = 6;
@@ -22,6 +22,21 @@ pub const SWITCH_AFTER: Duration = Duration::from_secs(2);
 pub const SWITCH_BACK_AFTER: Duration = Duration::from_secs(3);
 pub const HOLD_AFTER_LOSS: Duration = Duration::from_secs(5);
 const HOLD_AFTER_CONGESTION: Duration = Duration::from_secs(8);
+
+fn loss_penalty(rate: f64) -> f64 {
+    (rate - LOSS_FREE_THRESHOLD).max(0.0) * LOSS_PENALTY_SCALE
+}
+
+// Before application probes are available, compare QUIC handshakes on the same scale.
+pub(super) fn connection_score(conn: &quinn::Connection) -> f64 {
+    let path = conn.stats().path;
+    let loss = if path.sent_packets >= MIN_LOSS_SAMPLES as u64 {
+        path.lost_packets as f64 / path.sent_packets as f64
+    } else {
+        0.0
+    };
+    (path.rtt.as_secs_f64() * 1000.0).max(0.1) + loss_penalty(loss)
+}
 
 pub fn dead_after(rtt_ms: Option<f64>) -> Duration {
     let secs = rtt_ms
@@ -143,13 +158,9 @@ impl Path {
         let cur_r = self.ewma_rtt.unwrap_or(min_r);
         let queue_r = (cur_r - min_r).max(0.0);
         let excess_queue = (queue_r - QUEUE_TOLERANCE_MS).max(0.0);
-        let loss = self.loss_rate();
-        let loss_penalty = if loss > LOSS_FREE_THRESHOLD {
-            (loss - LOSS_FREE_THRESHOLD) * LOSS_PENALTY_SCALE
-        } else {
-            0.0
-        };
-        Some(min_r + excess_queue * QUEUE_WEIGHT + loss_penalty)
+        // Include moderate persistent queueing without switching on every transient burst.
+        let queue = queue_r.min(QUEUE_TOLERANCE_MS) * 0.075 + excess_queue * QUEUE_WEIGHT;
+        Some(min_r + queue + loss_penalty(self.loss_rate()))
     }
 
     fn alive(&self, now: Instant) -> bool {
@@ -459,6 +470,44 @@ impl Selector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_mode_ranks_quality_before_interface_and_reacts_to_moderate_loss() {
+        let mut s = Selector::default();
+        s.set_path_kind(Via::Direct, PathKind::PhysicalBypass);
+        s.set_path_kind(Via::DirectAlt, PathKind::System);
+        let mut now = Instant::now();
+        for t in 1..=60 {
+            now += PROBE_EVERY;
+            s.sample(Via::Relay, 596.0, now);
+            s.sample(Via::Direct, 32.0, now);
+            s.on_probe_sent(Via::DirectAlt, t, now);
+            if t <= 20 || t % 20 != 1 {
+                s.on_probe_echo(Via::DirectAlt, t, 15.0, now);
+            }
+            s.decide(now);
+            if t == 20 {
+                assert_eq!(s.media(), Via::DirectAlt);
+            }
+        }
+        assert_eq!(s.media(), Via::Direct);
+    }
+
+    #[test]
+    fn slow_cross_pair_loses_to_relay_then_new_fast_direct() {
+        let mut s = Selector::default();
+        let mut now = Instant::now();
+        s.set_path_kind(Via::Direct, PathKind::PhysicalBypass);
+        run(&mut s, &mut now, 8, Some(596.0), Some(1156.0));
+        assert_eq!(s.media(), Via::Relay);
+        for _ in 0..6 {
+            now += PROBE_EVERY;
+            s.sample(Via::DirectAlt, 15.0, now);
+            s.sample(Via::Relay, 596.0, now);
+            s.decide(now);
+        }
+        assert_eq!(s.media(), Via::DirectAlt);
+    }
 
     fn run(
         s: &mut Selector,
