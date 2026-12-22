@@ -140,6 +140,7 @@ pub enum Request {
         width: u32,
         height: u32,
         scale: Option<u16>,
+        position: Option<u8>,
     },
     Terminal(TermRequest),
     UnlockPin(String),
@@ -808,6 +809,7 @@ mod tests {
                 width: 1920,
                 height: 1080,
                 scale: None,
+                position: None,
             }),
             ..admitted(Admission::Known)
         });
@@ -826,6 +828,7 @@ mod tests {
                 width: 1920,
                 height: 1080,
                 scale: None,
+                position: None,
             },
             ControllerMsg::Camera { generation: 1 },
             ControllerMsg::Mic { enabled: true },

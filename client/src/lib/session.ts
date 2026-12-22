@@ -274,6 +274,7 @@ export class RemoteSession implements GamepadTarget {
   virtualDisplayWanted = false;
   virtualWidth = 0;
   virtualHeight = 0;
+  virtualPosition = 0;
   virtualScale = 0;
   private virtualScaleTouched = false;
   readonly initialVirtualDisplay: boolean;
@@ -407,6 +408,7 @@ export class RemoteSession implements GamepadTarget {
     this.hostMuteWanted = !locked && this.autoHostMute;
     this.autoPrivacy = p?.autoPrivacy;
     this.privacyWanted = !locked && this.privacyOnConnect;
+    this.virtualPosition = extra?.virtualDisplay?.position ?? 0;
     const scale = extra?.virtualDisplay?.scale ?? p?.virtualScale;
     if (scale !== undefined && VIRTUAL_SCALES.includes(scale)) {
       this.virtualScale = scale;
@@ -793,6 +795,7 @@ export class RemoteSession implements GamepadTarget {
                   on: true,
                   width: this.virtualWidth,
                   height: this.virtualHeight,
+                  ...(this.virtualPosition ? { position: this.virtualPosition } : {}),
                   ...(this.virtualScale ? { scale: this.virtualScale } : {}),
                 },
               }
@@ -1888,6 +1891,7 @@ export class RemoteSession implements GamepadTarget {
     if (this.sid === null || this.virtualDisplayState === null) return;
     this.command({
       cmd: "virtualDisplay", sid: this.sid, on, width: this.virtualWidth, height: this.virtualHeight,
+      ...(on && this.virtualPosition ? { position: this.virtualPosition } : {}),
       ...(on && this.virtualScale ? { scale: this.virtualScale } : {}),
     });
     this.virtualDisplayState = on ? "starting" : "off";
@@ -1971,6 +1975,13 @@ export class RemoteSession implements GamepadTarget {
     if (this.hostPlatform !== "windows" || !version) return false;
     const [, major, minor, patch] = version.map(Number);
     return major > 0 || minor > 6 || (minor === 6 && patch >= 12);
+  }
+
+  setVirtualPosition(position: number) {
+    if (this.viewOnly || this.application || ![0, 1, 2, 3, 4].includes(position)) return;
+    this.virtualPosition = position;
+    if (this.virtualDisplayWanted || this.virtualDisplayState === "on") this.sendVirtualDisplay(true);
+    this.emit();
   }
 
   setVirtualScale(scale: number) {

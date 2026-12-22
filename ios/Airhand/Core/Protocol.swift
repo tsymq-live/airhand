@@ -96,8 +96,9 @@ enum Commands {
     static func hostMute(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("hostMute", sid); c["on"] = on; return c }
     static func mic(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("mic", sid); c["enabled"] = on; return c }
     static func privacy(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("privacy", sid); c["on"] = on; return c }
-    static func virtualDisplay(_ sid: UInt32, on: Bool, width: Int = 0, height: Int = 0, scale: Int = 0) -> JSON {
+    static func virtualDisplay(_ sid: UInt32, on: Bool, width: Int = 0, height: Int = 0, scale: Int = 0, position: Int = 0) -> JSON {
         var c = cmd("virtualDisplay", sid)
+        if on && position > 0 { c["position"] = position }
         if on && scale > 0 { c["scale"] = scale }
         c["on"] = on
         c["width"] = width

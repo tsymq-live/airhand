@@ -103,6 +103,7 @@
   "play_audio_desc": "Enable sound on connect",
   "av_sync": "A/V sync",
   "av_sync_desc": "Align video with audio playback (adds input latency)",
+  "virtual_position": "Display position",
   "virtual_scale": "Display scaling",
   "auto_privacy": "Start privacy mode automatically",
   "auto_privacy_hint": "Applies the next time you connect to this device",

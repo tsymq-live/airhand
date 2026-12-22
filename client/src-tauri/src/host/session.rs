@@ -1172,13 +1172,13 @@ impl Platform for Desktop {
                 self.screens.set_privacy(on);
                 self.sync_annotations(false)?;
             }
-            Request::VirtualDisplay { on, width, height, scale } => {
+            Request::VirtualDisplay { on, width, height, scale, position } => {
                 self.presence.confirmed(self.session_id, true);
                 if !on {
                     self.auto_switched_virtual = None;
                 }
                 self.virtual_sent = None;
-                self.screens.set_virtual_display(on, width, height, scale);
+                self.screens.set_virtual_display(on, width, height, scale, position);
             }
             Request::Terminal(_) | Request::Application(_) | Request::ResizeApplication { .. } => {}
             Request::Mic(enabled) => {

@@ -443,6 +443,7 @@ export default {
   "virtual.starting": "正在创建虚拟屏幕并切换画面…",
   "virtual.on": "已开启（{w}×{h}），画面已切换",
   "virtual.onAuto": "已开启，画面已切换",
+  "virtual.position": "扩展屏方向",
   "virtual.scale": "Windows 虚拟屏缩放",
   "virtual.inherit": "跟随主屏",
   "virtual.scaleHint": "调整远端文字和应用大小，需被控端支持。",

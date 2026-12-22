@@ -447,6 +447,7 @@ const en: Record<MsgKey, Msg> = {
   "virtual.starting": "Creating virtual display…",
   "virtual.on": "Active ({w}×{h}), view switched",
   "virtual.onAuto": "Active, view switched",
+  "virtual.position": "Display position",
   "virtual.scale": "Windows display scale",
   "virtual.inherit": "Match primary",
   "virtual.scaleHint": "Changes remote text and app sizes. Requires host support.",

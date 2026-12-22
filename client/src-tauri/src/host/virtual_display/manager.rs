@@ -54,7 +54,7 @@ fn run() {
     let mut vdd_path_leased = false;
     loop {
         let now = Instant::now();
-        let (privacy, sessions, capture, stopping, slot_reqs, slot_gens, scales, screen, usable, live) = {
+        let (privacy, sessions, capture, stopping, slot_reqs, slot_gens, scales, positions, screen, usable, live) = {
             let w = HUB.wants.lock().unwrap();
             let (slot_reqs, slot_gens) = if w.stopping {
                 (BTreeMap::new(), BTreeMap::new())
@@ -73,6 +73,9 @@ fn run() {
                 slot_gens,
                 w.virtuals.values().chain(w.linger_virtual.iter())
                     .filter_map(|sv| sv.scale.map(|scale| (sv.req_gen, scale)))
+                    .collect::<HashMap<_, _>>(),
+                w.virtuals.values().chain(w.linger_virtual.iter())
+                    .filter_map(|sv| sv.position.map(|side| (sv.req_gen, side)))
                     .collect::<HashMap<_, _>>(),
                 w.wants_saver(now),
                 w.usable,
@@ -290,6 +293,10 @@ fn run() {
                                 }
                             }
                             if last_slot_gen.get(&slot) != Some(&req_gen) {
+                                if !privacy && let Some(&side) = positions.get(&req_gen)
+                                    && let Err(err) = topology::position_virtual(gdi_name, side) {
+                                    warn!(slot, "keeping Windows display position: {err:#}");
+                                }
                                 scale_errors.remove(&slot);
                                 let manual = scales.get(&req_gen).copied();
                                 if let Some(scale) = manual.or(primary_scale)

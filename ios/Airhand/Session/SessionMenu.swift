@@ -448,6 +448,13 @@ struct VirtualDisplayPage: View {
                     .disabled(!s.usable)
                 }
                 if s.usable {
+                    Picker(L.t("virtual_position"), selection: Binding(get: { session.virtualPosition }, set: { session.setVirtualPosition($0) })) {
+                        Text(L.t("virtual_auto")).tag(0)
+                        Text("←").tag(1)
+                        Text("→").tag(2)
+                        Text("↑").tag(3)
+                        Text("↓").tag(4)
+                    }
                     if session.os == .windows {
                         Picker(L.t("virtual_scale"), selection: Binding(get: { session.virtualScale }, set: { session.setVirtualScale($0) })) {
                             ForEach([0, 100, 125, 150, 175, 200], id: \.self) { value in

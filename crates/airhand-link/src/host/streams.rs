@@ -237,8 +237,8 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Camera { generation } => Request::Camera(generation),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
-        ControllerMsg::VirtualDisplay { on, width, height, scale } => {
-            Request::VirtualDisplay { on, width, height, scale }
+        ControllerMsg::VirtualDisplay { on, width, height, scale, position } => {
+            Request::VirtualDisplay { on, width, height, scale, position }
         }
         ControllerMsg::UnlockPin { pin } => {
             if airhand_proto::session::valid_unlock_pin(&pin) {

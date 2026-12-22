@@ -179,3 +179,16 @@ int ah_vd_mirror(uint32_t display, uint32_t of) {
     }
     return CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
 }
+
+int ah_vd_move(CGDirectDisplayID display, int32_t x, int32_t y) {
+    if (CGDisplayIsMain(display) || CGDisplayIsInMirrorSet(display)) return kCGErrorIllegalArgument;
+    CGDisplayConfigRef config = NULL;
+    CGError err = CGBeginDisplayConfiguration(&config);
+    if (err) return err;
+    err = CGConfigureDisplayOrigin(config, display, x, y);
+    if (err) {
+        CGCancelDisplayConfiguration(config);
+        return err;
+    }
+    return CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+}

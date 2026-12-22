@@ -1702,6 +1702,14 @@ private fun VirtualDisplaySection(session: RemoteSession) {
     if (s.usable) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp)) {
             val host by session.hello.collectAsState()
+            val side by session.virtualPosition.collectAsState()
+            Text(stringResource(R.string.virtual_position), style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(stringResource(R.string.virtual_auto), "←", "→", "↑", "↓").forEachIndexed { i, label ->
+                    FilterChip(selected = side == i, onClick = { session.setVirtualPosition(i) },
+                        enabled = s != VirtualDisplayState.STARTING, label = { Text(label) })
+                }
+            }
             if (host?.platform == OsKind.WINDOWS) {
                 val scale by session.virtualScale.collectAsState()
                 Text(stringResource(R.string.virtual_scale), style = MaterialTheme.typography.titleSmall)

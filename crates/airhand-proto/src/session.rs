@@ -348,6 +348,10 @@ pub struct VirtualDisplayConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[n(3)]
     pub scale: Option<u16>,
+    /// Optional desktop edge: 1 left, 2 right, 3 above, 4 below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(4)]
+    pub position: Option<u8>,
 }
 
 impl VirtualDisplayConfig {
@@ -364,6 +368,7 @@ impl VirtualDisplayConfig {
             on: self.on,
             width,
             height,
+            position: self.position.filter(|p| (1..=4).contains(p)),
             scale: self.scale.filter(|v| matches!(*v, 100 | 125 | 150 | 175 | 200)),
         }
     }
@@ -872,6 +877,8 @@ pub enum ControllerMsg {
         height: u32,
         #[n(3)]
         scale: Option<u16>,
+        #[n(4)]
+        position: Option<u8>,
     },
     #[n(12)]
     UnlockPin {
@@ -1715,6 +1722,7 @@ mod tests {
                 width: 0,
                 height: 1080,
                 scale: None,
+                position: None,
             }
             .sanitized(),
             VirtualDisplayConfig {
@@ -1722,6 +1730,7 @@ mod tests {
                 width: 0,
                 height: 0,
                 scale: None,
+                position: None,
             }
         );
         assert_eq!(
@@ -1730,6 +1739,7 @@ mod tests {
                 width: 301,
                 height: 9999,
                 scale: None,
+                position: None,
             }
             .resolution(),
             Some((VIRTUAL_MIN_WIDTH, VIRTUAL_MAX_HEIGHT))
@@ -1740,6 +1750,7 @@ mod tests {
                 width: 1921,
                 height: 1081,
                 scale: None,
+                position: None,
             }
             .resolution(),
             Some((1920, 1080))
@@ -1770,6 +1781,7 @@ mod tests {
             width: 2560,
             height: 1440,
             scale: None,
+            position: None,
         };
         assert_eq!(ctl.lane(), SessionLane::Control);
         let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&ctl).unwrap()).unwrap();
@@ -1780,6 +1792,7 @@ mod tests {
                 width: 2560,
                 height: 1440,
                 scale: None,
+                position: None,
             }
         ));
 

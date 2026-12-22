@@ -810,11 +810,16 @@ fn stream_reports_and_quality_keep_their_wire_encoding() {
 #[test]
 fn virtual_display_layout() {
     golden(
+        VirtualDisplayConfig { on: true, position: Some(3), ..Default::default() },
+        "85f50000f603",
+    );
+    golden(
         VirtualDisplayConfig {
             on: true,
             width: 0,
             height: 0,
             scale: Some(150),
+            position: None,
         },
         "84f500001896",
     );
@@ -824,6 +829,7 @@ fn virtual_display_layout() {
             width: 1920,
             height: 1080,
             scale: Some(125),
+            position: None,
         },
         "820b84f5190780190438187d",
     );
@@ -833,6 +839,7 @@ fn virtual_display_layout() {
             width: 0,
             height: 0,
             scale: None,
+            position: None,
         },
         "83f40000",
     );
@@ -842,6 +849,7 @@ fn virtual_display_layout() {
             width: 0,
             height: 0,
             scale: None,
+            position: None,
         },
         "83f50000",
     );
@@ -851,6 +859,7 @@ fn virtual_display_layout() {
             width: 2560,
             height: 1440,
             scale: None,
+            position: None,
         },
         "83f5190a001905a0",
     );
@@ -880,6 +889,7 @@ fn virtual_display_layout() {
             width: 1920,
             height: 1080,
             scale: None,
+            position: None,
         },
         "820b83f5190780190438",
     );
@@ -889,6 +899,7 @@ fn virtual_display_layout() {
             width: 0,
             height: 0,
             scale: None,
+            position: None,
         },
         "820b83f40000",
     );
@@ -910,6 +921,7 @@ fn virtual_display_layout() {
             width: 1920,
             height: 1080,
             scale: None,
+            position: None,
         }),
         ..intro_none.clone()
     };

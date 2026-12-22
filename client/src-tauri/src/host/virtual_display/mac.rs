@@ -546,7 +546,12 @@ impl Filling {
     }
 }
 
+unsafe extern "C" {
+    fn ah_vd_move(display: CGDirectDisplayID, x: i32, y: i32) -> i32;
+}
+
 struct CustomDisplay {
+    positioned: Option<u64>,
     display: VirtualDisplay,
     requested: Option<(u32, u32)>,
     _running: power::Running,
@@ -633,7 +638,7 @@ fn run() {
             lid::closed();
         }
         let can = curtain::usable();
-        let (sessions, connected, ready, stopping, privacy, slot_reqs, slot_gens) = {
+        let (sessions, connected, ready, stopping, privacy, slot_reqs, slot_gens, positions) = {
             let mut w = HUB.wants.lock().unwrap();
             if w.curtain != can {
                 w.curtain = can;
@@ -656,6 +661,9 @@ fn run() {
                 privacy,
                 slot_reqs,
                 slot_gens,
+                w.virtuals.values().chain(w.linger_virtual.iter())
+                    .filter_map(|sv| sv.position.map(|side| (sv.req_gen, side)))
+                    .collect::<HashMap<_, _>>(),
             )
         };
         let layout = (lid, CGMainDisplayID());
@@ -724,6 +732,7 @@ fn run() {
                     custom.insert(
                         slot,
                         CustomDisplay {
+                            positioned: None,
                             display: vd,
                             requested: req_res,
                             _running: power::keep_running(),
@@ -735,6 +744,23 @@ fn run() {
                     warn!(slot, "{e:#}");
                     fail_virtual_slot(slot, crate::host::capture::wire_detail(&e));
                 }
+            }
+        }
+        for (&slot, c) in &mut custom {
+            let Some(&generation) = slot_gens.get(&slot) else { continue };
+            let Some(&side) = positions.get(&generation) else { continue };
+            let id = c.display.id;
+            if c.positioned == Some(generation) || !online.contains(&id) || privacy { continue; }
+            let others: Vec<_> = online.iter().copied().filter(|&d| d != id && !CGDisplayIsAsleep(d))
+                .map(|d| {
+                    let r = CGDisplayBounds(d);
+                    (r.origin.x as i32, r.origin.y as i32, r.size.width as i32, r.size.height as i32)
+                }).collect();
+            let size = CGDisplayBounds(id).size;
+            if let Some((x,y)) = super::layout::origin(side,(size.width as i32,size.height as i32),&others) {
+                let err = unsafe { ah_vd_move(id,x,y) };
+                if err != 0 { warn!(slot,err,"keeping macOS display position"); }
+                c.positioned = Some(generation);
             }
         }
         let next_active: BTreeMap<usize, ActiveVirtual> = custom

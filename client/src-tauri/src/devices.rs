@@ -121,6 +121,7 @@ impl DevicePrefs {
                     width: w,
                     height: h,
                     scale: None,
+                    position: None,
                 }
                 .sanitized();
                 (Some(s.width), Some(s.height))

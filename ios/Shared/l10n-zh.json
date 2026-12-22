@@ -103,6 +103,7 @@
   "play_audio_desc": "连接后自动开启声音",
   "av_sync": "音画同步",
   "av_sync_desc": "对齐音视频（观影用，会增加输入延迟）",
+  "virtual_position": "扩展屏方向",
   "virtual_scale": "显示缩放",
   "auto_privacy": "连接时自动防窥",
   "auto_privacy_hint": "仅影响下次连接此设备",

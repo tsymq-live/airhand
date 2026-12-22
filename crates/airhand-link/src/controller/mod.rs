@@ -171,6 +171,7 @@ pub enum Command {
         height: u32,
         #[serde(default)]
         scale: Option<u16>,
+        position: Option<u8>,
     },
     UnlockPin {
         sid: u32,
@@ -1098,7 +1099,8 @@ impl ControllerService {
                 width,
                 height,
                 scale,
-            } => (sid, ControllerMsg::VirtualDisplay { on, width, height, scale }),
+                position,
+            } => (sid, ControllerMsg::VirtualDisplay { on, width, height, scale, position }),
             Command::UnlockPin { sid, pin } => {
                 if !airhand_proto::session::valid_unlock_pin(&pin) {
                     warn!(sid, len = pin.len(), "ignoring an invalid unlock PIN");
