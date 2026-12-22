@@ -671,6 +671,7 @@ export class RemoteSession implements GamepadTarget {
       this.emit();
     };
     input.shouldSwapCtrlCommand = () => this.hostPlatform === "mac" && this.swapCtrlCommand;
+    input.shouldSyncCapsLock = () => this.hostPlatform === "windows" && !this.application;
     input.resolveKeyMap = () =>
       buildModifierMap({
         localIsMac: OS === "mac",

@@ -105,7 +105,6 @@ fn scan_codes(
 }
 
 /// 本批按键都是成对嵌套的。只注入了一部分时，倒序补松开，不重放文字。
-#[cfg(test)]
 fn send_keys(batch: &[INPUT], mut inject: impl FnMut(&[INPUT]) -> usize) {
     let n = inject(batch);
     if n == 0 || n == batch.len() {
@@ -126,7 +125,8 @@ fn send_keys(batch: &[INPUT], mut inject: impl FnMut(&[INPUT]) -> usize) {
     }
 }
 
-pub(super) fn encode<'a>(
+/// VMware 必须在复核焦点后立即整批注入。普通窗口交回原有 Unicode 路径。
+pub(super) fn prepare_text<'a>(
     text: &str,
     mut held: impl Iterator<Item = &'a Control>,
 ) -> Option<Vec<INPUT>> {
@@ -162,7 +162,8 @@ pub(super) fn encode<'a>(
     {
         return None;
     }
-    Some(batch)
+    send_keys(&batch, |keys| super::send(None, keys));
+    None
 }
 
 #[cfg(test)]

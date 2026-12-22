@@ -1,5 +1,7 @@
 package app.airhand.android.ui.tv
 
+import app.airhand.android.ui.PROJECT_URL
+import app.airhand.android.ui.openProjectPage
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent as AndroidKeyEvent
@@ -733,6 +735,7 @@ private fun TvSettings(focusUpdate: Boolean, onBack: () -> Unit) {
             stringResource(R.string.version_value, app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "", Native.protocolVersion()),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        TvKey("GitHub · $PROJECT_URL", wide = true) { openProjectPage(ctx) }
     }
 
     tvAuthMode?.let { mode ->

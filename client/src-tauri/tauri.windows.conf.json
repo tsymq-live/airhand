@@ -1,7 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBuildCommand": "node scripts/fetch-conpty.mjs && npm run build",
+    "beforeBundleCommand": "node scripts/fetch-conpty.mjs"
+  },
   "bundle": {
     "resources": {
+      "windows/conpty": "conpty",
       "windows/vdd/MttVDD.inf": "vdd/MttVDD.inf",
       "windows/vdd/mttvdd.cat": "vdd/mttvdd.cat",
       "windows/vdd/MttVDD.dll": "vdd/MttVDD.dll",

@@ -249,6 +249,7 @@ test("弹出窗口：一个显示器放到单独的窗口里，主窗口拼剩�
   const p = fakePopout(1920, 1080);
   s.attachPopout("B", p);
   assert.equal(s.isPopped(1), true);
+  assert.equal(s.popouts.get("B").input.shouldSyncCapsLock(), true, "握手之后打开的窗口也同步 Caps Lock");
   assert.equal(s.canPopOut(0), false, "主窗口里只剩 A 了");
   assert.deepEqual(added.at(-1), [1, p]);
   assert.equal(s.canvases[1].home, p);
@@ -1210,6 +1211,7 @@ test("构造函数按 saved.prefs 恢复所有单设备配置；用户改设置�
     mouse: "desktop",
     swapCtrlCommand: true,
     privacy: true,
+    autoHostMute: false,
     audio: false,
     avSync: true,
     mic: true,
@@ -2074,7 +2076,7 @@ test("Wayland 提示按是否已有显示器区分阻断与次级，且 Linux mi
   assert.deepEqual(plain(s.toolbarNotices), []);
 });
 
-test("远程应用模式禁用音频、防窥、虚拟屏、剪贴板、手柄与游戏鼠标，并完整保留设备原偏好", async () => {
+test("远程应用模式禁用音频、防窥、虚拟屏、手柄与游戏鼠标，并完整保留设备原偏好", async () => {
   const r = createRealSession(
     {
       prefs: {
@@ -2093,7 +2095,7 @@ test("远程应用模式禁用音频、防窥、虚拟屏、剪贴板、手柄�
   assert.equal(s.application, true);
   assert.equal(s.viewOnly, false);
   assert.equal(s.canCaptureKeyboard, false);
-  assert.equal(s.clipboardSync, false);
+  assert.equal(s.clipboardSync, true);
   assert.equal(s.gamepadEnabled, false);
   assert.equal(s.privacyWanted, false);
   assert.equal(s.virtualDisplayWanted, false);

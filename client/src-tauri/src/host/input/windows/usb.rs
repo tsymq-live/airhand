@@ -96,7 +96,7 @@ mod tests {
     #[test]
     fn watchdog_retires_a_stalled_mouse_even_without_more_input() {
         let (tx, stop) = mpsc::channel();
-        let shared = Arc::new(Mutex::new(Shared { device: KeyboardMouse::new(), held: Default::default(), keep: Some(tx) }));
+        let shared = Arc::new(Mutex::new(Shared { device: KeyboardMouse::new(), held: Default::default(), pending_caps: None, keep: Some(tx) }));
         let owner = Arc::downgrade(&shared);
         let device = shared.lock().unwrap().device.clone();
         let poll = || device.device().device().poll_in(0x81, &mut [0; 32]);

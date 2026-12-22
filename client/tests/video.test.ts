@@ -173,8 +173,9 @@ test("画面增强：canvas 变成显示的大小、用最后一帧马上重画�
     enhanceWorks = true;
     const calls = enhanced.length;
     player.setLayout({ w: 1000, h: 600 }, "high");
-    assert.equal(enhanced.length, calls);
-    assert.deepEqual([canvas.width, canvas.height], [1280, 720]);
+    assert.equal(enhanced.length, calls + 1);
+    assert.deepEqual(enhanced.at(-1), [3, 1000, 563, "high"]);
+    assert.deepEqual([canvas.width, canvas.height], [1000, 563]);
 
     player.setLayout(null, "off");
     assert.deepEqual([canvas.width, canvas.height], [1280, 720]);

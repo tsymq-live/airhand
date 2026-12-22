@@ -1,5 +1,7 @@
 package app.airhand.android.ui.phone
 
+import app.airhand.android.ui.PROJECT_URL
+import app.airhand.android.ui.openProjectPage
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -579,6 +581,8 @@ fun SettingsTab(
                         SectionTitle(stringResource(R.string.settings_about))
                         SettingsCard(Modifier.padding(horizontal = 16.dp)) {
                             Item(Icons.Outlined.Info, stringResource(R.string.version), stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion()))
+                            SettingsDivider()
+                            Item(Icons.Outlined.Language, "GitHub", PROJECT_URL) { openProjectPage(ctx) }
                             if (app.updater.enabled) {
                                 SettingsDivider()
                                 UpdateItems(update, s.updateChannel, s.checkUpdates, onChannel = { dialog = "updateChannel" }) { v ->

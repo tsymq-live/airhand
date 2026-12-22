@@ -40,7 +40,7 @@ interface VideoOptions {
   unsupported(codec: Codec): void;
   recovered(codec: Codec): void;
   resized(w: number, h: number): void;
-  enhance?: (frame: VideoFrame, w: number, h: number, level: EnhanceLevel) => OffscreenCanvas | null;
+  enhance?: (frame: VideoImage, w: number, h: number, level: EnhanceLevel) => OffscreenCanvas | null;
   firstFrameTimeoutMs?: number;
 }
 export interface VideoDebugStats {
@@ -586,6 +586,7 @@ export class VideoPlayer {
     this.format = fmt;
     this.chunks = this.decoded = 0;
     this.configuredAt = performance.now();
+    let cropCanvas: OffscreenCanvas | null = null;
     let decoder: VideoDecoder | null = null;
     try {
       decoder = new VideoDecoder({
@@ -604,7 +605,7 @@ export class VideoPlayer {
           let crop: OffscreenCanvas | null = null;
           if (kind === "av1" && hasExposedPadding(frame, width, height)) {
             try {
-              crop = new OffscreenCanvas(width, height);
+              crop = cropCanvas ??= new OffscreenCanvas(width, height);
               const cropCtx = crop.getContext("2d", { alpha: false });
               if (!cropCtx) throw new Error("no 2D canvas");
               cropCtx.drawImage(frame, 0, 0);
@@ -686,12 +687,12 @@ export class VideoPlayer {
       const [fw, fh] = imageSize(image);
       const plan = renderPlan(fw, fh, this.area, this.level);
       let enhanced: OffscreenCanvas | null = null;
-      if (plan.enhance && !crop && !this.enhanceBroken) {
+      if (plan.enhance && !this.enhanceBroken) {
         if (this.options.enhance) {
-          enhanced = this.options.enhance(frame, plan.w, plan.h, this.level);
+          enhanced = this.options.enhance(image, plan.w, plan.h, this.level);
         } else {
           this.enhancer ??= new StreamEnhancer();
-          enhanced = this.enhancer.render(frame, plan.w, plan.h, this.level);
+          enhanced = this.enhancer.render(image, plan.w, plan.h, this.level);
         }
       }
       if (canvas.width !== plan.w || canvas.height !== plan.h) {

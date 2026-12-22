@@ -31,6 +31,10 @@ pub fn on_new_window(
     url: Url,
     features: NewWindowFeatures,
 ) -> NewWindowResponse<tauri::Wry> {
+    if url.as_str() == "https://github.com/tsymq-live/airhand" {
+        crate::update::open_url(url.as_str());
+        return NewWindowResponse::Deny;
+    }
     let Some(label) = label_of(&url) else {
         warn!(%url, "refusing to open a window");
         return NewWindowResponse::Deny;

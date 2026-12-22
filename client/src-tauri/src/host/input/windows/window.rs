@@ -118,7 +118,7 @@ impl WindowInput {
                     }
                 }
             }
-            InputEvent::Key { code, down } if state == State::Active => {
+            InputEvent::Key { code, down, .. } if state == State::Active => {
                 if (!*down || !self.shortcut(code))
                     && let Some(key) = keymap::lookup(code)
                 {
@@ -126,7 +126,7 @@ impl WindowInput {
                 }
             }
             InputEvent::Text { text } if state == State::Active => {
-                if let Some(batch) = text::encode(text, self.held.iter()) {
+                if let Some(batch) = text::prepare_text(text, self.held.iter()) {
                     send(&batch);
                 }
             }

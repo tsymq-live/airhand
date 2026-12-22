@@ -31,6 +31,7 @@ fn inputs() -> Vec<InputEvent> {
         InputEvent::Key {
             code: "KeyA".into(),
             down: false,
+            caps_lock: None,
         },
         InputEvent::Text {
             text: "你好".into(),

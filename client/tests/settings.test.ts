@@ -833,6 +833,8 @@ test("setSystemCursor 同步保存显示设置、持久化 localStorage 并刷�
     enhance: "off",
     localCursor: true,
     systemCursor: true,
+    softwareCursor: false,
+    playRemoteSound: true,
     scrollStyle: "auto",
   });
 

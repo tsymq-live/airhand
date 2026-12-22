@@ -833,6 +833,7 @@ mod tests {
         let key = InputEvent::Key {
             code: "KeyA".into(),
             down: true,
+            caps_lock: Some(true),
         };
         let pad = InputEvent::Gamepad {
             pad: 1,

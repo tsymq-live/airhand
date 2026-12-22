@@ -1,4 +1,4 @@
-//! 只使用同一门户会话里实际获准的设备。绝对坐标是相对于所选流的逻辑坐标，
+//! 没有 EIS 时的门户 Notify* 路径。绝对坐标是相对于所选流的逻辑坐标，
 //! 既不加显示器原点也不乘输出缩放。物理按键用 evdev 码，不像 X11 要加 8。
 
 use std::collections::{HashMap, HashSet};
@@ -75,7 +75,7 @@ impl WaylandInjector {
                     }
                 }
             }
-            InputEvent::Key { code, down } if keyboard => {
+            InputEvent::Key { code, down, .. } if keyboard => {
                 if let Some(k) = evdev::lookup(code) {
                     change(s, "NotifyKeyboardKeycode", &mut self.keys, k as i32, *down)?;
                 }
