@@ -78,7 +78,7 @@ pub(super) struct HostEntry {
     os: String,
     host_key: Option<String>,
     account: Option<HostAccount>,
-    latencies: HashMap<String, (u32, Instant)>,
+    latencies: HashMap<String, (NodeLatency, Instant)>,
     tx: SignalTx,
     conn: quinn::Connection,
     sessions: Arc<AtomicUsize>,
@@ -101,7 +101,7 @@ struct Ctrl<'a> {
     name: &'a str,
     account: Option<CtrlAccount>,
     tx: &'a SignalTx,
-    latencies: HashMap<String, u32>,
+    latencies: HashMap<String, NodeLatency>,
     preferred_node: Option<String>,
 }
 
@@ -363,7 +363,7 @@ impl Broker {
             let now = Instant::now();
             h.latencies.clear();
             for item in latencies.into_iter().take(16) {
-                h.latencies.insert(item.node_id, (item.rtt_ms, now));
+                h.latencies.insert(item.node_id.clone(), (item, now));
             }
         }
     }
@@ -727,7 +727,7 @@ impl Broker {
         }
 
         let mut waiting: Vec<u32> = Vec::new();
-        let mut ctrl_latencies: HashMap<String, (u32, Instant)> = HashMap::new();
+        let mut ctrl_latencies: HashMap<String, (NodeLatency, Instant)> = HashMap::new();
         let mut auth_attempts: VecDeque<Instant> = VecDeque::new();
         let result = async {
             while let Some(msg) = read_msg::<_, ClientMsg>(&mut recv, MAX_SIGNAL_MSG, buf).await? {
@@ -744,10 +744,10 @@ impl Broker {
                         }
                         let cur_account = account_state.lock().unwrap().clone();
                         let now = Instant::now();
-                        let fresh_latencies: HashMap<String, u32> = ctrl_latencies
+                        let fresh_latencies: HashMap<String, NodeLatency> = ctrl_latencies
                             .iter()
                             .filter(|(_, (_, ts))| now.saturating_duration_since(*ts) <= LATENCY_STALE)
-                            .map(|(k, (rtt, _))| (k.clone(), *rtt))
+                            .map(|(k, (lat, _))| (k.clone(), lat.clone()))
                             .collect();
                         let preferred_node = preferred_node
                             .as_deref()
@@ -824,7 +824,7 @@ impl Broker {
                         let now = Instant::now();
                         ctrl_latencies.clear();
                         for item in latencies.into_iter().take(16) {
-                            ctrl_latencies.insert(item.node_id, (item.rtt_ms, now));
+                            ctrl_latencies.insert(item.node_id.clone(), (item, now));
                         }
                     }
                     ClientMsg::Authenticate { token } => {
@@ -1077,11 +1077,11 @@ impl Broker {
         };
 
         let now = Instant::now();
-        let host_latencies: HashMap<String, u32> = host
+        let host_latencies: HashMap<String, NodeLatency> = host
             .latencies
             .iter()
             .filter(|(_, (_, ts))| now.saturating_duration_since(*ts) <= LATENCY_STALE)
-            .map(|(k, (rtt, _))| (k.clone(), *rtt))
+            .map(|(k, (lat, _))| (k.clone(), lat.clone()))
             .collect();
         let eff_preferred = ctrl.preferred_node.as_deref().or_else(|| {
             host.account
@@ -1089,13 +1089,16 @@ impl Broker {
                 .and_then(|a| a.preferred_node_id.as_deref())
         });
 
+        let costs = |reports: &HashMap<String, NodeLatency>| {
+            reports.iter().map(|(id, report)| (id.clone(), report.route_cost_ms())).collect()
+        };
         let sched = self
             .nodes
             .schedule_relays(
                 self.mode,
                 cand_session_id,
-                &host_latencies,
-                &ctrl.latencies,
+                &costs(&host_latencies),
+                &costs(&ctrl.latencies),
                 eff_preferred,
                 throttle_kbps,
                 file_limit,
@@ -1107,20 +1110,12 @@ impl Broker {
         let host_ip = host_peer.ip().to_canonical().to_string();
         let ctrl_peer = SocketAddr::new(ctrl.peer.ip().to_canonical(), ctrl.peer.port());
         let mut host_latencies_at_start: Vec<NodeLatency> = host_latencies
-            .iter()
-            .map(|(node_id, &rtt_ms)| NodeLatency {
-                node_id: node_id.clone(),
-                rtt_ms,
-            })
+            .into_values()
             .collect();
         host_latencies_at_start.sort_by(|a, b| a.rtt_ms.cmp(&b.rtt_ms).then_with(|| a.node_id.cmp(&b.node_id)));
         let mut ctrl_latencies_at_start: Vec<NodeLatency> = ctrl
             .latencies
-            .iter()
-            .map(|(node_id, &rtt_ms)| NodeLatency {
-                node_id: node_id.clone(),
-                rtt_ms,
-            })
+            .values().cloned()
             .collect();
         ctrl_latencies_at_start.sort_by(|a, b| a.rtt_ms.cmp(&b.rtt_ms).then_with(|| a.node_id.cmp(&b.node_id)));
 
@@ -1446,11 +1441,8 @@ impl Broker {
         }
         let mut out: Vec<NodeLatency> = h
             .latencies
-            .iter()
-            .map(|(node_id, (rtt_ms, _))| NodeLatency {
-                node_id: node_id.clone(),
-                rtt_ms: *rtt_ms,
-            })
+            .values()
+            .map(|(lat, _)| lat.clone())
             .collect();
         out.sort_by(|a, b| a.rtt_ms.cmp(&b.rtt_ms).then_with(|| a.node_id.cmp(&b.node_id)));
         Some(out)

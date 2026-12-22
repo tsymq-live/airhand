@@ -1137,7 +1137,7 @@ pub(crate) async fn run(s: Session) {
                         .await;
                         drop(expecting);
                         drop(offering);
-                        (res, up_ours)
+                        res
                     };
                     tokio::pin!(upgrade_fut);
 
@@ -1174,7 +1174,7 @@ pub(crate) async fn run(s: Session) {
                     }
                 };
 
-                let Some((conn_res, up_ours)) = upgrade_out else {
+                let Some(conn_res) = upgrade_out else {
                     if let Some(n) = next_offer {
                         incoming_offer = n;
                         continue 'upgrade;
@@ -1262,7 +1262,7 @@ pub(crate) async fn run(s: Session) {
                 }
                 let best_via = match (&primary_slot, &secondary_slot) {
                     (Some(p), Some(s2)) => {
-                        if score_winner(&p.win, &up_ours) <= score_winner(&s2.win, &up_ours) {
+                        if score_winner(&p.win) <= score_winner(&s2.win) {
                             Via::Direct
                         } else {
                             Via::DirectAlt
@@ -1487,7 +1487,7 @@ fn conn_rtt_ms(conn: &Connection) -> f64 {
 #[derive(Clone, Copy)]
 struct SlotView {
     kind: PathKind,
-    rtt_ms: f64,
+    score_ms: f64,
     rx_bytes: u64,
     ip: IpAddr,
 }
@@ -1496,7 +1496,7 @@ impl SlotView {
     fn from_active(slot: &ActiveSlot) -> Self {
         Self {
             kind: slot.win.kind,
-            rtt_ms: conn_rtt_ms(&slot.win.conn),
+            score_ms: super::select::connection_score(&slot.win.conn),
             rx_bytes: slot.win.conn.stats().udp_rx.bytes,
             ip: canonical(slot.win.conn.remote_address()).ip(),
         }
@@ -1505,7 +1505,7 @@ impl SlotView {
     fn from_dial(win: &DialWin) -> Self {
         Self {
             kind: win.kind,
-            rtt_ms: conn_rtt_ms(&win.conn),
+            score_ms: super::select::connection_score(&win.conn),
             rx_bytes: win.conn.stats().udp_rx.bytes,
             ip: canonical(win.conn.remote_address()).ip(),
         }
@@ -1519,14 +1519,8 @@ fn is_view_diverse(a: SlotView, b: SlotView) -> bool {
 fn pick_worse_slot_view(a: SlotView, b: SlotView) -> Via {
     let a_bypass = a.kind == PathKind::PhysicalBypass;
     let b_bypass = b.kind == PathKind::PhysicalBypass;
-    let a_eff = a.rtt_ms - if a_bypass { 30.0 } else { 0.0 };
-    let b_eff = b.rtt_ms - if b_bypass { 30.0 } else { 0.0 };
-    if (a_eff - b_eff).abs() > 15.0 {
-        return if a_eff > b_eff {
-            Via::Direct
-        } else {
-            Via::DirectAlt
-        };
+    if (a.score_ms - b.score_ms).abs() > 1.0 {
+        return if a.score_ms > b.score_ms { Via::Direct } else { Via::DirectAlt };
     }
     if a_bypass != b_bypass {
         return if a_bypass {
@@ -1547,58 +1541,20 @@ fn pick_upgrade_slot_view(
     primary: Option<SlotView>,
     secondary: Option<SlotView>,
 ) -> Option<Via> {
-    let cand_rtt = cand.rtt_ms;
+    // Compare the measured costs even for the same interface/IP. Two NAT mappings
+    // on one interface can have very different routes. Keep a small churn margin.
+    let improves = |old: SlotView| cand.score_ms + super::select::back_margin(cand.score_ms) < old.score_ms;
     match (primary, secondary) {
         (None, None) => Some(Via::Direct),
         (None, Some(live)) | (Some(live), None) => {
-            let empty_via = if primary.is_none() {
-                Via::Direct
-            } else {
-                Via::DirectAlt
-            };
-            let live_rtt = live.rtt_ms;
-            let upgrades_to_bypass =
-                cand.kind == PathKind::PhysicalBypass && live.kind != PathKind::PhysicalBypass;
-            let diverse = is_view_diverse(live, cand);
-            let faster = cand_rtt + 25.0 < live_rtt && cand_rtt < live_rtt * 0.75;
-            if upgrades_to_bypass || diverse || faster {
-                Some(empty_via)
-            } else {
-                None
-            }
+            (is_view_diverse(live, cand) || improves(live)).then_some(
+                if primary.is_none() { Via::Direct } else { Via::DirectAlt }
+            )
         }
-        (Some(p), Some(s2)) => {
-            if cand.kind == PathKind::PhysicalBypass {
-                let p_bypass = p.kind == PathKind::PhysicalBypass;
-                let s_bypass = s2.kind == PathKind::PhysicalBypass;
-                if p_bypass != s_bypass {
-                    let (same_via, same_slot) = if p_bypass {
-                        (Via::Direct, p)
-                    } else {
-                        (Via::DirectAlt, s2)
-                    };
-                    if cand_rtt + 25.0 < same_slot.rtt_ms && cand_rtt < same_slot.rtt_ms * 0.75 {
-                        return Some(same_via);
-                    }
-                }
-            }
-            let evict_via = pick_worse_slot_view(p, s2);
-            let (evict, kept) = match evict_via {
-                Via::Direct => (p, s2),
-                Via::DirectAlt => (s2, p),
-                Via::Relay => unreachable!(),
-            };
-            let both_non_bypass =
-                p.kind != PathKind::PhysicalBypass && s2.kind != PathKind::PhysicalBypass;
-            let bypass_upgrade = cand.kind == PathKind::PhysicalBypass && both_non_bypass;
-            let faster_diverse = cand_rtt + 25.0 < evict.rtt_ms
-                && cand_rtt < evict.rtt_ms * 0.75
-                && is_view_diverse(kept, cand);
-            if bypass_upgrade || faster_diverse {
-                Some(evict_via)
-            } else {
-                None
-            }
+        (Some(p), Some(a)) => {
+            let via = pick_worse_slot_view(p, a);
+            let old = if via == Via::Direct { p } else { a };
+            improves(old).then_some(via)
         }
     }
 }
@@ -1624,27 +1580,8 @@ async fn recv_newer_offer(offers: &mut mpsc::Receiver<DirectOffer>, min_round: u
     }
 }
 
-fn score_winner(win: &DialWin, ours: &[SocketAddr]) -> f64 {
-    let st = win.conn.stats().path;
-    let rtt_ms = (st.rtt.as_secs_f64() * 1000.0).max(0.1);
-    let loss_penalty = if st.sent_packets >= 6 {
-        let loss = st.lost_packets as f64 / st.sent_packets as f64;
-        if loss > 0.05 {
-            (loss - 0.05) * 1500.0
-        } else {
-            0.0
-        }
-    } else {
-        0.0
-    };
-    let mut bonus = 0.0;
-    if is_same_lan(canonical(win.conn.remote_address()), ours) {
-        bonus += 30.0;
-    }
-    if win.kind == PathKind::PhysicalBypass {
-        bonus += 30.0;
-    }
-    rtt_ms + loss_penalty - bonus
+fn score_winner(win: &DialWin) -> f64 {
+    super::select::connection_score(&win.conn)
 }
 
 fn exploration_complete(
@@ -2338,8 +2275,8 @@ async fn connect_round(
     }
 
     winners.sort_by(|a, b| {
-        score_winner(a, ours)
-            .total_cmp(&score_winner(b, ours))
+        score_winner(a)
+            .total_cmp(&score_winner(b))
             .then_with(|| {
                 (b.kind == PathKind::PhysicalBypass).cmp(&(a.kind == PathKind::PhysicalBypass))
             })
@@ -2358,7 +2295,7 @@ async fn connect_round(
                 rtt_ms,
                 st.lost_packets,
                 st.sent_packets,
-                score_winner(w, ours),
+                score_winner(w),
             )
         })
         .collect();
@@ -2527,16 +2464,30 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_accepts_faster_same_network_and_rejects_slow_bypass() {
+        let system = SlotView {
+            kind: PathKind::System,
+            score_ms: 32.0,
+            rx_bytes: 100,
+            ip: "192.0.2.1".parse().unwrap(),
+        };
+        let faster = SlotView { score_ms: 15.0, ..system };
+        let slow = SlotView { kind: PathKind::PhysicalBypass, score_ms: 400.0, ..system };
+        assert_eq!(pick_upgrade_slot_view(faster, Some(system), None), Some(Via::DirectAlt));
+        assert_eq!(pick_upgrade_slot_view(slow, Some(system), Some(faster)), None);
+    }
+
+    #[test]
     fn pick_upgrade_slot_replaces_slow_cross_paired_bypass_and_keeps_system_standby() {
         let sys_slot = SlotView {
             kind: PathKind::System,
-            rtt_ms: 289.0,
+            score_ms: 289.0,
             rx_bytes: 50_000,
             ip: IpAddr::V4(Ipv4Addr::new(116, 207, 111, 111)),
         };
         let slow_bypass_slot = SlotView {
             kind: PathKind::PhysicalBypass,
-            rtt_ms: 707.0,
+            score_ms: 707.0,
             rx_bytes: 1_000,
             ip: IpAddr::V4(Ipv4Addr::new(111, 91, 17, 91)),
         };
@@ -2547,7 +2498,7 @@ mod tests {
 
         let fast_bypass = SlotView {
             kind: PathKind::PhysicalBypass,
-            rtt_ms: 15.0,
+            score_ms: 15.0,
             rx_bytes: 0,
             ip: IpAddr::V4(Ipv4Addr::new(116, 207, 111, 111)),
         };
@@ -2562,7 +2513,7 @@ mod tests {
 
         let redundant_slow_bypass = SlotView {
             kind: PathKind::PhysicalBypass,
-            rtt_ms: 700.0,
+            score_ms: 700.0,
             rx_bytes: 0,
             ip: IpAddr::V4(Ipv4Addr::new(111, 91, 17, 91)),
         };

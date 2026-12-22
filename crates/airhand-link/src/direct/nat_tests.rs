@@ -878,6 +878,10 @@ async fn dual_direct_hot_standby_and_failover() {
                 && host_paths.alt_direct().is_some()
                 && ctrl_paths.direct().is_some()
                 && ctrl_paths.alt_direct().is_some()
+                // A provisional connection may overlap its replacement for 80 ms.
+                // Wait for the final disjoint pair before injecting a transport failure.
+                && host_paths.direct_slot_kind(Via::Direct) != host_paths.direct_slot_kind(Via::DirectAlt)
+                && ctrl_paths.direct_slot_kind(Via::Direct) != ctrl_paths.direct_slot_kind(Via::DirectAlt)
             {
                 break;
             }

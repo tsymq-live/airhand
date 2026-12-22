@@ -345,10 +345,12 @@ async fn probe_lowest_rtt_schedule_and_e2ee_relay_over_edge() {
                 NodeLatency {
                     node_id: edge_a.clone(),
                     rtt_ms: 5,
+                    loss_pct: None,
                 },
                 NodeLatency {
                     node_id: edge_b.clone(),
                     rtt_ms: 95,
+                    loss_pct: None,
                 },
             ],
         },
@@ -369,10 +371,12 @@ async fn probe_lowest_rtt_schedule_and_e2ee_relay_over_edge() {
                 NodeLatency {
                     node_id: edge_a.clone(),
                     rtt_ms: 4,
+                    loss_pct: None,
                 },
                 NodeLatency {
                     node_id: edge_b.clone(),
                     rtt_ms: 90,
+                    loss_pct: None,
                 },
             ],
         },
@@ -486,10 +490,12 @@ async fn primary_edge_failure_deterministic_fallback_to_secondary() {
                 NodeLatency {
                     node_id: edge_a.clone(),
                     rtt_ms: 5,
+                    loss_pct: None,
                 },
                 NodeLatency {
                     node_id: edge_b.clone(),
                     rtt_ms: 70,
+                    loss_pct: None,
                 },
             ],
         },
@@ -509,10 +515,12 @@ async fn primary_edge_failure_deterministic_fallback_to_secondary() {
                 NodeLatency {
                     node_id: edge_a.clone(),
                     rtt_ms: 5,
+                    loss_pct: None,
                 },
                 NodeLatency {
                     node_id: edge_b.clone(),
                     rtt_ms: 70,
+                    loss_pct: None,
                 },
             ],
         },
@@ -602,10 +610,12 @@ async fn drain_preserves_existing_blocks_new_and_kick_writes_connection_log() {
                 NodeLatency {
                     node_id: edge_a.clone(),
                     rtt_ms: 4,
+                    loss_pct: None,
                 },
                 NodeLatency {
                     node_id: edge_b.clone(),
                     rtt_ms: 60,
+                    loss_pct: None,
                 },
             ],
         },
@@ -625,10 +635,12 @@ async fn drain_preserves_existing_blocks_new_and_kick_writes_connection_log() {
                 NodeLatency {
                     node_id: edge_a.clone(),
                     rtt_ms: 4,
+                    loss_pct: None,
                 },
                 NodeLatency {
                     node_id: edge_b.clone(),
                     rtt_ms: 60,
+                    loss_pct: None,
                 },
             ],
         },
@@ -987,5 +999,44 @@ async fn edge_rejects_replayed_ticket_and_superseded_ws_keeps_sessions() {
     io.out.send(&HostMsg::Bye(ByeReason::Kicked)).unwrap();
     io.close(grant.session_id, Ok(())).await.unwrap();
     drop(link);
+    cluster.shutdown().await;
+}
+
+#[tokio::test]
+async fn edge_schedule_prefers_clean_path_over_lossy_low_rtt() {
+    let mut cluster = TestCluster::start(ServerMode::Control).await;
+    let (lossy, a) = cluster.add_and_start_edge("lossy", "ap-east").await;
+    let (clean, b) = cluster.add_and_start_edge("clean", "us-west").await;
+    cluster.edges.extend([a, b]);
+    let (mut host, reclaim) = register_host(&cluster.link_cfg).await;
+    let mut ctrl = connect_signal(&cluster.link_cfg, Role::Controller, None)
+        .await
+        .unwrap();
+    for peer in [&mut host, &mut ctrl] {
+        write_msg(
+            &mut peer.send,
+            &ClientMsg::ReportLatency {
+                latencies: vec![
+                    NodeLatency {
+                        node_id: lossy.clone(),
+                        rtt_ms: 10,
+                        loss_pct: Some(33),
+                    },
+                    NodeLatency {
+                        node_id: clean.clone(),
+                        rtt_ms: 35,
+                        loss_pct: Some(0),
+                    },
+                ],
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let (_initiator, init) = initiate_e2ee(reclaim.code);
+    let grant = ask_connect(&mut ctrl, 1, reclaim.code, init, None).await.unwrap();
+    assert_eq!(grant.relays[0].node_id, clean);
+    assert_eq!(grant.relays[1].node_id, lossy);
+    drop((host, ctrl));
     cluster.shutdown().await;
 }
