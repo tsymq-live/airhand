@@ -17,7 +17,7 @@ import type { RemoteSession } from "../lib/session";
 import { isDesktop, store, useSession, useStore, type Draft } from "../lib/store";
 import {
   DeviceOsIcon, IconAppWindow, IconMonitor, IconClose, IconExternalLink, IconEye, IconFolder, IconGridFilled,
-  IconLock, IconPlay, IconMonitorPlus, IconRefresh, IconSearch, IconTerminal, IconUser, IconWarn,
+  IconLock, IconArrowRight, IconMonitorPlus, IconRefresh, IconSearch, IconTerminal, IconUser, IconWarn,
 } from "./Icons";
 
 const EMPTY_GROUPS: DeviceGroup[] = [];
@@ -582,10 +582,16 @@ function QuickDeviceRow({
   const t = useT();
   useSession(session);
   const validCode = /^[1-9]\d{5}$/.test(row.code);
-  const canConnect = session ? true : !busy && onlineServer && validCode && row.online !== false;
-  const canApp = !busy && onlineServer && validCode && row.online !== false;
-  const canViewOnly = !busy && onlineServer && validCode && row.online !== false;
-  const canTerminal = !busy && onlineServer && validCode && row.online !== false;
+  const canStart = !busy && onlineServer && validCode && row.online !== false;
+  const canConnect = Boolean(session) || canStart;
+  const showActions = row.online !== false || session || connectingDesktop
+    || connectingViewOnly || connectingApp || connectingTerminal;
+  const supportsApp = row.os.trim() === "" || /windows|win10|win11/i.test(row.os);
+  const tools = [
+    ...(supportsApp ? [{ label: t("apps.choose"), icon: IconAppWindow, pending: connectingApp, run: onApp }] : []),
+    { label: t("connect.viewOnly"), icon: IconEye, pending: connectingViewOnly, run: onViewOnly },
+    { label: t("devices.terminal"), icon: IconTerminal, pending: connectingTerminal, run: onTerminal },
+  ];
 
   const statusKind = session
     ? session.state === "live"
@@ -664,61 +670,40 @@ function QuickDeviceRow({
         </div>
       </div>
 
-      <div className="newtab-dev-actions">
-        <button
-          type="button"
-          className="dl-connect-btn newtab-connect-btn"
-          disabled={!canConnect}
-          onClick={(e) => {
-            e.stopPropagation();
-            onConnect();
-          }}
-        >
-          {connectingDesktop ? <span className="spinner tiny" /> : <IconPlay size={11} />}
-          <span>{t(session ? "home.switch" : "home.connect")}</span>
-        </button>
-        <button
-          type="button"
-          className="newtab-term-btn"
-          disabled={!canViewOnly}
-          title={t("connect.viewOnly")}
-          aria-label={t("connect.viewOnly")}
-          onClick={(e) => {
-            e.stopPropagation();
-            onViewOnly();
-          }}
-        >
-          {connectingViewOnly ? <span className="spinner tiny" /> : <IconEye size={14} />}
-        </button>
-        {(row.os.trim() === "" || /windows|win10|win11/i.test(row.os)) && (
+      {showActions && (
+        <div className="newtab-dev-actions">
+          <div className="newtab-dev-tools">
+            {tools.map(({ label, icon: Icon, pending, run }) => (
+              <button
+                key={label}
+                type="button"
+                className="newtab-tool-btn"
+                disabled={!canStart}
+                title={label}
+                aria-label={label}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  run();
+                }}
+              >
+                {pending ? <span className="spinner tiny" /> : <Icon size={16} />}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
-            className="newtab-term-btn"
-            disabled={!canApp}
-            title={t("apps.choose")}
-            aria-label={t("apps.choose")}
+            className={`newtab-connect-btn${session ? " is-switch" : ""}`}
+            disabled={!canConnect}
             onClick={(e) => {
               e.stopPropagation();
-              onApp();
+              onConnect();
             }}
           >
-            {connectingApp ? <span className="spinner tiny" /> : <IconAppWindow size={14} />}
+            <span>{t(session ? "home.switch" : "home.connect")}</span>
+            {connectingDesktop ? <span className="spinner tiny" /> : <IconArrowRight size={15} />}
           </button>
-        )}
-        <button
-          type="button"
-          className="newtab-term-btn"
-          disabled={!canTerminal}
-          title={t("devices.terminal")}
-          aria-label={t("devices.terminal")}
-          onClick={(e) => {
-            e.stopPropagation();
-            onTerminal();
-          }}
-        >
-          {connectingTerminal ? <span className="spinner tiny" /> : <IconTerminal size={14} />}
-        </button>
-      </div>
+        </div>
+      )}
     </div>
   );
 }
