@@ -154,6 +154,7 @@ export type UpdateStatus = {
   current: string;
   channel: UpdateChannel;
   autoCheck: boolean;
+  proxy?: string | null;
   canInstall: boolean;
 } & (
   | { state: "idle" | "checking" | "upToDate" }
@@ -169,6 +170,7 @@ export interface Updates {
   check(): Promise<void>;
   install(): Promise<void>;
   openPage(): Promise<void>;
+  setProxy(proxy: string): Promise<boolean>;
   setChannel(channel: UpdateChannel): Promise<void>;
   setAutoCheck(on: boolean): Promise<void>;
 }

@@ -202,6 +202,7 @@ data class Settings(
     val touchScrollFling: Boolean = false,
     val tipsSeen: Set<String> = emptySet(),
     val identity: String = "",
+    val updateProxy: String = "",
     val updateChannel: UpdateChannel = UpdateChannel.STABLE,
     val checkUpdates: Boolean = true,
     val terminalFont: Int = TERMINAL_FONT_DEFAULT,
@@ -269,6 +270,7 @@ data class Settings(
         .put("touchScrollFling", touchScrollFling)
         .put("tipsSeen", JSONArray(tipsSeen.toList()))
         .put("identity", identity)
+        .put("updateProxy", updateProxy)
         .put("updateChannel", updateChannel.id)
         .put("checkUpdates", checkUpdates)
         .put("terminalFont", terminalFont)
@@ -339,6 +341,7 @@ data class Settings(
                 touchScrollFling = o.optBoolean("touchScrollFling", d.touchScrollFling),
                 tipsSeen = if (tips == null) emptySet() else (0 until tips.length()).map { tips.getString(it) }.toSet(),
                 identity = o.optString("identity", ""),
+                updateProxy = app.airhand.android.core.UpdateProxy.normalize(o.optString("updateProxy", "")).orEmpty(),
                 updateChannel = UpdateChannel.of(o.optStringOrNull("updateChannel")),
                 checkUpdates = o.optBoolean("checkUpdates", d.checkUpdates),
                 terminalFont = o.optInt("terminalFont", d.terminalFont)

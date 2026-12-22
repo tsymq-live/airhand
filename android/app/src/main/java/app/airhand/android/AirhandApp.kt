@@ -222,7 +222,7 @@ class AirhandApp : Application() {
         val old = settings.value
         settings.update(f)
         val now = settings.value
-        if (old.updateChannel != now.updateChannel) updater.channelChanged()
+        if (old.updateChannel != now.updateChannel || old.updateProxy != now.updateProxy) updater.sourceChanged()
         if (!old.checkUpdates && now.checkUpdates) updater.autoCheck()
         val trustReset = old.learnedFp != null && now.learnedFp == null
         if (old.server != now.server) {

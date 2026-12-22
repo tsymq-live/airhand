@@ -1,5 +1,7 @@
 package app.airhand.android.ui.phone
 
+import app.airhand.android.ui.UpdateProxyDialog
+import app.airhand.android.ui.updateProxyName
 import app.airhand.android.ui.PROJECT_URL
 import app.airhand.android.ui.openProjectPage
 import android.content.Intent
@@ -585,7 +587,7 @@ fun SettingsTab(
                             Item(Icons.Outlined.Language, "GitHub", PROJECT_URL) { openProjectPage(ctx) }
                             if (app.updater.enabled) {
                                 SettingsDivider()
-                                UpdateItems(update, s.updateChannel, s.checkUpdates, onChannel = { dialog = "updateChannel" }) { v ->
+                                UpdateItems(update, s.updateChannel, s.checkUpdates, s.updateProxy, onProxy = { dialog = "updateProxy" }, onChannel = { dialog = "updateChannel" }) { v ->
                                     app.updateSettings { it.copy(checkUpdates = v) }
                                 }
                             }
@@ -727,6 +729,7 @@ fun SettingsTab(
             onDismiss = { dialog = null },
             onSave = { p -> dialog = null; app.updateSettings { it.copy(touchScrollSpeed = p) } },
         )
+        "updateProxy" -> UpdateProxyDialog(s.updateProxy) { dialog = null }
         "updateChannel" -> ChoiceDialog(
             title = stringResource(R.string.update_channel),
             options = UpdateChannel.entries,
@@ -1046,6 +1049,8 @@ private fun UpdateItems(
     state: UpdateState,
     channel: UpdateChannel,
     auto: Boolean,
+    proxy: String,
+    onProxy: () -> Unit,
     onChannel: () -> Unit,
     onAuto: (Boolean) -> Unit,
 ) {
@@ -1076,7 +1081,11 @@ private fun UpdateItems(
         Item(Icons.Outlined.Description, stringResource(R.string.update_notes), stringResource(R.string.update_notes_desc)) { updater.openPage(ctx) }
     }
     SettingsDivider()
-    Item(Icons.Outlined.NewReleases, stringResource(R.string.update_channel), updateChannelName(channel), onClick = onChannel)
+    val editable = state !is UpdateState.Downloading && state !is UpdateState.Installing
+    Item(Icons.Outlined.NewReleases, stringResource(R.string.update_channel), updateChannelName(channel), enabled = editable, onClick = onChannel)
+    if (updater.supportsProxy) {
+        Item(Icons.Outlined.Speed, stringResource(R.string.update_proxy), updateProxyName(proxy), enabled = editable, onClick = onProxy)
+    }
     SettingsDivider()
     Toggle(Icons.Outlined.Update, stringResource(R.string.update_auto), stringResource(R.string.update_auto_desc), auto, onAuto)
 }

@@ -184,6 +184,7 @@ pub struct Settings {
     pub pause_awdl: bool,
     pub update_channel: crate::update::Channel,
     pub check_updates: bool,
+    pub update_proxy: String,
     #[cfg(target_os = "linux")]
     pub hw_encoder: HwEncoderPref,
     #[cfg(target_os = "linux")]
@@ -217,6 +218,7 @@ impl Default for Settings {
             pause_awdl: false,
             update_channel: crate::update::Channel::Stable,
             check_updates: true,
+            update_proxy: String::new(),
             #[cfg(target_os = "linux")]
             hw_encoder: HwEncoderPref::Auto,
             #[cfg(target_os = "linux")]
@@ -350,6 +352,8 @@ fn parse(text: &str) -> Result<Settings> {
             None => warn!("config.toml: unknown update_channel {v:?}, using the stable channel"),
         }
     }
+    s.update_proxy = doc.get("update_proxy").and_then(Item::as_str)
+        .and_then(crate::update::normalize_proxy).unwrap_or_default();
     if let Some(v) = doc.get("check_updates").and_then(|v| v.as_bool()) {
         s.check_updates = v;
     }
@@ -966,6 +970,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     {
         put_update_channel(&mut doc, c);
     }
+    if let Some(proxy) = old.get("update_proxy").and_then(Item::as_str).and_then(crate::update::normalize_proxy) {
+        doc["update_proxy"] = toml_edit::value(proxy);
+    }
     if let Some(on) = old.get("check_updates").and_then(Item::as_bool) {
         put_check_updates(&mut doc, on);
     }
@@ -1295,8 +1302,13 @@ fn pause_awdl_note() -> String {
     )
 }
 
-pub fn save_update(channel: crate::update::Channel, check: bool) -> Result<()> {
+pub fn save_update(channel: crate::update::Channel, check: bool, proxy: Option<String>) -> Result<()> {
     edit(|doc| {
+        if let Some(value) = proxy {
+            anyhow::ensure!(crate::update::proxy_enabled(), "signed updates disabled");
+            let prefix = crate::update::normalize_proxy(&value).ok_or_else(|| anyhow::anyhow!("invalid update proxy"))?;
+            doc["update_proxy"] = toml_edit::value(prefix);
+        }
         put_update_channel(doc, channel);
         put_check_updates(doc, check);
         Ok(())

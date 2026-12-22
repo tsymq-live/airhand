@@ -22,6 +22,7 @@ concurrency:
 env:
   AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER || 'airhand.rw2.cc:4433' }}
   AIRHAND_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
+  AIRHAND_UPDATE_PUBLIC_KEY: ${{ vars.AIRHAND_UPDATE_PUBLIC_KEY }}
   AIRHAND_UPDATE_REPO: ${{ github.repository }}
   CARGO_TERM_COLOR: always
   XCODE_VERSION: "27.2"
@@ -891,6 +892,22 @@ jobs:
           path: digests
           pattern: docker-digest-*
           merge-multiple: true
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+          path: publisher
+
+      - name: Validate update metadata
+        run: |
+          node publisher/.github/scripts/sign-update.mjs check
+          node --test publisher/.github/scripts/sign-update.test.mjs
+
+      - name: Sign desktop and Android update manifest
+        env:
+          AIRHAND_UPDATE_PRIVATE_KEY: ${{ secrets.AIRHAND_UPDATE_PRIVATE_KEY }}
+        run: node publisher/.github/scripts/sign-update.mjs sign dist
 
       - name: Checksums
         working-directory: dist

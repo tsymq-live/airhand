@@ -156,6 +156,45 @@ export function GpuGroup({ hideTitle = false }: { hideTitle?: boolean }) {
 
 const CHANNELS: UpdateChannel[] = ["stable", "prerelease"];
 
+function UpdateProxy({ current, busy }: { current: string; busy: boolean }) {
+  const t = useT();
+  const preset = "https://gh-proxy.org/";
+  const [value, setValue] = useState(current);
+  const [custom, setCustom] = useState(current !== "" && current !== preset);
+  const [error, setError] = useState(false);
+  async function save(proxy: string) {
+    setError(false);
+    try {
+      if (!await api.updates?.setProxy(proxy)) setError(true);
+    } catch { setError(true); }
+  }
+  return (
+    <div className="am-row am-stack">
+      <div className="am-row-line">
+        <span className="am-label">{t("update.proxy")}</span>
+        <select disabled={busy} aria-label={t("update.proxy")} value={custom ? "custom" : current}
+          onChange={(e) => {
+            const next = e.currentTarget.value;
+            setCustom(next === "custom");
+            setError(false);
+            if (next !== "custom") void save(next);
+            else setValue("");
+          }}>
+          <option value="">{t("update.direct")}</option>
+          <option value={preset}>GH-Proxy</option>
+          <option value="custom">{t("update.custom")}</option>
+        </select>
+      </div>
+      {custom && <form className="am-row-line" onSubmit={(e) => { e.preventDefault(); void save(value); }}>
+        <input type="url" required disabled={busy} aria-label={t("update.proxy")} placeholder="https://proxy.example.com/"
+          value={value} onChange={(e) => setValue(e.currentTarget.value)} />
+        <button disabled={busy || !value.trim()}>{t("update.applyProxy")}</button>
+      </form>}
+      <div className="am-hint">{error ? t("update.invalidProxy") : t("update.proxyHint")}</div>
+    </div>
+  );
+}
+
 export function UpdateGroup() {
   const t = useT();
   const u = useStore((s) => s.update);
@@ -187,6 +226,8 @@ export function UpdateGroup() {
         </div>
         <div className="am-hint">{t(`update.channelHint.${u.channel}` as const)}</div>
       </div>
+      {u.proxy != null && <UpdateProxy key={u.proxy} current={u.proxy}
+        busy={["downloading", "installing", "checking"].includes(u.state)} />}
       <div className="am-row" title={t("update.autoHint")}>
         <label className="am-label" htmlFor={autoId}>{t("update.auto")}</label>
         <input id={autoId} type="checkbox" className="switch" checked={u.autoCheck} onChange={(e) => void updates.setAutoCheck(e.target.checked).catch(() => {})} />
