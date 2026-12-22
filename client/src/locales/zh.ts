@@ -174,6 +174,7 @@ export default {
   "preset.native.desc": "原始分辨率 · 60fps · 30 Mbps，局域网",
   "codec.hint.h264": "兼容性最好",
   "codec.hint.h265": "同画质省 30~40% 带宽",
+  "codec.hint.av1High": "AV1 High 软件编码，每个像素保留独立色度，适合彩色小字和细线。需要更多 CPU 和带宽",
   "codec.hint.av1": "同画质省 40~50% 带宽",
   "grid.summary": "共 {n} 台设备 · 点击画面进入控制",
   "grid.add": "添加设备",

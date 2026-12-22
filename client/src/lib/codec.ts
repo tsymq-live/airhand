@@ -60,6 +60,7 @@ const PROBE_CANDIDATES: Record<Codec, ProbeCandidate[]> = {
     { codec: "avc1.640033", hw: "no-preference", latency: true },
   ],
   h265: PROBE_ANNEXB_H265,
+  av1High: [{ codec: "av01.1.13M.08.0.000.01.01.01.0", hw: "prefer-software", latency: true }],
   av1: [
     { codec: "av01.0.13M.08", hw: "prefer-hardware", latency: true },
     { codec: "av01.0.08M.08", hw: "prefer-hardware", latency: true },
@@ -292,6 +293,7 @@ export function codecString(
       if (opts?.prefix) return `${opts.prefix}${probed.slice(4)}`;
       return probed;
     }
+    case "av1High": return PROBE_CANDIDATES.av1High[0].codec;
     case "av1":
       return matchedProfile.av1?.codec ?? "av01.0.13M.08";
   }
@@ -518,8 +520,10 @@ export function hevcProbeStatus(): string {
 
 export const CODEC_PRIORITY: readonly Codec[] = ["av1", "h265", "h264"];
 
+export const CODEC_CHOICES: readonly Codec[] = [...CODEC_PRIORITY, "av1High"];
+
 export function codecUsable(c: Codec, decoders: Codec[], hostCodecs?: Codec[]): boolean {
-  return c === "h264" || (decoders.includes(c) && (hostCodecs?.includes(c) ?? true));
+  return c === "h264" || (decoders.includes(c) && (hostCodecs?.includes(c) ?? c !== "av1High"));
 }
 
 export function bestCodec(decoders: Codec[], hostCodecs?: Codec[]): Codec {
@@ -552,7 +556,7 @@ let availableNativeDecoders = new Set<Codec>();
 let activeNativeDecoders = new Set<Codec>();
 let failedNativeDecoders = new Set<Codec>();
 
-const CANONICAL_CODECS: readonly Codec[] = ["h264", "h265", "av1"];
+const CANONICAL_CODECS: readonly Codec[] = ["h264", "h265", "av1", "av1High"];
 
 function mergeAvailableDecoders(): Codec[] {
   const out: Codec[] = [];
@@ -627,7 +631,7 @@ export function supportedDecoders(uaRaw = ua): Promise<Codec[]> {
   probeCache ??= (async () => {
     const probed = new Set<Codec>();
     const hvccFirst = prefersHvccFirst(uaRaw);
-    for (const c of ["h264", "h265", "av1"] as Codec[]) {
+    for (const c of ["h264", "h265", "av1", "av1High"] as Codec[]) {
       const candidates =
         c === "h265"
           ? hvccFirst

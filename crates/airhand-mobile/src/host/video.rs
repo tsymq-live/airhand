@@ -484,13 +484,13 @@ fn has_parameter_sets(data: &[u8], codec: Codec) -> bool {
                 34 => has_pps = true,
                 _ => {}
             },
-            Codec::AV1 | Codec::Unknown(_) => return true,
+            Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => return true,
         }
     }
     match codec {
         Codec::H264 => has_sps && has_pps,
         Codec::H265 => has_vps && has_sps && has_pps,
-        Codec::AV1 | Codec::Unknown(_) => true,
+        Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => true,
     }
 }
 

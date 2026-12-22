@@ -83,7 +83,7 @@ fn codec_guid(codec: Codec) -> Result<Guid> {
     match codec {
         Codec::H264 => Ok(NV_ENC_CODEC_H264_GUID),
         Codec::H265 => Ok(NV_ENC_CODEC_HEVC_GUID),
-        Codec::AV1 | Codec::Unknown(_) => bail!("NVENC 11.1 does not support {codec:?}"),
+        Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => bail!("NVENC 11.1 does not support {codec:?}"),
     }
 }
 
@@ -445,7 +445,7 @@ impl NvencEncoder {
                     h264.h264_vui_parameters.colour_matrix = 1;
                 }
             }
-            Codec::AV1 | Codec::Unknown(_) => unreachable!(),
+            Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => unreachable!(),
         }
 
         let mut init_params = NvEncInitializeParams {

@@ -178,6 +178,7 @@ const en: Record<MsgKey, Msg> = {
   "preset.native.desc": "Native · 60fps · 30 Mbps, LAN",
   "codec.hint.h264": "Best compatibility",
   "codec.hint.h265": "30–40% less bandwidth at same quality",
+  "codec.hint.av1High": "AV1 High software encoding keeps color detail in fine lines and small text. Uses more CPU and bandwidth",
   "codec.hint.av1": "40–50% less bandwidth at same quality",
   "grid.summary": (p) => `${p.n} ${plural(p.n, "device", "devices")} · Click a screen to take control`,
   "grid.add": "Add device",

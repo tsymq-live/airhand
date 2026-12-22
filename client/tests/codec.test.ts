@@ -59,6 +59,27 @@ test("关键帧：参数集单独拿出来，其余改为 4 字节长度前缀�
   assert.deepEqual(Array.from(r.data), [0, 0, 0, IDR.length, ...IDR]);
 });
 
+test("真彩：单独探测 AV1 High，不要求硬件 AV1，也不自动启用", async (t) => {
+  const previous = globalThis.VideoDecoder;
+  t.after(() => { globalThis.VideoDecoder = previous; });
+  const high = "av01.1.13M.08.0.000.01.01.01.0";
+  globalThis.VideoDecoder = class {
+    static async isConfigSupported(config: VideoDecoderConfig) {
+      return { supported: config.codec === high && config.hardwareAcceleration === "prefer-software" };
+    }
+  } as any;
+  assert.equal(codecString("av1High", new Uint8Array()), high);
+  resetDecoderProbeForTest();
+  t.after(resetDecoderProbeForTest);
+  const support = { decoders: await supportedDecoders() };
+  assert.deepEqual(support.decoders, ["h264", "av1High"]);
+  assert.ok(!codecUsable("av1High", support.decoders));
+  assert.ok(codecUsable("av1High", support.decoders, ["av1High"]));
+  assert.ok(!codecUsable("av1High", support.decoders, ["av1"]));
+  assert.ok(!codecUsable("av1High", ["av1"], ["av1High"]));
+  assert.equal(bestCodec(support.decoders, ["av1High", "h264"]), "h264");
+});
+
 test("非关键帧：多个 slice 都保留", () => {
   const p1 = [0x41, 0x9a, 0x01];
   const p2 = [0x41, 0x9b, 0x02, 0x03];
@@ -341,7 +362,7 @@ test("macOS WKWebView / Safari UA 优先按 HVCC 探测 H.265，Chrome on macOS 
   try {
     resetDecoderProbeForTest();
     const out = await supportedDecoders(macWkWebViewUa);
-    assert.deepEqual(out, ["h264", "h265", "av1"]);
+    assert.deepEqual(out, ["h264", "h265", "av1", "av1High"]);
     assert.equal(hevcOrder[0].hasDesc, true);
     assert.equal(decoderFormat("h265"), "hvcc");
     assert.equal(decoderHardwareAcceleration("h264"), "prefer-hardware");

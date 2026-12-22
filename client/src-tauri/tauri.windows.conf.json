@@ -6,6 +6,7 @@
   },
   "bundle": {
     "resources": {
+      "licenses/libaom.txt": "licenses/libaom.txt",
       "windows/conpty": "conpty",
       "windows/vdd/MttVDD.inf": "vdd/MttVDD.inf",
       "windows/vdd/mttvdd.cat": "vdd/mttvdd.cat",

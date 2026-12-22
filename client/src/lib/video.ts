@@ -603,6 +603,11 @@ export class VideoPlayer {
             this.options.recovered(kind);
           }
           let crop: OffscreenCanvas | null = null;
+          if (kind === "av1High" && (frame.format === "NV12" || frame.format?.startsWith("I42"))) {
+            frame.close();
+            this.unsupported(kind);
+            return;
+          }
           if (kind === "av1" && hasExposedPadding(frame, width, height)) {
             try {
               crop = cropCanvas ??= new OffscreenCanvas(width, height);

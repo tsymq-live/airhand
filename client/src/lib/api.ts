@@ -14,7 +14,7 @@ import type { ScrollStyle } from "./scroll-style";
 import type { VisibilityWindow } from "./visibility";
 
 export type { GamepadSettings, GpuInfo, GpuPreference, GpuStatus };
-export type Codec = "h264" | "h265" | "av1";
+export type Codec = "h264" | "h265" | "av1" | "av1High";
 
 export interface QualitySettings {
   fps: number;

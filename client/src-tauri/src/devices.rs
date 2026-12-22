@@ -372,7 +372,8 @@ fn prefs_from(item: &Item) -> Option<DevicePrefs> {
 fn quality_from(item: &Item) -> Option<QualitySettings> {
     let t = item.as_table_like()?;
     let int = |k: &str| t.get(k).and_then(Item::as_integer);
-    let codec = Codec::from_name(&t.get("codec").and_then(Item::as_str)?.to_ascii_lowercase())?;
+    let name = t.get("codec").and_then(Item::as_str)?;
+    let codec = Codec::from_name(name).or_else(|| Codec::from_name(&name.to_ascii_lowercase()))?;
     Some(QualitySettings {
         fps: u8::try_from(int("fps")?)
             .ok()

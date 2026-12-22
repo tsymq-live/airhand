@@ -44,7 +44,7 @@ pub(crate) fn classify_encoder_failure(
     if uses_gpu {
         return FailureAction::RetryOnCpu;
     }
-    if hardware && codec != Codec::H264 {
+    if codec == Codec::AV1High || (hardware && codec != Codec::H264) {
         *non_h264_failures += 1;
         if never_output || *non_h264_failures >= 2 {
             *non_h264_failures = 0;

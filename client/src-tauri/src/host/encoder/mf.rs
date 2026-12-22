@@ -52,7 +52,7 @@ fn subtype(c: Codec) -> GUID {
     match c {
         Codec::H264 | Codec::Unknown(_) => MFVideoFormat_H264,
         Codec::H265 => MFVideoFormat_HEVC,
-        Codec::AV1 => MFVideoFormat_AV1,
+        Codec::AV1 | Codec::AV1High => MFVideoFormat_AV1,
     }
 }
 
@@ -91,6 +91,7 @@ fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
 fn enum_mfts(codec: Codec, luid: Option<u64>) -> Result<Vec<IMFActivate>> {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
+    ensure!(codec != Codec::AV1High, "MFT input is NV12, not 4:4:4");
     ensure_init()?;
     let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
     let output = MFT_REGISTER_TYPE_INFO {
@@ -612,7 +613,7 @@ fn ltr_trusted(codec: Codec, name: &str) -> bool {
     match codec {
         Codec::H264 => true,
         Codec::AV1 => name.contains("NVIDIA"),
-        Codec::H265 | Codec::Unknown(_) => false,
+        Codec::H265 | Codec::AV1High | Codec::Unknown(_) => false,
     }
 }
 
@@ -863,7 +864,7 @@ impl MfEncoder {
                             &MF_MT_MPEG2_PROFILE,
                             eAVEncH265VProfile_Main_420_8.0 as u32,
                         )?,
-                        Codec::AV1 | Codec::Unknown(_) => {}
+                        Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => {}
                     }
                 }
                 if with_color {
@@ -875,7 +876,7 @@ impl MfEncoder {
                 Codec::H264 | Codec::H265 => {
                     &[(true, true), (true, false), (false, true), (false, false)]
                 }
-                Codec::AV1 | Codec::Unknown(_) => &[(true, true), (true, false)],
+                Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => &[(true, true), (true, false)],
             };
             let mut first_err = None;
             for &(with_profile, with_color) in candidates {
@@ -1400,7 +1401,7 @@ impl MfEncoder {
                     clean || annexb_nal_types(&data, true).any(|t| (16..=21).contains(&t))
                 }
                 Codec::AV1 => super::av1_is_key_frame_with_sequence_header(&data),
-                Codec::Unknown(_) => clean,
+                Codec::AV1High | Codec::Unknown(_) => clean,
             };
             if let Some(ps) = extract_parameter_sets(self.info.codec, &data) {
                 self.seq_header = ps;
@@ -1424,7 +1425,7 @@ impl MfEncoder {
                         }
                         vps && sps && pps
                     }
-                    Codec::AV1 | Codec::Unknown(_) => true,
+                    Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => true,
                 };
                 if !has_ps {
                     let mut v = Vec::with_capacity(self.seq_header.len() + data.len());
@@ -1727,7 +1728,7 @@ mod tests {
         std::fs::write(&path, stream).unwrap();
         let format = match codec {
             Codec::H265 => "hevc",
-            Codec::AV1 => "obu",
+            Codec::AV1 | Codec::AV1High => "obu",
             _ => "h264",
         };
         let strict: &[&str] = if codec == Codec::H265 {

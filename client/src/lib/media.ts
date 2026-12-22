@@ -13,7 +13,7 @@ export const AUDIO_RATE = 48000;
 export const AUDIO_FRAME = 960;
 export const AUDIO_CHANNELS = 2;
 
-const CODECS: Codec[] = ["h264", "h265", "av1"];
+const CODECS: Codec[] = ["h264", "h265", "av1", "av1High"];
 
 export interface VideoHeader {
   seq: number;

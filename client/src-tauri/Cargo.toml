@@ -131,6 +131,7 @@ dirs = "7"
 # 控制端的手柄插成本机的虚拟 Xbox 360 手柄（见 src/host/gamepad.rs）：Windows 经 usbip-win2，Linux 经 vhci-hcd 或 uinput。
 # Windows 上的 USB 键鼠和麦克风也插在同一个 dock 上（见 src/host/input/windows.rs、src/host/mic/usb.rs）。
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+libaom-sys = { version = "0.18.1", default-features = false, features = ["av1_encoder"] }
 airhand-dock = { path = "../../crates/airhand-dock" }
 
 # Linux 被控端：X11（MIT-SHM 采集 + DAMAGE 变化检测 + XFIXES 光标/剪贴板 + XTEST 注入），

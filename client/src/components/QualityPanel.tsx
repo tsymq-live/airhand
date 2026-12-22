@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api, type Codec, type QualitySettings } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { CODEC_PRIORITY, codecUsable, needsWindowsHevcExtension } from "../lib/codec";
+import { CODEC_CHOICES, codecUsable, needsWindowsHevcExtension } from "../lib/codec";
 import { ENHANCE_LEVELS } from "../lib/enhance";
 import { CODEC_LABEL, PRESETS, codecHint, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
@@ -143,7 +143,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
           <Label text={t("quality.codec")} />
           <div className="segmented">
-            {CODEC_PRIORITY.map((c) => {
+            {CODEC_CHOICES.map((c) => {
               const ok = codecOk(c);
               const why = !decoders.includes(c)
                 ? c === "h265" && winHevcExtMissing
