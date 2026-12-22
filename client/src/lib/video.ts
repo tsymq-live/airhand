@@ -18,6 +18,7 @@ import {
   matchedDecoderProfiles,
 } from "./codec.ts";
 import { renderPlan, StreamEnhancer, type Area, type EnhanceLevel } from "./enhance.ts";
+import { hasExposedPadding, imageSize, type VideoImage } from "./fit.ts";
 import { RAW_PIX_NV12, type RawVideoHeader, type VideoHeader } from "./media.ts";
 
 interface PendingVideo {
@@ -83,6 +84,7 @@ export class VideoPlayer {
   private queuedBytes = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private last: VideoFrame | null = null;
+  private lastCrop: OffscreenCanvas | null = null;
   private presented = false;
   private frameW = 0;
   private frameH = 0;
@@ -126,7 +128,7 @@ export class VideoPlayer {
   }
 
   /** 借用到下一帧为止，不要 close。 */
-  get latest(): VideoFrame | null { return this.presented ? this.last : null; }
+  get latest(): VideoImage | null { return this.presented ? this.lastCrop ?? this.last : null; }
 
   reset() {
     // 旧帧只允许在原画布上重画；重新绑定后的 USB 输出必须等本次连接自己的首帧。
@@ -153,6 +155,7 @@ export class VideoPlayer {
     this.resetHevcTrials();
     this.last?.close();
     this.last = null;
+    this.lastCrop = null;
     this.enhancer?.dispose();
     this.enhancer = null;
   }
@@ -256,7 +259,7 @@ export class VideoPlayer {
     if (this.level === level && this.area?.w === area?.w && this.area?.h === area?.h && this.area?.fixed === area?.fixed) return;
     this.area = area ? { ...area } : null;
     this.level = level;
-    if (this.last) this.render(this.last);
+    if (this.last) this.render(this.last, this.lastCrop);
   }
 
   push(h: VideoHeader, data: Uint8Array) {
@@ -598,7 +601,19 @@ export class VideoPlayer {
             }
             this.options.recovered(kind);
           }
-          this.draw(frame);
+          let crop: OffscreenCanvas | null = null;
+          if (kind === "av1" && hasExposedPadding(frame, width, height)) {
+            try {
+              crop = new OffscreenCanvas(width, height);
+              const cropCtx = crop.getContext("2d", { alpha: false });
+              if (!cropCtx) throw new Error("no 2D canvas");
+              cropCtx.drawImage(frame, 0, 0);
+            } catch (e) {
+              console.warn("can't crop the decoded AV1 frame", e);
+              crop = null;
+            }
+          }
+          this.draw(frame, crop);
           if (decoder && this.decoder === decoder) this.armOutputTimer(decoder);
         },
         error: (e) => {
@@ -627,7 +642,7 @@ export class VideoPlayer {
     }
   }
 
-  private draw(frame: VideoFrame) {
+  private draw(frame: VideoFrame, crop: OffscreenCanvas | null = null) {
     let stored = false;
     try {
       const t0 = this.pending.get(frame.timestamp);
@@ -645,8 +660,7 @@ export class VideoPlayer {
         }
       }
 
-      const w = frame.displayWidth;
-      const h = frame.displayHeight;
+      const [w, h] = crop ? [crop.width, crop.height] : imageSize(frame);
       if (w !== this.frameW || h !== this.frameH) {
         this.frameW = w;
         this.frameH = h;
@@ -654,8 +668,9 @@ export class VideoPlayer {
       }
       this.last?.close();
       this.last = frame;
+      this.lastCrop = crop;
       stored = true;
-      this.render(frame);
+      this.render(frame, crop);
       this.presented = true;
       this.options.presented?.();
     } finally {
@@ -663,15 +678,15 @@ export class VideoPlayer {
     }
   }
 
-  private render(frame: VideoFrame) {
+  private render(frame: VideoFrame, crop: OffscreenCanvas | null = null) {
     const r0 = performance.now();
     try {
       const { canvas, ctx } = this.options;
-      const fw = frame.displayWidth;
-      const fh = frame.displayHeight;
+      const image: VideoImage = crop ?? frame;
+      const [fw, fh] = imageSize(image);
       const plan = renderPlan(fw, fh, this.area, this.level);
       let enhanced: OffscreenCanvas | null = null;
-      if (plan.enhance && !this.enhanceBroken) {
+      if (plan.enhance && !crop && !this.enhanceBroken) {
         if (this.options.enhance) {
           enhanced = this.options.enhance(frame, plan.w, plan.h, this.level);
         } else {
@@ -685,11 +700,11 @@ export class VideoPlayer {
       }
       if (enhanced && this.drawEnhanced(enhanced)) return;
       if (plan.w === fw && plan.h === fh) {
-        ctx.drawImage(frame, 0, 0);
+        ctx.drawImage(image, 0, 0);
       } else {
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = "high";
-        ctx.drawImage(frame, 0, 0, plan.w, plan.h);
+        ctx.drawImage(image, 0, 0, plan.w, plan.h);
       }
     } finally {
       const rms = Math.max(0, performance.now() - r0);

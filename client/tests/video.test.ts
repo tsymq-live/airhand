@@ -52,6 +52,58 @@ test("decoder configure errors recover; late output is closed without drawing", 
   }
 });
 
+test("AV1 解码帧暴露对齐填充时裁到包头画面大小", () => {
+  const previousDecoder = (globalThis as any).VideoDecoder;
+  const previousChunk = (globalThis as any).EncodedVideoChunk;
+  const previousCanvas = (globalThis as any).OffscreenCanvas;
+  const decoders: any[] = [];
+  const crops: any[] = [];
+  (globalThis as any).OffscreenCanvas = class {
+    width: number;
+    height: number;
+    source: any;
+    constructor(width: number, height: number) { this.width = width; this.height = height; crops.push(this); }
+    getContext() { return { drawImage: (frame: any) => { this.source = frame; } }; }
+  };
+  (globalThis as any).VideoDecoder = class {
+    state = "unconfigured";
+    decodeQueueSize = 0;
+    callbacks: any;
+    constructor(callbacks: any) { this.callbacks = callbacks; decoders.push(this); }
+    configure() { this.state = "configured"; }
+    close() { this.state = "closed"; }
+    decode() {}
+  };
+  (globalThis as any).EncodedVideoChunk = class { constructor(_: any) {} };
+  const draws: any[] = [];
+  const sizes: number[][] = [];
+  const player = new VideoPlayer({
+    canvas: { width: 16, height: 16 } as any,
+    ctx: { drawImage: (...args: any[]) => draws.push(args) } as any,
+    sync: { onVideo: (_h: number, now: number) => now } as any,
+    requestKeyframe() {}, unsupported() {}, recovered() {}, resized: (w, h) => sizes.push([w, h]),
+  });
+  const frame = {
+    timestamp: 1000, displayWidth: 1920, displayHeight: 1088, codedWidth: 1920, codedHeight: 1088,
+    visibleRect: { x: 0, y: 0, width: 1920, height: 1088 }, close() {},
+  };
+  try {
+    player.push({ seq: 1, key: true, codec: "av1", width: 1920, height: 1080, captureUs: 0 }, new Uint8Array(1));
+    decoders[0].callbacks.output(frame);
+    assert.deepEqual(sizes, [[1920, 1080]]);
+    assert.equal(crops.length, 1);
+    assert.deepEqual([crops[0].width, crops[0].height], [1920, 1080]);
+    assert.equal(crops[0].source, frame);
+    assert.equal(draws.at(-1)?.[0], crops[0]);
+    assert.equal(player.latest, crops[0]);
+  } finally {
+    player.dispose();
+    (globalThis as any).VideoDecoder = previousDecoder;
+    (globalThis as any).EncodedVideoChunk = previousChunk;
+    (globalThis as any).OffscreenCanvas = previousCanvas;
+  }
+});
+
 test("画面增强：canvas 变成显示的大小、用最后一帧马上重画；增强不了时用浏览器缩放；报的是画面的大小", () => {
   const previous = (globalThis as any).VideoDecoder;
   const chunks = (globalThis as any).EncodedVideoChunk;
