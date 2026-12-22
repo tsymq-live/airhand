@@ -493,6 +493,7 @@ const en: Record<MsgKey, Msg> = {
   "gamepad.noRumble": "(no rumble)",
   "gamepad.note": "Sent to active session; buttons map to Xbox layout",
   "gamepad.none": "No gamepads detected: connect one and press any button",
+  "combo.ctrlAltDel": "Ctrl + Alt + Del (host USB HID only)",
   "combo.winStart": "Start menu (Win)",
   "combo.altTab": "Switch windows (Alt + Tab)",
   "combo.winD": "Show desktop (Win + D)",

@@ -38,6 +38,7 @@ use objc2_video_toolbox::{
     kVTPixelTransferPropertyKey_ScalingMode, kVTProfileLevel_H264_High_AutoLevel,
     kVTProfileLevel_HEVC_Main_AutoLevel, kVTScalingMode_Normal,
     kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
+    kVTPropertyNotSupportedErr,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
     kVTVideoEncoderSpecification_RequiredEncoderGPURegistryID,
 };
@@ -95,6 +96,23 @@ fn opaque(d: CFRetained<CFDictionary<CFString, CFType>>) -> CFRetained<CFDiction
 
 const ENCODE_WAIT: Duration = Duration::from_millis(150);
 
+fn check_property_status(codec: Codec, key: &CFString, status: i32) -> Result<()> {
+    // 部分半虚拟化硬件编码器不支持指定 ProfileLevel，但用默认值就能编码。
+    if status == kVTPropertyNotSupportedErr
+        && key == unsafe { kVTCompressionPropertyKey_ProfileLevel }
+    {
+        tracing::debug!(
+            ?codec,
+            status,
+            "VideoToolbox ProfileLevel unsupported, using encoder default"
+        );
+    } else if status != 0 {
+        bail!("VTSessionSetProperty({key}): OSStatus {status}");
+    }
+    Ok(())
+}
+
+/// 本机是否有这种格式的硬件编码器（Apple 芯片：H.264 / HEVC）。
 pub fn has_hardware(codec: Codec) -> bool {
     if codec == Codec::AV1 {
         return false;
@@ -466,10 +484,7 @@ impl VtEncoder {
 
     fn set(&self, key: &CFString, value: &CFType) -> Result<()> {
         let status = unsafe { VTSessionSetProperty(&self.session, key, Some(value)) };
-        if status != 0 {
-            bail!("VTSessionSetProperty({key}): OSStatus {status}");
-        }
-        Ok(())
+        check_property_status(self.info.codec, key, status)
     }
 
     fn pixel_buffer(&mut self, bgra: &[u8]) -> Result<CFRetained<CVPixelBuffer>> {

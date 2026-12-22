@@ -489,6 +489,7 @@ export default {
   "gamepad.noRumble": "（无震动）",
   "gamepad.note": "仅发往当前查看的会话，各品牌手柄自动按 Xbox 布局映射",
   "gamepad.none": "未检测到手柄：连接手柄后按任意键唤醒",
+  "combo.ctrlAltDel": "Ctrl + Alt + Del（仅被控端 USB HID 支持）",
   "combo.winStart": "Win 开始菜单",
   "combo.altTab": "Alt + Tab 切换窗口",
   "combo.winD": "Win + D 显示桌面",
