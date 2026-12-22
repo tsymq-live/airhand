@@ -10,6 +10,7 @@ const base = ({ size = 18, ...rest }: P, ch: ReactNode) => (
 const mk = (ch: ReactNode) => (p: P) => base(p, ch);
 const win = (ch: ReactNode) => <svg width={10} height={10} viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth={1} aria-hidden>{ch}</svg>;
 
+export const IconPlug = mk(<><path d="M8.5 3v5m7-5v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3M4.5 8h15" /></>);
 export const IconPlus = mk(<path d="M12 5v14M5 12h14" />);
 export const IconAppWindow = mk(<><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M3 9h18M6 6.5h.5M9 6.5h.5" /></>);
 export const IconArrowLeft = mk(<path d="M19 12H5M11 6l-6 6 6 6" />);

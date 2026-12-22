@@ -18,7 +18,7 @@ import { VIRTUAL_SCALES } from "../lib/device-prefs";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import {
-  IconAppWindow, IconArrowLeft, IconChevron, IconClipboard, IconClose, IconController, IconCpu, IconEye,
+  IconAppWindow, IconArrowLeft, IconChevron, IconChevronRight, IconPlug, IconClipboard, IconClose, IconController, IconCpu, IconEye,
   IconFit, IconGamepad, IconKeyboard, IconCamera, IconMic, IconMicOff, IconMonitor,
   IconMonitorPlus, IconMouse, IconPointer, IconPopIn, IconPopOut,
   IconShield, IconShieldOff, IconSliders, IconVirtualScreen,
@@ -55,7 +55,7 @@ const combosFor = (platform: Platform | null, os: string) =>
   platform === "mac" ? MAC_COMBOS : platform === "linux" ? LINUX_COMBOS : platform === "windows" ? WINDOWS_COMBOS
     : (os === "" || /windows/i.test(os) ? WINDOWS_COMBOS : /^macos/i.test(os) ? MAC_COMBOS : LINUX_COMBOS);
 
-type Menu = null | "camera" | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "gamepad" | "notices" | "sessions";
+type Menu = null | "peripherals" | "quality" | "scale" | "keys" | "display" | "clipboard" | "audio" | "privacy" | "notices" | "sessions";
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
 
 function MenuToggle({ label, checked, disabled, onChange }: {
@@ -86,8 +86,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
     wasAnnotating.current = s.annotating;
   }, [s, s.annotating, s.annotationGeneration]);
   const [toastHovered, setToastHovered] = useState(false);
-  useSyncExternalStore(gamepads.subscribe, gamepads.getVersion);
-  const pads = gamepads.pads;
   const [dropping, setDropping] = useState(false);
   const closeMenu = useCallback(() => { setMenu(null); s.focus(); }, [s]);
   const toggleMenu = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
@@ -147,18 +145,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
   };
 
   const st = s.stats;
-  const canSendCamera = !s.viewOnly && s.cameraState !== null && s.cameraState !== "unsupported";
-  const canOutputScreen = api.kind === "desktop" && OS !== "mac" && !s.application;
-  const videoOn = s.cameraEnabled || s.screenEnabled;
-  const videoProblem = s.cameraError || [s.cameraState, s.screenState].some(
-    (state) => state && !["available", "ready", "streaming"].includes(state));
-  const videoLabel = t(s.cameraEnabled ? "camera.sharing" : s.screenEnabled ? "camera.outputOn" : "camera.title");
   const live = s.state === "live";
   const detachedApp = s.application && s.isPopped(0);
   useEffect(() => {
     if (s.appPopupBlocked) setToast(t("apps.blocked"));
   }, [s.appPopupBlocked]);
-  const MouseIcon = MOUSE_ICONS[s.mouseMode];
   const showingAll = s.allDisplays && s.shown.length > 1;
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
   const rttClass = rtt == null ? "" : rtt < 60 ? "good" : rtt < 150 ? "ok" : "bad";
@@ -203,7 +194,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
         </div>
 
-        <div className="tb-right">
+        <div className="tb-right session-tools">
           {s.viewOnly && (
             <span className="badge" title={t("connect.viewOnlyTip")}>
               <IconEye size={14} /><span>{t("connect.viewOnly")}</span>
@@ -211,25 +202,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
           {live && !s.application && (
             <button type="button" className="tb-btn" onClick={() => switchDesktopMode(s)}
-              title={t("session.modeReconnect")}>
-              <IconEye size={15} /><span>{t(s.viewOnly ? "session.requestControl" : "session.switchView")}</span>
+              aria-label={t(s.viewOnly ? "session.requestControl" : "session.switchView")} title={t("session.modeReconnect")}>
+              <IconEye size={15} /><span>{t(s.viewOnly ? "session.requestControl" : "connect.viewOnly")}</span>
             </button>
-          )}
-          {live && (canSendCamera || canOutputScreen) && (
-            <div className="menu-anchor">
-              <button type="button" className={`tb-btn icon ${videoOn ? "on" : ""}`}
-                aria-expanded={menu === "camera"} aria-label={videoLabel} title={videoLabel}
-                onClick={() => toggleMenu("camera")}>
-                <IconCamera size={17} />
-                {videoProblem ? <span className="tb-dot warn" /> : videoOn && <span className="tb-dot" />}
-              </button>
-              {menu === "camera" && (
-                <Dropdown onClose={closeMenu} className="audio-menu">
-                  {canSendCamera && <CameraSwitch s={s} output={false} />}
-                  {canOutputScreen && <CameraSwitch s={s} output />}
-                </Dropdown>
-              )}
-            </div>
           )}
           <AnnotationToggle s={s} screen={s.screen} />
           {!s.application && <SystemShortcuts s={s} screen={s.screen} fullscreen={immersive} />}
@@ -344,7 +319,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
 
           <div className="menu-anchor">
-            <button className={`tb-btn ${menu === "quality" ? "on" : ""}`} onClick={() => toggleMenu("quality")}><IconSliders size={16} /><span>{t("session.quality")}</span></button>
+            <button title={t("session.quality")} className={`tb-btn ${menu === "quality" ? "on" : ""}`} onClick={() => toggleMenu("quality")}><IconSliders size={16} /><span>{t("session.quality")}</span></button>
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
           </div>
 
@@ -422,19 +397,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </div>
           )}
 
-          {!s.viewOnly && !s.application && s.micState !== null && s.micState !== "unsupported" && (
-            <div className="menu-anchor">
-              <button className={`tb-btn ${menu === "mic" ? "on" : ""}`} title={s.micLive ? t("session.micOn") : t("session.mic")} onClick={() => toggleMenu("mic")}>
-                {s.micEnabled ? <IconMic size={16} /> : <IconMicOff size={16} />}<span>{t("session.micShort")}</span>
-                {micProblem(s) ? <span className="tb-dot warn" /> : s.micLive && <span className="tb-dot" />}
-              </button>
-              {menu === "mic" && (
-                <Dropdown onClose={closeMenu} className="audio-menu">
-                  <MenuToggle checked={s.micEnabled} onChange={(v) => s.setMicEnabled(v)} label={<>{t("mic.send")}<span className="muted small block">{micHint(s)}</span></>} />
-                </Dropdown>
-              )}
-            </div>
-          )}
+          <PeripheralMenu s={s} open={menu === "peripherals"} onToggle={() => toggleMenu("peripherals")} onClose={closeMenu} />
 
           {!s.viewOnly && !s.application && (s.virtualDisplayState !== null || s.privacyState !== null) && (
             <div className="menu-anchor">
@@ -448,40 +411,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 {s.privacyState === "failed" || s.privacyState === "screenOnly" || s.virtualDisplayState === "failed" ? <span className="tb-dot warn" /> : (privacyActive(s) || virtualActive(s)) && <span className="tb-dot" />}
               </button>
               {menu === "privacy" && <VirtualPrivacyMenu s={s} onClose={closeMenu} />}
-            </div>
-          )}
-
-          {!s.viewOnly && !s.application && s.gamepadState !== null && (s.gamepadState !== "unsupported" || pads.length > 0) && (
-            <div className="menu-anchor">
-              <button className={`tb-btn ${menu === "gamepad" ? "on" : ""}`} title={pads.length > 0 && s.gamepadSendable ? t("session.gamepadOn") : t("session.gamepad")} onClick={() => toggleMenu("gamepad")}>
-                <IconController size={16} /><span>{t("session.gamepad")}</span>
-                {pads.length > 0 && (s.gamepadEnabled && s.gamepadState !== "ready" ? <span className="tb-dot warn" /> : s.gamepadSendable && <span className="tb-dot" />)}
-              </button>
-              {menu === "gamepad" && (
-                <Dropdown onClose={closeMenu} className="audio-menu">
-                  <MenuToggle checked={s.gamepadEnabled} onChange={(v) => s.setGamepadEnabled(v)} label={<>{t("gamepad.send")}<span className="muted small block">{gamepadHint(s.gamepadState, s.hostPlatform, s.gamepadDetail)}</span></>} />
-                  <div className="dd-sep" />
-                  {pads.length === 0 ? (
-                    <div className="dd-foot muted small">{t("gamepad.none")}</div>
-                  ) : (
-                    <>
-                      <div className="dd-foot muted small">{t("gamepad.pads")}</div>
-                      {pads.map((p) => <div key={p.pad} className="dd-foot small">{t("gamepad.pad", { n: p.pad + 1, name: p.name })}{!p.rumble && <span className="muted"> {t("gamepad.noRumble")}</span>}</div>)}
-                    </>
-                  )}
-                  <div className="dd-sep" />
-                  <div className="dd-foot muted small">{t("gamepad.note")}</div>
-                </Dropdown>
-              )}
-            </div>
-          )}
-
-          {!s.viewOnly && !s.application && s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
-            <div className="menu-anchor">
-              <button className={`tb-btn ${menu === "mouse" || s.mouseMode === "game" ? "on" : ""}`} title={t("session.mouse", { mode: t(`mouse.${s.mouseMode}`) })} onClick={() => toggleMenu("mouse")}>
-                <MouseIcon size={16} /><span>{t("mouse.title")}</span>
-              </button>
-              {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
             </div>
           )}
 
@@ -579,14 +508,111 @@ export function SessionView({ s }: { s: RemoteSession }) {
   );
 }
 
-function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
+function PeripheralMenu({ s, open, onToggle, onClose }: {
+  s: RemoteSession; open: boolean; onToggle: () => void; onClose: () => void;
+}) {
+  useSyncExternalStore(gamepads.subscribe, gamepads.getVersion);
+  const pads = gamepads.pads;
+  const canSendCamera = !s.viewOnly && s.cameraState !== null && s.cameraState !== "unsupported";
+  const canOutputScreen = api.kind === "desktop" && OS !== "mac" && !s.application;
+  const videoOn = s.cameraEnabled || s.screenEnabled;
+  const videoProblem = s.cameraError || [s.cameraState, s.screenState].some(
+    (state) => state && !["available", "ready", "streaming"].includes(state));
+  const videoLabel = t(s.cameraEnabled ? "camera.sharing" : s.screenEnabled ? "camera.outputOn" : "camera.title");
+  const control = !s.viewOnly && !s.application;
+  const mouse = control && s.hostPlatform !== "android" && s.hostPlatform !== "ios";
+  const mic = control && s.micState !== null && s.micState !== "unsupported";
+  const video = s.state === "live" && (canSendCamera || canOutputScreen);
+  const padState = s.gamepadState;
+  const pad = control && padState !== null && (padState !== "unsupported" || pads.length > 0);
+  const padOn = pad && pads.length > 0 && s.gamepadSendable;
+  const padWarn = pad && pads.length > 0 && s.gamepadEnabled && s.gamepadState !== "ready";
+  const warning = (mic && micProblem(s)) || (video && videoProblem) || padWarn;
+  const active = (mouse && s.mouseMode === "game") || (mic && s.micLive) || (video && videoOn) || padOn;
+  const label = [t("session.peripherals"), mic && s.micLive && t("session.micOn"),
+    video && videoOn && videoLabel, padOn && t("session.gamepadOn")].filter(Boolean).join(" · ");
+  const available = mouse || mic || video || pad;
+  useEffect(() => {
+    if (!available && open) onClose();
+  }, [available, open, onClose]);
+  if (!available) return null;
+  return (
+    <div className="menu-anchor peripheral-anchor">
+      <button type="button" className={`tb-btn peripheral-trigger ${open || active ? "on" : ""}`}
+        title={label} aria-label={label} aria-expanded={open} onClick={onToggle}>
+        {mic && s.micLive && <IconMic size={16} />}
+        {video && videoOn && <IconCamera size={16} />}
+        {!(mic && s.micLive) && !(video && videoOn) && <IconPlug size={16} />}
+        <span>{t("session.peripherals")}</span><IconChevron size={12} />
+        {warning ? <span className="tb-dot warn" /> : active && <span className="tb-dot" />}
+      </button>
+      {open && (
+        <Dropdown onClose={onClose} className="peripheral-menu">
+          {mouse && (
+            <PeripheralItem icon={<IconMouse size={17} />} label={t("mouse.title")} detail={t(`mouse.${s.mouseMode}`)} active={s.mouseMode === "game"}>
+              <MouseOptions s={s} onClose={onClose} />
+            </PeripheralItem>
+          )}
+          {mic && (
+            <PeripheralItem icon={s.micEnabled ? <IconMic size={17} /> : <IconMicOff size={17} />}
+              label={t("session.micShort")} active={s.micLive} warning={micProblem(s)}>
+              <MenuToggle checked={s.micEnabled} onChange={(v) => s.setMicEnabled(v)} label={<>{t("mic.send")}<span className="muted small block">{micHint(s)}</span></>} />
+            </PeripheralItem>
+          )}
+          {video && (
+            <PeripheralItem icon={<IconCamera size={17} />} label={t("camera.title")} active={videoOn}
+              detail={videoOn ? videoLabel : undefined} warning={Boolean(videoProblem)}>
+              {canSendCamera && <CameraSwitch s={s} output={false} />}
+              {canOutputScreen && <CameraSwitch s={s} output />}
+            </PeripheralItem>
+          )}
+          {pad && (
+            <PeripheralItem icon={<IconController size={17} />} label={t("session.gamepad")} active={padOn} warning={padWarn}>
+              <MenuToggle checked={s.gamepadEnabled} onChange={(v) => s.setGamepadEnabled(v)} label={<>{t("gamepad.send")}<span className="muted small block">{gamepadHint(padState, s.hostPlatform, s.gamepadDetail)}</span></>} />
+              <div className="dd-sep" />
+              {pads.length === 0 ? (
+                <div className="dd-foot muted small">{t("gamepad.none")}</div>
+              ) : (
+                <>
+                  <div className="dd-foot muted small">{t("gamepad.pads")}</div>
+                  {pads.map((p) => <div key={p.pad} className="dd-foot small">{t("gamepad.pad", { n: p.pad + 1, name: p.name })}{!p.rumble && <span className="muted"> {t("gamepad.noRumble")}</span>}</div>)}
+                </>
+              )}
+              <div className="dd-sep" />
+              <div className="dd-foot muted small">{t("gamepad.note")}</div>
+            </PeripheralItem>
+          )}
+        </Dropdown>
+      )}
+    </div>
+  );
+}
+
+function PeripheralItem({ icon, label, detail, active, warning, children }: {
+  icon: ReactNode; label: string; detail?: string; active: boolean; warning?: boolean; children: ReactNode;
+}) {
+  const group = useId();
+  return (
+    <details className="peripheral-item" name="session-peripherals">
+      <summary className="dd-item" aria-controls={group}>
+        {icon}<span>{label}</span>
+        <span className={warning ? "issue" : active ? "enabled" : ""}>
+          {warning ? t("session.deviceIssue") : detail ?? t(active ? "session.deviceOn" : "session.deviceOff")}
+        </span>
+        <IconChevronRight size={14} />
+      </summary>
+      <div className="peripheral-options" id={group}>{children}</div>
+    </details>
+  );
+}
+
+function MouseOptions({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const localCursor = useStore((st) => st.localCursor);
   const softwareCursor = useStore((st) => st.softwareCursor);
   const systemCursor = useStore((st) => st.systemCursor);
   const game = s.mouseMode === "game";
   return (
-    <Dropdown onClose={onClose} className="mouse-menu">
-      <div className="dd-title pop-title">{t("mouse.title")}</div>
+    <>
       {MOUSE_MODES.map((m) => {
         const Icon = MOUSE_ICONS[m];
         return (
@@ -602,7 +628,7 @@ function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
       <MenuToggle checked={localCursor} disabled={game} onChange={(v) => store.setLocalCursor(v)} label={<>{t("mouse.localCursor")}<span className="muted small block">{t(game ? "mouse.localCursor.game" : "mouse.localCursor.hint")}</span></>} />
       <div className="dd-sep" />
       <div className="dd-foot muted small">{t("mouse.footer")}</div>
-    </Dropdown>
+    </>
   );
 }
 
