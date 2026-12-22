@@ -4,6 +4,7 @@
 //! USB 或 SendInput，不再另排一个取消不了的输入队列。按下时选定路径，松开时仍走原路。
 
 mod usb;
+mod text;
 mod window;
 pub(super) use window::WindowInput;
 
@@ -18,15 +19,15 @@ use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
 use tracing::warn;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
     MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, GetKeyState, SendInput, VIRTUAL_KEY, VK_CAPITAL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CMONITORS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN,
+    GetSystemMetrics, MSG, PM_NOREMOVE, PeekMessageW, SM_CMONITORS, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_KEYFIRST, WM_KEYLAST,
 };
 
 use super::keymap::{self, Key, WinKey};
@@ -342,10 +343,10 @@ impl WinInjector {
                 }
                 // HID 只能表示物理键；输入法提交的文字不能按某种键盘布局猜成按键。
                 InputEvent::Text { text } => {
-                    for unit in text.encode_utf16() {
-                        self.batch.push(keybd(0, unit, KEYEVENTF_UNICODE));
-                        self.batch
-                            .push(keybd(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+                    // 先等前面的 USB 按键完成，避免文字抢在它们之前进入 VMware 控制台。
+                    shared.device.wait_idle(Duration::from_millis(20));
+                    if let Some(batch) = text::encode(text, self.own.iter()) {
+                        self.batch.extend(batch);
                     }
                 }
                 InputEvent::ReleaseAll => release(&mut shared, &mut self.own, &mut self.batch),
@@ -520,6 +521,13 @@ fn keybd(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
                 dwExtraInfo: INJECTED,
             },
         },
+    }
+}
+
+fn caps_lock_on() -> bool {
+    unsafe {
+        let _ = PeekMessageW(&mut MSG::default(), None, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE);
+        GetKeyState(VK_CAPITAL.0.into()) & 1 != 0
     }
 }
 
