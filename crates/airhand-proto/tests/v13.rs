@@ -182,6 +182,7 @@ fn signal_and_handshake_layout() {
         latencies: vec![NodeLatency {
             node_id: "edge-hk-1".into(),
             rtt_ms: 28,
+            loss_pct: None,
         }],
     };
     let lat_wire = framing::to_vec(&report_lat);
@@ -1105,4 +1106,24 @@ fn paused_video_is_a_trailing_extension_of_the_old_quality_settings() {
         let (new, _): (QualitySettings, bool) = framing::decode_known(&wire).unwrap();
         assert_eq!(new.sanitized(), paused);
     }
+}
+
+#[test]
+fn node_probe_loss_is_optional_and_preserves_measured_rtt() {
+    #[derive(Encode, Decode)]
+    struct OldLatency {
+        #[n(0)]
+        id: String,
+        #[n(1)]
+        rtt: u32,
+    }
+    let old = OldLatency { id: "edge".into(), rtt: 18 };
+    let mut lat: NodeLatency = framing::decode_known(&framing::to_vec(&old)).unwrap();
+    assert_eq!(lat.loss_pct, None);
+    assert_eq!(lat.route_cost_ms(), 18);
+    lat.loss_pct = Some(33);
+    assert!(lat.route_cost_ms() > 60);
+    let legacy: OldLatency = framing::decode_known(&framing::to_vec(&lat)).unwrap();
+    assert_eq!(legacy.rtt, 18);
+    assert_eq!(legacy.id, "edge");
 }

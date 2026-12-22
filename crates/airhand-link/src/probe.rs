@@ -1,5 +1,4 @@
-use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
@@ -29,71 +28,80 @@ fn usable_probe_addr(addr: SocketAddr) -> bool {
     }
 }
 
-async fn bind_and_connect(addrs: impl IntoIterator<Item = SocketAddr>) -> Option<UdpSocket> {
-    for raw in addrs {
-        let target = SocketAddr::new(raw.ip().to_canonical(), raw.port());
-        if !usable_probe_addr(target) {
-            continue;
-        }
-        let bind_addr: SocketAddr = if target.is_ipv6() {
-            (Ipv6Addr::UNSPECIFIED, 0).into()
-        } else {
-            (Ipv4Addr::UNSPECIFIED, 0).into()
-        };
-        let Ok(sock) = UdpSocket::bind(bind_addr).await else {
-            continue;
-        };
-        if sock.connect(target).await.is_ok() {
-            return Some(sock);
-        }
-    }
-    None
-}
-
 async fn probe_single(
     node: RelayNodeSummary,
     uplink: Option<PhysicalUplink>,
 ) -> Option<NodeLatency> {
-    let addr_str = node.addr.trim();
-    if addr_str.is_empty() {
+    let addr = node.addr.trim();
+    if addr.is_empty() {
         return None;
     }
-    let sock = if let Some(ref up) = uplink {
-        let resolved = bypass::resolve_via_uplink(addr_str, up).await.ok()?;
-        let mut connected = None;
-        for raw in resolved {
-            let target = SocketAddr::new(raw.ip().to_canonical(), raw.port());
-            if !usable_probe_addr(target) {
-                continue;
-            }
-            if !((target.is_ipv4() && up.v4_if_index.is_some())
-                || (target.is_ipv6() && up.v6_if_index.is_some()))
+    let resolved = if let Some(up) = &uplink {
+        bypass::resolve_via_uplink(addr, up).await.ok()?
+    } else {
+        timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host(addr))
+            .await
+            .ok()?
+            .ok()?
+            .collect()
+    };
+    // UDP connect does not verify reachability. Probe both families concurrently,
+    // bounded to one usable address per family per transport.
+    let mut families = [false; 2];
+    let mut tasks = JoinSet::new();
+    for raw in resolved {
+        let target = SocketAddr::new(raw.ip().to_canonical(), raw.port());
+        let used = &mut families[target.is_ipv6() as usize];
+        if *used || !usable_probe_addr(target) {
+            continue;
+        }
+        let sock = if let Some(up) = &uplink {
+            if bypass::is_fake_or_tun_ip(target.ip())
+                || (target.is_ipv4() && up.v4_if_index.is_none())
+                || (target.is_ipv6() && up.v6_if_index.is_none())
             {
                 continue;
             }
-            let Ok(std_sock) = crate::udp::bind_on_uplink_single(target, up) else {
+            let Ok(raw) = crate::udp::bind_on_uplink_single(target, up) else {
                 continue;
             };
-            if std_sock.set_nonblocking(true).is_err() {
+            if raw.set_nonblocking(true).is_err() {
                 continue;
             }
-            let Ok(sock) = UdpSocket::from_std(std_sock) else {
+            let Ok(sock) = UdpSocket::from_std(raw) else {
                 continue;
             };
-            if sock.connect(target).await.is_ok() {
-                connected = Some(sock);
-                break;
-            }
+            sock
+        } else {
+            let bind: SocketAddr = if target.is_ipv6() {
+                (Ipv6Addr::UNSPECIFIED, 0).into()
+            } else {
+                (Ipv4Addr::UNSPECIFIED, 0).into()
+            };
+            let Ok(sock) = UdpSocket::bind(bind).await else {
+                continue;
+            };
+            sock
+        };
+        if sock.connect(target).await.is_ok() {
+            *used = true;
+            tasks.spawn(measure_socket(node.id.clone(), sock));
         }
-        connected?
-    } else {
-        let resolved = timeout(RESOLVE_TIMEOUT, tokio::net::lookup_host(addr_str))
-            .await
-            .ok()?
-            .ok()?;
-        bind_and_connect(resolved).await?
-    };
+    }
+    let mut best: Option<NodeLatency> = None;
+    while let Some(result) = tasks.join_next().await {
+        if let Ok(Some(lat)) = result
+            && best
+                .as_ref()
+                .is_none_or(|old| lat.route_cost_ms() < old.route_cost_ms())
+        {
+            best = Some(lat);
+        }
+    }
+    best
+}
 
+async fn measure_socket(node_id: String, sock: UdpSocket) -> Option<NodeLatency> {
     let mut samples: Vec<u32> = Vec::with_capacity(PROBE_SAMPLES);
     let mut buf = [0u8; 64];
     for idx in 0..PROBE_SAMPLES {
@@ -135,8 +143,9 @@ async fn probe_single(
     samples.sort_unstable();
     let median = samples[samples.len() / 2];
     Some(NodeLatency {
-        node_id: node.id,
+        node_id,
         rtt_ms: median,
+        loss_pct: Some(((PROBE_SAMPLES - samples.len()) * 100 / PROBE_SAMPLES) as u8),
     })
 }
 
@@ -160,25 +169,24 @@ pub async fn probe_nodes_with_uplink(
         }
         set.spawn(probe_single(node, None));
     }
-    let mut best: HashMap<String, u32> = HashMap::new();
+    let mut best: HashMap<String, NodeLatency> = HashMap::new();
     while let Some(res) = set.join_next().await {
         if let Ok(Some(lat)) = res {
-            best.entry(lat.node_id)
-                .and_modify(|cur| *cur = (*cur).min(lat.rtt_ms))
-                .or_insert(lat.rtt_ms);
+            let old = best
+                .entry(lat.node_id.clone())
+                .or_insert_with(|| lat.clone());
+            if lat.route_cost_ms() < old.route_cost_ms() {
+                *old = lat;
+            }
         }
     }
-    let mut heap = BinaryHeap::with_capacity(best.len());
-    for (node_id, rtt_ms) in best {
-        heap.push((Reverse(rtt_ms), Reverse(node_id), rtt_ms));
-    }
-    let mut sorted = Vec::with_capacity(heap.len().min(MAX_REPORTED_LATENCIES));
-    while let Some((_, Reverse(node_id), rtt_ms)) = heap.pop() {
-        sorted.push(NodeLatency { node_id, rtt_ms });
-        if sorted.len() >= MAX_REPORTED_LATENCIES {
-            break;
-        }
-    }
+    let mut sorted: Vec<_> = best.into_values().collect();
+    sorted.sort_by(|a, b| {
+        a.route_cost_ms()
+            .cmp(&b.route_cost_ms())
+            .then_with(|| a.node_id.cmp(&b.node_id))
+    });
+    sorted.truncate(MAX_REPORTED_LATENCIES);
     sorted
 }
 

@@ -342,6 +342,7 @@ mod tests {
                 latencies: vec![NodeLatency {
                     node_id: "n1".into(),
                     rtt_ms: 18,
+                    loss_pct: None,
                 }],
             },
         ];

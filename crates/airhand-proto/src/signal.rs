@@ -28,6 +28,18 @@ pub struct NodeLatency {
     pub node_id: String,
     #[n(1)]
     pub rtt_ms: u32,
+    /// Missing in older reports. Probe timeouts, not media packet loss.
+    #[n(2)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loss_pct: Option<u8>,
+}
+
+impl NodeLatency {
+    /// Keep measured RTT intact for diagnostics. A small burst of three probes
+    /// provides coarse loss evidence, so cap the extra cost at 300 ms.
+    pub fn route_cost_ms(&self) -> u32 {
+        self.rtt_ms.saturating_add(u32::from(self.loss_pct.unwrap_or(0).min(100)) * 3)
+    }
 }
 
 #[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

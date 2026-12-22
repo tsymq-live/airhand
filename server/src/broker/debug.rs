@@ -102,6 +102,9 @@ pub struct RelayNodeMatrixEntry {
     pub host_rtt_ms: Option<u32>,
     pub ctrl_rtt_ms: Option<u32>,
     pub combined_rtt_ms: Option<u32>,
+    pub host_loss_pct: Option<u8>,
+    pub ctrl_loss_pct: Option<u8>,
+    pub combined_cost_ms: Option<u32>,
     pub selected: bool,
 }
 
@@ -838,13 +841,13 @@ fn build_latency_matrix(
     for n in summaries {
         meta_map.insert(n.id.as_str(), (&n.name, &n.region, &n.addr));
     }
-    let mut host_map: HashMap<&str, u32> = HashMap::new();
+    let mut host_map: HashMap<&str, &NodeLatency> = HashMap::new();
     for l in host_lats {
-        host_map.insert(l.node_id.as_str(), l.rtt_ms);
+        host_map.insert(l.node_id.as_str(), l);
     }
-    let mut ctrl_map: HashMap<&str, u32> = HashMap::new();
+    let mut ctrl_map: HashMap<&str, &NodeLatency> = HashMap::new();
     for l in ctrl_lats {
-        ctrl_map.insert(l.node_id.as_str(), l.rtt_ms);
+        ctrl_map.insert(l.node_id.as_str(), l);
     }
 
     let mut ids: BTreeMap<String, ()> = BTreeMap::new();
@@ -874,8 +877,8 @@ fn build_latency_matrix(
                     ("", "", "")
                 }
             });
-            let mut h = host_map.get(id.as_str()).copied();
-            let mut c = ctrl_map.get(id.as_str()).copied();
+            let mut h = host_map.get(id.as_str()).map(|l| l.rtt_ms);
+            let mut c = ctrl_map.get(id.as_str()).map(|l| l.rtt_ms);
             if id == CENTER_NODE_ID {
                 h = h.or(center_host_rtt_ms);
                 c = c.or(center_ctrl_rtt_ms);
@@ -892,6 +895,12 @@ fn build_latency_matrix(
                 host_rtt_ms: h,
                 ctrl_rtt_ms: c,
                 combined_rtt_ms: combined,
+                host_loss_pct: host_map.get(id.as_str()).and_then(|l| l.loss_pct),
+                ctrl_loss_pct: ctrl_map.get(id.as_str()).and_then(|l| l.loss_pct),
+                combined_cost_ms: h.zip(c).map(|(hv, cv)| {
+                    host_map.get(id.as_str()).map_or(hv, |l| l.route_cost_ms())
+                        .saturating_add(ctrl_map.get(id.as_str()).map_or(cv, |l| l.route_cost_ms()))
+                }),
                 node_id: id,
             }
         })
@@ -1320,7 +1329,7 @@ pub(crate) fn analyze_findings(
                     inflation
                 ),
                 suggestion: if bypassed {
-                    "Smart TUN routing bypassed the virtual tunnel for lower jitter while keeping system path in hot standby.".into()
+                    "This local path uses the physical uplink. Check both activeDirectKind values and altDirect before assuming end-to-end bypass or standby availability.".into()
                 } else {
                     "Enable Smart TUN Routing in Proxy settings, or add peer/relay IPs to TUN DIRECT rules (UDP traffic inside Fake-IP TUN suffers severe queuing bloat).".into()
                 },
@@ -1382,7 +1391,7 @@ pub(crate) fn analyze_findings(
                     inflation
                 ),
                 suggestion: if bypassed {
-                    "Smart TUN routing bypassed the virtual tunnel for lower jitter while keeping system path in hot standby.".into()
+                    "This local path uses the physical uplink. Check both activeDirectKind values and altDirect before assuming end-to-end bypass or standby availability.".into()
                 } else {
                     "Enable Smart TUN Routing in Proxy settings, or bypass UDP/Fake-IP hijacking in the VPN/TUN client for direct P2P & relay traffic.".into()
                 },
@@ -1658,30 +1667,30 @@ pub(crate) fn analyze_findings(
         let selected_combined = latency_matrix
             .iter()
             .find(|e| e.selected)
-            .and_then(|e| e.combined_rtt_ms);
+            .and_then(|e| e.combined_cost_ms);
         let best_alt = latency_matrix
             .iter()
-            .filter(|e| !e.selected && e.combined_rtt_ms.is_some())
-            .min_by_key(|e| e.combined_rtt_ms);
+            .filter(|e| !e.selected && e.combined_cost_ms.is_some())
+            .min_by_key(|e| e.combined_cost_ms);
         if let (Some(sel), Some(best)) = (selected_combined, best_alt)
-            && let Some(best_rtt) = best.combined_rtt_ms
-            && best_rtt.saturating_add(25) < sel
+            && let Some(best_cost) = best.combined_cost_ms
+            && best_cost.saturating_add(25) < sel
         {
             findings.push(DiagnosticFinding {
                 severity: "warning",
                 code: "SUBOPTIMAL_RELAY".into(),
-                title: format!("Faster relay node available: {}", best.node_id),
+                title: format!("Lower-cost relay node available: {}", best.node_id),
                 detail: format!(
-                    "Current node has {} ms combined probe RTT vs '{}' ({}, {}) at {} ms (host {:?} + ctrl {:?}).",
+                    "Current node has {} ms combined probe cost vs '{}' ({}, {}) at {} ms (host RTT {:?}, ctrl RTT {:?}).",
                     sel,
                     best.node_id,
                     best.node_name,
                     best.region,
-                    best_rtt,
+                    best_cost,
                     best.host_rtt_ms,
                     best.ctrl_rtt_ms
                 ),
-                suggestion: "Check preferred relay node overrides or probe freshness; reconnecting without pinning selects the lowest combined RTT node.".into(),
+                suggestion: "Check preferred relay node overrides or probe freshness; automatic scheduling also considers loss, load and node weights.".into(),
             });
         }
     }
@@ -2262,12 +2271,12 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
     } else {
         let _ = writeln!(
             out,
-            "| Selected | Node ID | Name | Region | Public Addr | Host RTT | Ctrl RTT | Combined RTT |\n|---|---|---|---|---|---:|---:|---:|"
+            "| Selected | Node ID | Name | Region | Public Addr | Host RTT | Ctrl RTT | Combined RTT | Host probe loss | Ctrl probe loss | Cost (ms) |\n|---|---|---|---|---|---:|---:|---:|---:|---:|---:|"
         );
         for n in &r.latency_matrix {
             let _ = writeln!(
                 out,
-                "| {} | `{}` | {} | {} | {} | {} | {} | {} |",
+                "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 if n.selected { "YES" } else { "" },
                 n.node_id,
                 if n.node_name.is_empty() { "-" } else { &n.node_name },
@@ -2276,6 +2285,9 @@ pub(crate) fn build_ai_report(r: &SessionDebugResponse) -> String {
                 n.host_rtt_ms.map(|v| format!("{v}ms")).unwrap_or_else(|| "-".into()),
                 n.ctrl_rtt_ms.map(|v| format!("{v}ms")).unwrap_or_else(|| "-".into()),
                 n.combined_rtt_ms.map(|v| format!("{v}ms")).unwrap_or_else(|| "-".into()),
+                n.host_loss_pct.map(|v| format!("{v}%")).unwrap_or_else(|| "-".into()),
+                n.ctrl_loss_pct.map(|v| format!("{v}%")).unwrap_or_else(|| "-".into()),
+                n.combined_cost_ms.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
             );
         }
     }
@@ -2442,6 +2454,9 @@ mod tests {
                 host_rtt_ms: Some(50),
                 ctrl_rtt_ms: Some(70),
                 combined_rtt_ms: Some(120),
+                host_loss_pct: None,
+                ctrl_loss_pct: None,
+                combined_cost_ms: Some(120),
                 selected: true,
             },
             RelayNodeMatrixEntry {
@@ -2452,6 +2467,9 @@ mod tests {
                 host_rtt_ms: Some(20),
                 ctrl_rtt_ms: Some(30),
                 combined_rtt_ms: Some(50),
+                host_loss_pct: None,
+                ctrl_loss_pct: None,
+                combined_cost_ms: Some(50),
                 selected: false,
             },
         ];
