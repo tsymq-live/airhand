@@ -44,7 +44,7 @@ pub(crate) fn classify_encoder_failure(
     if uses_gpu {
         return FailureAction::RetryOnCpu;
     }
-    if hardware && codec != Codec::H264 {
+    if codec == Codec::AV1High || (hardware && codec != Codec::H264) {
         *non_h264_failures += 1;
         if never_output || *non_h264_failures >= 2 {
             *non_h264_failures = 0;
@@ -473,9 +473,13 @@ fn run(
         };
 
         if fresh || force {
-            refine_left = REFINE_FRAMES;
+            refine_left = if e.info().codec == Codec::Riv { 1 } else { REFINE_FRAMES };
             refine_due = started + REFINE_AFTER;
         } else {
+            if !e.request_refinement() {
+                refine_left = 0;
+                continue;
+            }
             refine_left = refine_left.saturating_sub(1);
         }
         let encode_t0 = Instant::now();
@@ -541,6 +545,7 @@ fn run(
                     len,
                 );
             }
+            Ok(None) if !force && e.info().codec == Codec::Riv => continue,
             Ok(None) => {
                 empty_outputs += 1;
                 if force {
@@ -592,6 +597,9 @@ fn run(
                     gpu = uses_gpu,
                     "encoding failed, recreating the encoder: {err:#}"
                 );
+                if failed_codec == Codec::Riv {
+                    if uses_gpu { gpu_failures = 2; } else { settings.riv_video_mask = 0; }
+                }
                 match classify_encoder_failure(
                     failed_codec,
                     hardware,

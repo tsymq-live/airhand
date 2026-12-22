@@ -7,7 +7,7 @@ use tracing::{debug, warn};
 use super::{Asset, Channel, GhRelease, UpdateProblem, sum_of};
 
 pub(super) const DIR_PREFIX: &str = "airhand-plus-update-";
-const MAX_SIZE: u64 = 512 << 20;
+pub(super) const MAX_SIZE: u64 = 512 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -141,14 +141,22 @@ fn describe(e: ureq::Error) -> String {
     }
 }
 
+pub(super) fn fetch_manifest(agent: &ureq::Agent, url: &str) -> Result<String, UpdateProblem> {
+    let mut response = call_with_webpki_fallback(agent, url, |a| a.get(url).call())
+        .map_err(|e| UpdateProblem::Network { detail: describe(e) })?;
+    response.body_mut().with_config().limit(1 << 20).read_to_string()
+        .map_err(|_| UpdateProblem::Corrupted)
+}
+
 pub(super) fn releases(
     agent: &ureq::Agent,
     repo: &str,
     channel: Channel,
+    proxy: &str,
 ) -> Result<Vec<GhRelease>, String> {
     let url = match channel {
-        Channel::Stable => format!("https://api.github.com/repos/{repo}/releases/latest"),
-        Channel::Prerelease => format!("https://api.github.com/repos/{repo}/releases?per_page=30"),
+        Channel::Stable => format!("{proxy}https://api.github.com/repos/{repo}/releases/latest"),
+        Channel::Prerelease => format!("{proxy}https://api.github.com/repos/{repo}/releases?per_page=30"),
     };
     let resp = call_with_webpki_fallback(agent, &url, |a| {
         a.get(&url)
@@ -158,7 +166,7 @@ pub(super) fn releases(
     });
     let mut resp = match resp {
         Ok(r) => r,
-        Err(ureq::Error::StatusCode(404)) if channel == Channel::Stable => return Ok(Vec::new()),
+        Err(ureq::Error::StatusCode(404)) if channel == Channel::Stable && proxy.is_empty() => return Ok(Vec::new()),
         Err(e) => return Err(describe(e)),
     };
     let text = resp

@@ -1,4 +1,52 @@
 mod install;
+mod manifest;
+
+// A legacy Ed25519 trust anchor takes precedence. Never silently replace it.
+pub fn proxy_enabled() -> bool {
+    manifest::PUBLIC_KEY.is_some() && RELEASE_PUBKEY.is_none()
+}
+
+pub fn normalize_proxy(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Some(String::new());
+    }
+    let rest = value.strip_prefix("https://")?;
+    let authority = rest.split('/').next()?;
+    if value.len() > 512
+        || authority.is_empty()
+        || authority.ends_with(':')
+        || !rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-:[]/_~".contains(&b))
+        || rest.split('/').any(|part| matches!(part, "." | ".."))
+    {
+        return None;
+    }
+    let url = tauri::Url::parse(value).ok()?;
+    if !url.has_host() || url.port() == Some(0) || url.path().contains([':', '[', ']']) {
+        return None;
+    }
+    let prefix = format!("{}/", value.trim_end_matches('/'));
+    (prefix.len() <= 512).then_some(prefix)
+}
+
+fn checked_release(agent: &ureq::Agent, repo: &str, channel: Channel, current: &Version, proxy: &str)
+    -> Result<Option<Release>, UpdateProblem>
+{
+    if !proxy.is_empty() && (!proxy_enabled() || normalize_proxy(proxy).as_deref() != Some(proxy)) {
+        return Err(UpdateProblem::Corrupted);
+    }
+    let list = install::releases(agent, repo, channel, proxy)
+        .map_err(|detail| UpdateProblem::Network { detail })?;
+    let Some(candidate) = pick(list, channel, current, repo, ASSET_SUFFIX) else { return Ok(None) };
+    if !proxy_enabled() { return Ok(Some(candidate)); }
+    let url = format!("{proxy}https://github.com/{repo}/releases/download/v{}/Airhand-update.json", candidate.version);
+    let text = install::fetch_manifest(agent, &url)?;
+    manifest::verify(&text, manifest::PUBLIC_KEY.ok_or(UpdateProblem::Corrupted)?, repo,
+        &candidate, ASSET_SUFFIX, proxy).map(Some).ok_or(UpdateProblem::Corrupted)
+}
+
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -204,6 +252,7 @@ pub struct UpdateStatus {
     pub current: String,
     pub channel: Channel,
     pub auto_check: bool,
+    pub proxy: Option<String>,
     pub can_install: bool,
     #[serde(flatten)]
     pub state: UpdateState,
@@ -381,6 +430,17 @@ impl Updater {
         let _ = self.tx.send(Cmd::Install);
     }
 
+    pub fn set_proxy(&self, value: &str) -> bool {
+        let Some(proxy) = normalize_proxy(value) else { return false };
+        if !proxy_enabled() || self.hub.borrow().update.state.busy() { return false; }
+        self.hub.send_modify(|s| {
+            s.update.proxy = Some(proxy);
+            s.update.state = UpdateState::Idle;
+        });
+        self.check();
+        true
+    }
+
     pub fn set_channel(&self, channel: Channel) {
         let changed = self.hub.send_if_modified(|s| {
             let changed = s.update.channel != channel;
@@ -426,6 +486,7 @@ pub fn initial(target: &Target) -> UpdateStatus {
         current: crate::config::VERSION.to_string(),
         channel: s.update_channel,
         auto_check: s.check_updates,
+        proxy: proxy_enabled().then(|| s.update_proxy.clone()),
         can_install: target.can_install(),
         state: UpdateState::Idle,
     }
@@ -483,7 +544,10 @@ impl Worker {
                 install::sweep(&self.target);
             }
             match cmd {
-                Some(Cmd::Check { manual }) => self.check(manual),
+                Some(Cmd::Check { manual }) => {
+                    if self.hub.borrow().update.state == UpdateState::Idle { declined = None; }
+                    self.check(manual);
+                }
                 Some(Cmd::Install) => self.install(&mut declined),
                 Some(Cmd::Recheck) => {
                     let st = self.hub.borrow().update.clone();
@@ -527,9 +591,9 @@ impl Worker {
         self.set(UpdateState::Checking);
         let current = Version::parse(crate::config::VERSION).expect("CARGO_PKG_VERSION is semver");
         let agent = install::agent();
-        match install::releases(&agent, self.repo, channel) {
-            Ok(list) => {
-                let found = pick(list, channel, &current, self.repo, ASSET_SUFFIX);
+        let proxy = self.hub.borrow().update.proxy.clone().unwrap_or_default();
+        match checked_release(&agent, self.repo, channel, &current, &proxy) {
+            Ok(found) => {
                 match &found {
                     Some(r) => info!(version = r.version, "a new version is available"),
                     None => info!(channel = channel.code(), "Airhand Plus is up to date"),
@@ -542,9 +606,9 @@ impl Worker {
                     None => UpdateState::UpToDate,
                 });
             }
-            Err(detail) => {
-                warn!("checking for updates failed: {detail}");
-                let kept = !manual
+            Err(problem) => {
+                warn!(?problem, "checking for updates failed");
+                let kept = !manual && matches!(&problem, UpdateProblem::Network { .. })
                     && matches!(
                         before,
                         UpdateState::Available { .. } | UpdateState::UpToDate
@@ -553,7 +617,7 @@ impl Worker {
                     before
                 } else {
                     UpdateState::Failed {
-                        problem: UpdateProblem::Network { detail },
+                        problem,
                         release: None,
                     }
                 });
@@ -837,7 +901,7 @@ mod tests {
         let agent = install::agent();
         let old = Version::parse("0.3.0").unwrap();
         for channel in [Channel::Stable, Channel::Prerelease] {
-            let list = install::releases(&agent, REPO, channel).unwrap();
+            let list = install::releases(&agent, REPO, channel, "").unwrap();
             assert!(!list.is_empty(), "{channel:?}");
             let r = pick(list, channel, &old, REPO, ASSET_SUFFIX).unwrap();
             println!(
@@ -851,7 +915,7 @@ mod tests {
                 !Version::parse(&r.version).unwrap().pre.is_empty()
             );
         }
-        let list = install::releases(&agent, REPO, Channel::Prerelease).unwrap();
+        let list = install::releases(&agent, REPO, Channel::Prerelease, "").unwrap();
         let r = pick(list, Channel::Prerelease, &old, REPO, ASSET_SUFFIX).unwrap();
         let mut last = 0;
         let (file, _) = install::download(&agent, &r.asset, |got, total| {
@@ -881,6 +945,7 @@ mod tests {
             current: "0.4.0".into(),
             channel: Channel::Prerelease,
             auto_check: true,
+            proxy: None,
             can_install: true,
             state: UpdateState::Failed {
                 problem: UpdateProblem::Network {

@@ -1804,6 +1804,7 @@ function AboutSettingsTab() {
             <div className="muted small">{t(web ? "menu.versionWeb" : "menu.version", { version: app?.version ?? APP_VERSION })}</div>
           </div>
         </div>
+        <a href="https://github.com/tsymq-live/airhand" target="_blank" rel="noopener noreferrer">GitHub · tsymq-live/airhand</a>
         {!web && canUninstall && (
           <div className="am-group">
             <div className="am-row am-stack">

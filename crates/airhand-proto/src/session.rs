@@ -348,6 +348,10 @@ pub struct VirtualDisplayConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[n(3)]
     pub scale: Option<u16>,
+    /// Optional desktop edge: 1 left, 2 right, 3 above, 4 below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(4)]
+    pub position: Option<u8>,
 }
 
 impl VirtualDisplayConfig {
@@ -364,6 +368,7 @@ impl VirtualDisplayConfig {
             on: self.on,
             width,
             height,
+            position: self.position.filter(|p| (1..=4).contains(p)),
             scale: self.scale.filter(|v| matches!(*v, 100 | 125 | 150 | 175 | 200)),
         }
     }
@@ -725,7 +730,7 @@ pub struct DisplayInfo {
 }
 
 open_enum! {
-    /// 视频编码格式。控制端统一使用 WebCodecs（GPU 硬件解码）。编号和媒体包头里的一样（见 [`crate::media`]）
+    /// 视频编码格式。编号和媒体包头里的一样（见 [`crate::media`]）
     #[derive(Default)]
     pub enum Codec {
         /// H.264 Annex-B：兼容性最好，支持软件编码兜底
@@ -733,8 +738,13 @@ open_enum! {
         H264 = 0 => "h264",
         /// H.265/HEVC Annex-B：同画质约节省 30~40% 带宽（需要硬件编码器）
         H265 = 1 => "h265",
-        /// AV1 OBU：同画质约节省 40~50% 带宽（需要较新的 GPU）
+        /// AV1 Main，8 位 4:2:0，OBU（需要较新的 GPU）
         AV1 = 2 => "av1",
+        /// AV1 High，8 位 4:4:4，OBU。单独协商，支持 Main 不代表能解 High；只在用户选择真彩时请求
+        AV1High = 3 => "av1High",
+        /// RIV Hybrid（无损桌面 + 协商的视频层）。只在双方明确支持、用户选择时请求。
+        /// 关键帧是 Session::header + 一条独立记录；其余帧每包一条记录。HOLD 不占画面序号。
+        Riv = 4 => "riv",
     }
 }
 
@@ -870,6 +880,8 @@ pub enum ControllerMsg {
         height: u32,
         #[n(3)]
         scale: Option<u16>,
+        #[n(4)]
+        position: Option<u8>,
     },
     #[n(12)]
     UnlockPin {
@@ -1063,6 +1075,11 @@ pub struct QualitySettings {
     #[cbor(skip_if = "is_false")]
     #[serde(default, skip_serializing_if = "is_false")]
     pub video_paused: bool,
+    /// 透传 RIV VideoSet：每个视频格式都必须显式声明，空集只接收无损桌面。
+    /// 由实际解码器填写，不存入设备画质。
+    #[cbor(n(7), skip_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub riv_video_mask: u8,
 }
 
 pub(crate) fn is_false(v: &bool) -> bool {
@@ -1079,6 +1096,7 @@ impl Default for QualitySettings {
             codec: Codec::H264,
             draw_cursor: false,
             video_paused: false,
+            riv_video_mask: 0,
         }
     }
 }
@@ -1088,6 +1106,9 @@ impl QualitySettings {
         self.fps = self.fps.clamp(1, 120);
         self.bitrate_kbps = self.bitrate_kbps.clamp(100, 100_000);
         self.codec = self.codec.or_h264();
+        if self.codec != Codec::Riv {
+            self.riv_video_mask = 0;
+        }
         self
     }
 }
@@ -1159,6 +1180,12 @@ pub enum InputEvent {
         code: String,
         #[n(1)]
         down: bool,
+        /// 控制端在这个事件上读到的 Caps Lock 状态。普通键在按下前对齐；CapsLock 自身
+        /// 两个边沿都带，支持同步的被控端只按松开时的状态对齐，不再另外翻转一次。
+        /// 跟着按键走，丢弃过时输入后下一键也能校正。旧版本忽略这个字段，仍收到完整的按键。
+        #[n(2)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caps_lock: Option<bool>,
     },
     #[n(5)]
     Text {
@@ -1271,6 +1298,45 @@ impl InputEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_caps_lock_is_optional_in_both_directions() {
+        // v10 原来的按键：旧被控端仍须收到 CapsLock 的按下和松开。
+        #[derive(Encode, Decode, Debug, PartialEq)]
+        enum OldInput {
+            #[n(4)]
+            Key {
+                #[n(0)]
+                code: String,
+                #[n(1)]
+                down: bool,
+            },
+        }
+        for down in [true, false] {
+            let old = OldInput::Key {
+                code: "CapsLock".into(),
+                down,
+            };
+            let key = |caps_lock| InputEvent::Key {
+                code: "CapsLock".into(),
+                down,
+                caps_lock,
+            };
+            let bytes = minicbor::to_vec(&old).unwrap();
+            assert_eq!(minicbor::decode::<InputEvent>(&bytes).unwrap(), key(None));
+            assert_eq!(minicbor::to_vec(key(None)).unwrap(), bytes);
+            let mut json = serde_json::json!({"type":"key", "code":"CapsLock", "down":down});
+            assert_eq!(serde_json::to_value(key(None)).unwrap(), json);
+            for on in [true, false] {
+                json["capsLock"] = on.into();
+                let event: InputEvent = serde_json::from_value(json.clone()).unwrap();
+                assert_eq!(event, key(Some(on)));
+                let bytes = minicbor::to_vec(&event).unwrap();
+                assert_eq!(minicbor::decode::<InputEvent>(&bytes).unwrap(), event);
+                assert_eq!(minicbor::decode::<OldInput>(&bytes).unwrap(), old);
+            }
+        }
+    }
 
     #[test]
     fn coalesce_keeps_order_and_sums_deltas() {
@@ -1417,13 +1483,23 @@ mod tests {
 
     #[test]
     fn codec_codes_match_the_media_header() {
-        for (c, id) in [(Codec::H264, 0), (Codec::H265, 1), (Codec::AV1, 2)] {
+        let codecs = [
+            Codec::H264,
+            Codec::H265,
+            Codec::AV1,
+            Codec::AV1High,
+            Codec::Riv,
+        ];
+        assert_eq!(Codec::KNOWN, codecs);
+        for (id, c) in codecs.into_iter().enumerate() {
+            let id = id as u32;
             assert_eq!(c.code(), id);
             assert_eq!(Codec::from_code(id), c);
             assert_eq!(minicbor::to_vec(c).unwrap(), [id as u8]);
         }
-        assert_eq!(Codec::from_code(3), Codec::Unknown(3));
-        assert_eq!(Codec::KNOWN, [Codec::H264, Codec::H265, Codec::AV1]);
+        assert_eq!(Codec::from_code(5), Codec::Unknown(5));
+        assert_eq!(serde_json::to_value(Codec::AV1High).unwrap(), "av1High");
+        assert_eq!(serde_json::to_value(Codec::Riv).unwrap(), "riv");
     }
 
     #[test]
@@ -1570,6 +1646,7 @@ mod tests {
             codec: Codec::AV1,
             draw_cursor: true,
             video_paused: true,
+            riv_video_mask: 0,
         };
         assert_eq!(
             serde_json::to_value(q).unwrap(),
@@ -1665,6 +1742,7 @@ mod tests {
                 width: 0,
                 height: 1080,
                 scale: None,
+                position: None,
             }
             .sanitized(),
             VirtualDisplayConfig {
@@ -1672,6 +1750,7 @@ mod tests {
                 width: 0,
                 height: 0,
                 scale: None,
+                position: None,
             }
         );
         assert_eq!(
@@ -1680,6 +1759,7 @@ mod tests {
                 width: 301,
                 height: 9999,
                 scale: None,
+                position: None,
             }
             .resolution(),
             Some((VIRTUAL_MIN_WIDTH, VIRTUAL_MAX_HEIGHT))
@@ -1690,6 +1770,7 @@ mod tests {
                 width: 1921,
                 height: 1081,
                 scale: None,
+                position: None,
             }
             .resolution(),
             Some((1920, 1080))
@@ -1720,6 +1801,7 @@ mod tests {
             width: 2560,
             height: 1440,
             scale: None,
+            position: None,
         };
         assert_eq!(ctl.lane(), SessionLane::Control);
         let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&ctl).unwrap()).unwrap();
@@ -1730,6 +1812,7 @@ mod tests {
                 width: 2560,
                 height: 1440,
                 scale: None,
+                position: None,
             }
         ));
 

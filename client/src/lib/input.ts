@@ -79,6 +79,7 @@ export class RemoteInput {
   private lastPointer: Point | null = null;
   private pressed = new Set<string>();
   shouldSwapCtrlCommand: (() => boolean) | null = null;
+  shouldSyncCapsLock: (() => boolean) | null = null;
   resolveKeyMap: (() => ReadonlyMap<string, string>) | null = null;
   classifyHotkey: ((e: KeyboardEvent) => HotkeyAction) | null = null;
   onLocalConsoleShortcut: ((e: KeyboardEvent) => void) | null = null;
@@ -607,14 +608,14 @@ export class RemoteInput {
         this.cancelPaste();
         this.snapshotChordMap();
         this.pressed.add(code);
-        const mapped = this.outgoingCode(code);
+        const mapped = this.keyEvent(e, this.outgoingCode(code), true);
         const gen = this.generation;
         this.pasteCode = code;
         this.pasteTimer = setTimeout(() => {
           this.pasteTimer = undefined;
           this.pasteCode = null;
           if (gen !== this.generation || !this._interactive || !this.pressed.has(code)) return;
-          this.enqueue([{ type: "key", code: mapped, down: true }], true);
+          this.enqueue([mapped], true);
         }, 0);
         return;
       }
@@ -661,10 +662,10 @@ export class RemoteInput {
         this.holdEsc();
       }
       const out = this.outgoingCode(code);
-      if (IS_MAC && code === "CapsLock" && out === "CapsLock") return this.tapCaps();
+      if (IS_MAC && code === "CapsLock" && out === "CapsLock") return this.tapCaps(e);
       if (e.repeat && !this.pressed.has(code)) return;
       this.pressed.add(code);
-      this.enqueue([{ type: "key", code: out, down: true }], true);
+      this.enqueue([this.keyEvent(e, out, true)], true);
     });
     on("keyup", e => {
       if (!this._interactive) {
@@ -685,8 +686,9 @@ export class RemoteInput {
       e.preventDefault(); e.stopPropagation();
       if (code === "Escape") this.cancelEscHold();
       const out = this.outgoingCode(code);
-      if (IS_MAC && code === "CapsLock" && out === "CapsLock") return this.tapCaps();
-      this.pressed.delete(code);
+      if (IS_MAC && code === "CapsLock" && out === "CapsLock") return this.tapCaps(e);
+      const held = this.pressed.delete(code);
+      if (code === "CapsLock" && !held) return;
       const events: InputEvent[] = [];
       if (IS_MAC && META_KEYS.has(code)) {
         for (const held of this.pressed) {
@@ -695,7 +697,7 @@ export class RemoteInput {
           events.push({ type: "key", code: this.outgoingCode(held), down: false });
         }
       }
-      events.push({ type: "key", code: out, down: false });
+      events.push(this.keyEvent(e, out, false));
       if (!this.pressed.size) this.chordMap = null;
       this.enqueue(events, true);
     });
@@ -773,7 +775,18 @@ export class RemoteInput {
     this.enqueue(events, true);
   }
 
-  private tapCaps() {
-    this.enqueue([{ type: "key", code: "CapsLock", down: true }, { type: "key", code: "CapsLock", down: false }], true);
+  // 每个按下都带本机状态（不从字母大小写猜，Shift 和输入法不会影响它）。
+  // CapsLock 自身的 keydown 可能还是切换前的值，两个边沿都标记，让被控端以 keyup 为准。
+  private keyEvent(e: KeyboardEvent, code: string, down: boolean): InputEvent {
+    const key: InputEvent = { type: "key", code, down };
+    if (!this.chordMap?.has("CapsLock") && (down || code === "CapsLock") && this.shouldSyncCapsLock?.() && typeof e.getModifierState === "function") {
+      key.capsLock = e.getModifierState("CapsLock");
+    }
+    return key;
+  }
+
+  private tapCaps(e: KeyboardEvent) {
+    // macOS 开启和关闭时各只来一个事件，给旧被控端补全另一半。
+    this.enqueue([this.keyEvent(e, "CapsLock", true), this.keyEvent(e, "CapsLock", false)], true);
   }
 }

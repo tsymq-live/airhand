@@ -1,4 +1,4 @@
-import { fitSize } from "./fit.ts";
+import { fitSize, imageSize, type VideoImage } from "./fit.ts";
 
 export type EnhanceLevel = "off" | "low" | "medium" | "high";
 export const ENHANCE_LEVELS: EnhanceLevel[] = ["off", "low", "medium", "high"];
@@ -252,10 +252,9 @@ class Enhancer {
   }
 
   /** 把 `frame` 缩放到 `w`×`h` 并按需锐化。放不下（超过显卡的纹理上限）返回 null；出错时抛出 */
-  render(frame: VideoFrame, w: number, h: number, level: EnhanceLevel): OffscreenCanvas | null {
+  render(frame: VideoImage, w: number, h: number, level: EnhanceLevel): OffscreenCanvas | null {
     const gl = this.gl;
-    const fw = frame.displayWidth;
-    const fh = frame.displayHeight;
+    const [fw, fh] = imageSize(frame);
     const downscaled = w < fw || h < fh;
     if (!downscaled && level === "off") return null;
     if (w > this.maxSize || h > this.maxSize || fw > this.maxSize || fh > this.maxSize) return null;
@@ -343,7 +342,7 @@ export class StreamEnhancer {
   private enhancer: Enhancer | null = null;
   private failures = 0;
 
-  render(frame: VideoFrame, w: number, h: number, level: EnhanceLevel): OffscreenCanvas | null {
+  render(frame: VideoImage, w: number, h: number, level: EnhanceLevel): OffscreenCanvas | null {
     if (this.failures >= MAX_FAILURES || typeof OffscreenCanvas === "undefined") return null;
     try {
       if (!this.enhancer || this.enhancer.lost) {
@@ -369,6 +368,6 @@ export class StreamEnhancer {
 
 const shared = new StreamEnhancer();
 
-export function enhance(frame: VideoFrame, w: number, h: number, level: EnhanceLevel): OffscreenCanvas | null {
+export function enhance(frame: VideoImage, w: number, h: number, level: EnhanceLevel): OffscreenCanvas | null {
   return shared.render(frame, w, h, level);
 }

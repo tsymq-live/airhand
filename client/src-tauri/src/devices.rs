@@ -121,6 +121,7 @@ impl DevicePrefs {
                     width: w,
                     height: h,
                     scale: None,
+                    position: None,
                 }
                 .sanitized();
                 (Some(s.width), Some(s.height))
@@ -372,7 +373,8 @@ fn prefs_from(item: &Item) -> Option<DevicePrefs> {
 fn quality_from(item: &Item) -> Option<QualitySettings> {
     let t = item.as_table_like()?;
     let int = |k: &str| t.get(k).and_then(Item::as_integer);
-    let codec = Codec::from_name(&t.get("codec").and_then(Item::as_str)?.to_ascii_lowercase())?;
+    let name = t.get("codec").and_then(Item::as_str)?;
+    let codec = Codec::from_name(name).or_else(|| Codec::from_name(&name.to_ascii_lowercase()))?;
     Some(QualitySettings {
         fps: u8::try_from(int("fps")?)
             .ok()
@@ -383,6 +385,7 @@ fn quality_from(item: &Item) -> Option<QualitySettings> {
         codec,
         draw_cursor: false,
         video_paused: false,
+        riv_video_mask: 0,
     })
 }
 
@@ -632,6 +635,7 @@ mod tests {
                 codec: Codec::H265,
                 draw_cursor: false,
                 video_paused: false,
+                riv_video_mask: 0,
             }),
             mouse: Some("game".into()),
             swap_ctrl_command: true,

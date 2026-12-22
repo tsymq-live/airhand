@@ -183,7 +183,7 @@ fn component_id(codec: Codec) -> Result<&'static str> {
         Codec::H265 => Ok(AMF_VIDEO_ENCODER_HEVC),
         Codec::H264 => Ok(AMF_VIDEO_ENCODER_VCE_AVC),
         Codec::AV1 => Ok(AMF_VIDEO_ENCODER_AV1),
-        Codec::Unknown(_) => bail!("AMF does not support {codec:?}"),
+        Codec::AV1High | Codec::Riv | Codec::Unknown(_) => bail!("AMF does not support {codec:?}"),
     }
 }
 
@@ -629,7 +629,7 @@ impl AmfEncoder {
                     );
                     let _ = comp_set(comp.0, "Av1QueryTimeout", AmfVariantStruct::from_int64(100));
                 }
-                Codec::Unknown(_) => unreachable!(),
+                Codec::AV1High | Codec::Riv | Codec::Unknown(_) => unreachable!(),
             }
         }
 
@@ -716,7 +716,7 @@ impl AmfEncoder {
                             AmfVariantStruct::from_bool(true),
                         );
                     }
-                    Codec::Unknown(_) => {}
+                    Codec::AV1High | Codec::Riv | Codec::Unknown(_) => {}
                 }
             }
         }
@@ -789,7 +789,7 @@ impl AmfEncoder {
                 Codec::H265 => "HevcOutputDataType",
                 Codec::H264 => "OutputDataType",
                 Codec::AV1 => "Av1OutputFrameType",
-                Codec::Unknown(_) => "",
+                Codec::AV1High | Codec::Riv | Codec::Unknown(_) => "",
             };
             let prop_is_idr = if !prop_key.is_empty() {
                 unsafe { data_get_i64(data.0, prop_key) == Some(0) }
@@ -811,7 +811,7 @@ impl AmfEncoder {
                 Codec::H264 => annexb_nal_types(&payload, false).any(|t| t == 5),
                 Codec::H265 => annexb_nal_types(&payload, true).any(|t| (16..=21).contains(&t)),
                 Codec::AV1 => is_sync_keyframe_with_headers(Codec::AV1, &payload),
-                Codec::Unknown(_) => false,
+                Codec::AV1High | Codec::Riv | Codec::Unknown(_) => false,
             };
             let key = prop_is_idr || nal_is_key;
 
@@ -866,7 +866,7 @@ impl VideoEncoder for AmfEncoder {
                     let _ = comp_set(comp, "Av1PeakBitrate", AmfVariantStruct::from_int64(bps));
                     let _ = comp_set(comp, "Av1VBVBufferSize", AmfVariantStruct::from_int64(vbv));
                 }
-                Codec::Unknown(_) => {}
+                Codec::AV1High | Codec::Riv | Codec::Unknown(_) => {}
             }
         }
     }

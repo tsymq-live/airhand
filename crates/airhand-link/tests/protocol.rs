@@ -31,6 +31,7 @@ fn inputs() -> Vec<InputEvent> {
         InputEvent::Key {
             code: "KeyA".into(),
             down: false,
+            caps_lock: None,
         },
         InputEvent::Text {
             text: "你好".into(),
@@ -68,6 +69,7 @@ fn settings() -> QualitySettings {
         codec: Codec::H265,
         draw_cursor: false,
         video_paused: false,
+        riv_video_mask: 0,
     }
 }
 
@@ -154,6 +156,7 @@ fn commands() -> Vec<(Value, Command)> {
                 width: 1920,
                 height: 1080,
                 scale: None,
+                position: None,
             },
         ),
         (
@@ -508,6 +511,7 @@ fn json_shapes_roundtrip() {
             width: 2560,
             height: 1440,
             scale: None,
+            position: None,
         })
     );
 }

@@ -1,4 +1,7 @@
 target/
+client/src/lib/riv_web.wasm
+# Local Cargo overrides for developing the desktop client alongside other repositories.
+/client/.cargo/config.toml
 node_modules/
 client/dist/
 admin/dist/
@@ -14,3 +17,5 @@ web/.env
 # （写成 /data/ 只匹配根目录这一个；android 里有个同名的 data 包，不能用不带斜杠开头的 data/）
 /data/
 /web/data/
+client/src-tauri/windows/conpty/conpty.dll
+client/src-tauri/windows/conpty/*/OpenConsole.exe

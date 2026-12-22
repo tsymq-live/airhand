@@ -4,9 +4,13 @@ import react from "@vitejs/plugin-react";
 
 const { version: appVersion } = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string };
 
+const desktop = !!process.env.TAURI_ENV_PLATFORM;
+if (!desktop) await import("./scripts/build-riv-web.mjs");
+
 export default defineConfig({
   plugins: [react()],
   define: {
+    "import.meta.env.AIRHAND_DESKTOP": desktop,
     __APP_VERSION__: JSON.stringify(appVersion),
   },
   base: "./",

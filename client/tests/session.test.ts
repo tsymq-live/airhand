@@ -8,6 +8,7 @@ import { isMutableNoticeKind, VIRTUAL_SCALES, MUTABLE_NOTICE_KINDS } from "../sr
 import { isValidUnlockPin } from "../src/lib/devices.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
+import { rivVideoMask } from "../src/lib/riv.ts";
 import * as media from "../src/lib/media.ts";
 import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
 import { LocalCursor } from "../src/lib/cursor.ts";
@@ -249,6 +250,7 @@ test("弹出窗口：一个显示器放到单独的窗口里，主窗口拼剩�
   const p = fakePopout(1920, 1080);
   s.attachPopout("B", p);
   assert.equal(s.isPopped(1), true);
+  assert.equal(s.popouts.get("B").input.shouldSyncCapsLock(), true, "握手之后打开的窗口也同步 Caps Lock");
   assert.equal(s.canPopOut(0), false, "主窗口里只剩 A 了");
   assert.deepEqual(added.at(-1), [1, p]);
   assert.equal(s.canvases[1].home, p);
@@ -1042,7 +1044,7 @@ function createRealSession(
     const sandbox: any = {
     console, performance, clearTimeout, setTimeout, queueMicrotask,
     Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap,
-    ConnectionAttempt, fitSize, stricter, viewMaxShort, renderPlan, media,
+    ConnectionAttempt, fitSize, stricter, viewMaxShort, renderPlan, media, rivVideoMask,
     hitTest, layoutTiles, placeDisplays, isMutableNoticeKind, VIRTUAL_SCALES, MUTABLE_NOTICE_KINDS,
     RECOVERS, isValidUnlockPin,
     CODEC_LABEL: { h264: "H.264", h265: "H.265", vp9: "VP9", av1: "AV1" },
@@ -1210,6 +1212,7 @@ test("构造函数按 saved.prefs 恢复所有单设备配置；用户改设置�
     mouse: "desktop",
     swapCtrlCommand: true,
     privacy: true,
+    autoHostMute: false,
     audio: false,
     avSync: true,
     mic: true,
@@ -1507,6 +1510,10 @@ test("Windows 虚拟屏 DPI 随连接恢复，切回自动时清除手动比例�
     s.hostVersion = "0.6.12";
     s.setVirtualScale(125);
     assert.equal(r.commands[0].scale, 125);
+    s.setVirtualPosition(3);
+    assert.equal(r.commands[1].position, 3);
+    assert.equal(r.commands[1].scale, 125);
+    r.commands.splice(1);
     assert.equal(s.exportPrefs().virtualScale, 125);
     s.setVirtualScale(0);
     assert.equal(r.commands[1].scale, undefined);
@@ -2074,7 +2081,7 @@ test("Wayland 提示按是否已有显示器区分阻断与次级，且 Linux mi
   assert.deepEqual(plain(s.toolbarNotices), []);
 });
 
-test("远程应用模式禁用音频、防窥、虚拟屏、剪贴板、手柄与游戏鼠标，并完整保留设备原偏好", async () => {
+test("远程应用模式禁用音频、防窥、虚拟屏、手柄与游戏鼠标，并完整保留设备原偏好", async () => {
   const r = createRealSession(
     {
       prefs: {
@@ -2093,7 +2100,7 @@ test("远程应用模式禁用音频、防窥、虚拟屏、剪贴板、手柄�
   assert.equal(s.application, true);
   assert.equal(s.viewOnly, false);
   assert.equal(s.canCaptureKeyboard, false);
-  assert.equal(s.clipboardSync, false);
+  assert.equal(s.clipboardSync, true);
   assert.equal(s.gamepadEnabled, false);
   assert.equal(s.privacyWanted, false);
   assert.equal(s.virtualDisplayWanted, false);
@@ -2243,4 +2250,22 @@ test("仅观看和远程应用不能开启本机摄像头", () => {
     assert.equal(s.cameraEnabled, false);
     s.dispose();
   }
+});
+
+test("RIV limits video negotiation to WebCodecs and keeps lossless mode per session", async () => {
+  const r = createRealSession(undefined, { codecs: ["h264", "h265", "av1", "av1High", "riv"], activeNative: ["h265"] });
+  const s = r.session;
+  try {
+    await s.start();
+    s.hostCodecs = ["h264", "riv"];
+    s.updateSettings({ ...s.settings, codec: "riv" });
+    assert.equal(s.effectiveSettings().rivVideoMask, 20);
+    s.onUndecodable("riv", "av1");
+    assert.equal(s.effectiveSettings().rivVideoMask, 16);
+    s.setRivLossless(true);
+    assert.equal(s.effectiveSettings().codec, "riv");
+    assert.equal(s.effectiveSettings().rivVideoMask, undefined);
+    s.hostCodecs = ["h264"];
+    assert.equal(s.effectiveSettings().codec, "h264");
+  } finally { s.dispose(); }
 });

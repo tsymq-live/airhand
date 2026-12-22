@@ -14,7 +14,7 @@ import type { ScrollStyle } from "./scroll-style";
 import type { VisibilityWindow } from "./visibility";
 
 export type { GamepadSettings, GpuInfo, GpuPreference, GpuStatus };
-export type Codec = "h264" | "h265" | "av1";
+export type Codec = "h264" | "h265" | "av1" | "av1High" | "riv";
 
 export interface QualitySettings {
   fps: number;
@@ -25,6 +25,7 @@ export interface QualitySettings {
   drawCursor?: boolean;
   /** 仅本次视频订阅；旧被控端忽略，按同一条设置里的低帧率和低码率发送。 */
   videoPaused?: boolean;
+  rivVideoMask?: number;
 }
 
 export type MouseMode = "auto" | "desktop" | "game";
@@ -154,6 +155,7 @@ export type UpdateStatus = {
   current: string;
   channel: UpdateChannel;
   autoCheck: boolean;
+  proxy?: string | null;
   canInstall: boolean;
 } & (
   | { state: "idle" | "checking" | "upToDate" }
@@ -169,6 +171,7 @@ export interface Updates {
   check(): Promise<void>;
   install(): Promise<void>;
   openPage(): Promise<void>;
+  setProxy(proxy: string): Promise<boolean>;
   setChannel(channel: UpdateChannel): Promise<void>;
   setAutoCheck(on: boolean): Promise<void>;
 }
@@ -218,6 +221,7 @@ export interface ConnectOptions {
 }
 
 export interface VirtualDisplayConfig {
+  position?: number;
   scale?: number;
   on: boolean;
   width?: number;
@@ -347,7 +351,8 @@ export type InputEvent =
   | { type: "mouseDelta"; dx: number; dy: number }
   | { type: "mouseButton"; button: MouseButton; down: boolean }
   | { type: "wheel"; dx: number; dy: number }
-  | { type: "key"; code: string; down: boolean }
+  /** capsLock：控制端在按键时读到的锁定状态，省略时只转发物理键 */
+  | { type: "key"; code: string; down: boolean; capsLock?: boolean }
   | { type: "text"; text: string }
   | { type: "touch"; id: number; phase: TouchPhase; x: number; y: number }
   | { type: "system"; action: SystemAction }
@@ -399,7 +404,7 @@ export type Command =
   | { cmd: "hostMute"; sid: number; on: boolean }
   | { cmd: "mic"; sid: number; enabled: boolean }
   | { cmd: "privacy"; sid: number; on: boolean }
-  | { cmd: "virtualDisplay"; scale?: number; sid: number; on: boolean; width?: number; height?: number }
+  | { cmd: "virtualDisplay"; position?: number; scale?: number; sid: number; on: boolean; width?: number; height?: number }
   | { cmd: "unlockPin"; sid: number; pin: string }
   | { cmd: "clipboard"; sid: number; text: string }
   | { cmd: "clipboardSync"; sid: number; enabled: boolean }

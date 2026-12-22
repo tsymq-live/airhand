@@ -120,6 +120,7 @@ object Messages {
 
     fun updateProblem(ctx: Context, p: UpdateProblem): String = when (p) {
         is UpdateProblem.Network -> ctx.getString(R.string.update_problem_network, p.detail)
+        UpdateProblem.Manifest -> ctx.getString(R.string.update_problem_manifest)
         UpdateProblem.Corrupted -> ctx.getString(R.string.update_problem_corrupted)
         UpdateProblem.Declined -> ctx.getString(R.string.update_problem_declined)
         UpdateProblem.Conflict -> ctx.getString(R.string.update_problem_conflict)

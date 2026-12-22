@@ -1016,3 +1016,27 @@ mod tests {
         assert_eq!(super::monitor_instance(r"\\?\#{guid}"), None);
     }
 }
+
+pub(super) fn position_virtual(name: &str, side: u8) -> Result<()> {
+    let mut cfg = query(QDC_ONLY_ACTIVE_PATHS)?;
+    let p = cfg.paths.iter().find(|p| {
+        source_name(p.sourceInfo.adapterId, p.sourceInfo.id).is_some_and(|n| n.eq_ignore_ascii_case(name))
+    }).context("virtual display not active")?;
+    let idx = source_mode_idx(p);
+    let m = source_mode(&cfg,p).context("missing source mode")?;
+    ensure!(cfg.paths.iter().filter(|p| source_mode_idx(p)==idx).count() == 1, "cannot reposition a mirror");
+    ensure!((m.position.x,m.position.y)!=(0,0), "cannot reposition the primary display");
+    let others: Vec<_> = cfg.paths.iter().filter(|p| source_mode_idx(p)!=idx)
+        .filter_map(|p| source_mode(&cfg,p))
+        .map(|s| (s.position.x,s.position.y,s.width as i32,s.height as i32)).collect();
+    let (x,y) = super::layout::origin(side,(m.width as i32,m.height as i32),&others)
+        .context("missing desktop anchor")?;
+    if (m.position.x,m.position.y)==(x,y) { return Ok(()); }
+    unsafe {
+        cfg.modes[idx as usize].Anonymous.sourceMode.position = POINTL { x,y };
+        let result = SetDisplayConfig(Some(&cfg.paths),Some(&cfg.modes),
+            SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_APPLY);
+        ensure!(result==0, "cannot position virtual display: {result}");
+    }
+    Ok(())
+}

@@ -111,6 +111,7 @@ const updates: Updates = {
   check: () => invoke<void>("update_check"),
   install: () => invoke<void>("update_install"),
   openPage: () => invoke<void>("update_open_page"),
+  setProxy: (proxy) => invoke<boolean>("update_set_proxy", { proxy }),
   setChannel: (channel) => invoke<void>("update_set_channel", { channel }),
   setAutoCheck: (on) => invoke<void>("update_set_auto_check", { on }),
 };

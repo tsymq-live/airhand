@@ -473,12 +473,85 @@ fn follow_mode(vd: &VirtualDisplay, watch: &mut ModeWatch) {
     }
 }
 
+/// 内建屏熄灭时，CoreGraphics 可能暂时查不到 WindowServer 仍保留的镜像关系（#339）。
+/// 重试和合盖监听要依据同一次采样判断。
+struct StandbyMirror {
+    builtin: CGDirectDisplayID,
+    of: CGDirectDisplayID,
+    asleep: bool,
+}
+
+impl StandbyMirror {
+    fn read(id: CGDirectDisplayID, builtin: CGDirectDisplayID) -> Self {
+        Self {
+            builtin,
+            of: CGDisplayMirrorsDisplay(id),
+            asleep: CGDisplayIsAsleep(builtin),
+        }
+    }
+
+    /// 只有亮着且持续没在镜像里才重试。熄屏期间重设镜像可能卡住十秒，唤醒后重新等系统放回镜像。
+    fn retry(&self, since: &mut Option<Instant>, now: Instant) -> bool {
+        if self.asleep || self.of != 0 {
+            *since = None;
+            return false;
+        }
+        if now.duration_since(*since.get_or_insert(now)) < SETTLE {
+            return false;
+        }
+        *since = None;
+        true
+    }
+
+    /// 熄屏时的 0 只能延续同一对屏的监听，不能把镜像失败或独立扩展屏当成预备镜像。
+    fn confirmed(&self, watched: Option<CGDirectDisplayID>) -> bool {
+        self.of == self.builtin || (self.asleep && self.of == 0 && watched == Some(self.builtin))
+    }
+}
+
+/// 虚拟显示器（预备着，或者补着屏）。撤屏、重建时不能把旧屏的监听和重试时间带给新屏。
 struct Filling {
+    lid_watch: Option<(CGDirectDisplayID, lid::Watch)>,
+    unmirrored_since: Option<Instant>,
     display: VirtualDisplay,
     _running: power::Running,
 }
 
+impl Filling {
+    fn follow_standby(&mut self, standby: Option<CGDirectDisplayID>, ready: bool, now: Instant) {
+        let Some(builtin) = standby else {
+            self.lid_watch = None;
+            self.unmirrored_since = None;
+            return;
+        };
+        let id = self.display.id;
+        let mut state = StandbyMirror::read(id, builtin);
+        if state.retry(&mut self.unmirrored_since, now) {
+            mirror(id, builtin);
+            bump();
+            state = StandbyMirror::read(id, builtin);
+        }
+        let watched = self.lid_watch.as_ref().map(|&(b, _)| b);
+        if !ready || !state.confirmed(watched) {
+            self.lid_watch = None;
+        } else if let Some((b, watch)) = &mut self.lid_watch {
+            *b = builtin;
+            watch.sample(state.asleep);
+        } else {
+            // 第一次订阅期间可能刚好熄屏，注册好通知后再读一次。
+            let watch = lid::Watch::new();
+            watch.sample(CGDisplayIsAsleep(builtin));
+            self.lid_watch = Some((builtin, watch));
+        }
+    }
+}
+
+unsafe extern "C" {
+    fn ah_vd_move(display: CGDirectDisplayID, x: i32, y: i32) -> i32;
+}
+
 struct CustomDisplay {
+    positioned: Option<u64>,
     display: VirtualDisplay,
     requested: Option<(u32, u32)>,
     _running: power::Running,
@@ -556,18 +629,16 @@ fn run() {
     let mut retry_at: Option<Instant> = None;
     let mut last_layout: Option<(bool, CGDirectDisplayID)> = None;
     let mut ac = (true, None::<Instant>);
-    let mut unmirrored_since: Option<Instant> = None;
-    let mut lid_watch = None;
     let mut mode_watch: Option<ModeWatch> = None;
     loop {
         let now = Instant::now();
         let lid_state = macos::lid_state();
         let lid = lid_state == Some(true);
-        if lid && lid_watch.is_some() {
+        if lid && filling.as_ref().is_some_and(|f| f.lid_watch.is_some()) {
             lid::closed();
         }
         let can = curtain::usable();
-        let (sessions, connected, ready, stopping, privacy, slot_reqs, slot_gens) = {
+        let (sessions, connected, ready, stopping, privacy, slot_reqs, slot_gens, positions) = {
             let mut w = HUB.wants.lock().unwrap();
             if w.curtain != can {
                 w.curtain = can;
@@ -590,6 +661,9 @@ fn run() {
                 privacy,
                 slot_reqs,
                 slot_gens,
+                w.virtuals.values().chain(w.linger_virtual.iter())
+                    .filter_map(|sv| sv.position.map(|side| (sv.req_gen, side)))
+                    .collect::<HashMap<_, _>>(),
             )
         };
         let layout = (lid, CGMainDisplayID());
@@ -658,6 +732,7 @@ fn run() {
                     custom.insert(
                         slot,
                         CustomDisplay {
+                            positioned: None,
                             display: vd,
                             requested: req_res,
                             _running: power::keep_running(),
@@ -669,6 +744,23 @@ fn run() {
                     warn!(slot, "{e:#}");
                     fail_virtual_slot(slot, crate::host::capture::wire_detail(&e));
                 }
+            }
+        }
+        for (&slot, c) in &mut custom {
+            let Some(&generation) = slot_gens.get(&slot) else { continue };
+            let Some(&side) = positions.get(&generation) else { continue };
+            let id = c.display.id;
+            if c.positioned == Some(generation) || !online.contains(&id) || privacy { continue; }
+            let others: Vec<_> = online.iter().copied().filter(|&d| d != id && !CGDisplayIsAsleep(d))
+                .map(|d| {
+                    let r = CGDisplayBounds(d);
+                    (r.origin.x as i32, r.origin.y as i32, r.size.width as i32, r.size.height as i32)
+                }).collect();
+            let size = CGDisplayBounds(id).size;
+            if let Some((x,y)) = super::layout::origin(side,(size.width as i32,size.height as i32),&others) {
+                let err = unsafe { ah_vd_move(id,x,y) };
+                if err != 0 { warn!(slot,err,"keeping macOS display position"); }
+                c.positioned = Some(generation);
             }
         }
         let next_active: BTreeMap<usize, ActiveVirtual> = custom
@@ -743,9 +835,6 @@ fn run() {
         } else {
             usable_since.get_or_insert(now);
         }
-        if standby.is_none() {
-            unmirrored_since = None;
-        }
         let wanted = can_create
             && !stopping
             && ((sessions && (fill || standby.is_some()))
@@ -765,10 +854,12 @@ fn run() {
                             standby = standby.is_some(),
                             "virtual display created"
                         );
-                        if let Some(b) = standby {
+                        if let Some(b) = standby && !CGDisplayIsAsleep(b) {
                             mirror(vd.id, b);
                         }
                         filling = Some(Filling {
+                            lid_watch: None,
+                            unmirrored_since: None,
                             display: vd,
                             _running: power::keep_running(),
                         });
@@ -789,26 +880,10 @@ fn run() {
                     bump();
                 }
             }
-            (Some(f), true) => match standby {
-                Some(b) if CGDisplayMirrorsDisplay(f.display.id) == 0 => {
-                    let since = *unmirrored_since.get_or_insert(now);
-                    if now.duration_since(since) >= SETTLE {
-                        mirror(f.display.id, b);
-                        unmirrored_since = None;
-                        bump();
-                    }
-                }
-                _ => unmirrored_since = None,
-            },
             _ => {}
         }
-        if ready && !stopping
-            && let (Some(b), Some(f)) = (standby, &filling)
-            && CGDisplayMirrorsDisplay(f.display.id) == b
-        {
-            lid_watch.get_or_insert_with(lid::Watch::new).sample(b);
-        } else {
-            lid_watch = None;
+        if let Some(f) = &mut filling {
+            f.follow_standby(standby, ready && !stopping, now);
         }
         let mut mode_next = None;
         let alone = filling
@@ -821,7 +896,7 @@ fn run() {
                     mode_watch = Some(ModeWatch::new(f.display.id, now));
                 }
                 if let Some(w) = mode_watch.as_mut()
-                    && (connected || !CGDisplayIsAsleep(w.id))
+                    && connected
                 {
                     if w.due(now) {
                         follow_mode(&f.display, w);
@@ -933,6 +1008,55 @@ mod tests {
 
     fn ms(ms: u64) -> Duration {
         Duration::from_millis(ms)
+    }
+
+    /// #339：熄屏后虚拟屏的镜像目标从 1 变成 0，约 42 秒后合盖。期间不能撤掉合盖监听或重设镜像。
+    #[test]
+    fn keeps_only_the_confirmed_standby_mirror_while_asleep() {
+        let now = Instant::now();
+        let mut since = None;
+        let mut mirror = StandbyMirror {
+            builtin: 1,
+            of: 1,
+            asleep: false,
+        };
+        assert!(mirror.confirmed(None));
+        assert!(!mirror.retry(&mut since, now));
+        mirror.of = 0;
+        mirror.asleep = true;
+        for i in 1..=21 {
+            assert!(mirror.confirmed(Some(1)));
+            assert!(!mirror.retry(&mut since, now + WATCH_READY * i));
+        }
+        assert_eq!(since, None);
+        assert!(!mirror.confirmed(None), "从没确认过镜像");
+        assert!(!mirror.confirmed(Some(2)), "不是原来的内建屏");
+        mirror.of = 2;
+        assert!(!mirror.confirmed(Some(1)), "明确镜像着别的屏");
+    }
+
+    #[test]
+    fn waits_for_a_fresh_settle_interval_after_display_wake() {
+        let now = Instant::now();
+        let mut since = None;
+        let mut mirror = StandbyMirror {
+            builtin: 1,
+            of: 0,
+            asleep: false,
+        };
+        assert!(!mirror.confirmed(Some(1)));
+        assert!(!mirror.retry(&mut since, now));
+        mirror.asleep = true;
+        assert!(!mirror.retry(&mut since, now + SETTLE));
+        assert_eq!(since, None);
+        mirror.asleep = false;
+        let wake = now + SETTLE * 2;
+        assert!(!mirror.retry(&mut since, wake));
+        assert!(mirror.retry(&mut since, wake + SETTLE));
+        assert_eq!(since, None);
+        mirror.of = 1;
+        assert!(!mirror.retry(&mut since, wake + SETTLE * 2));
+        assert!(mirror.confirmed(None));
     }
 
     #[test]

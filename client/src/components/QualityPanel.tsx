@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api, type Codec, type QualitySettings } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { CODEC_PRIORITY, codecUsable, needsWindowsHevcExtension } from "../lib/codec";
+import { CODEC_CHOICES, codecUsable, needsWindowsHevcExtension } from "../lib/codec";
 import { ENHANCE_LEVELS } from "../lib/enhance";
 import { CODEC_LABEL, PRESETS, codecHint, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
@@ -142,8 +142,8 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
           />
 
           <Label text={t("quality.codec")} />
-          <div className="segmented">
-            {CODEC_PRIORITY.map((c) => {
+          <div className="segmented qp-codecs">
+            {CODEC_CHOICES.map((c) => {
               const ok = codecOk(c);
               const why = !decoders.includes(c)
                 ? c === "h265" && winHevcExtMissing
@@ -157,12 +157,18 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
                     disabled={!ok}
                     onClick={() => apply({ codec: c })}
                   >
-                    {CODEC_LABEL[c]}
+                    {c === "h265" ? "H.265" : c === "av1High" ? "4:4:4" : CODEC_LABEL[c]}
                   </button>
                 </span>
               );
             })}
           </div>
+          {cur.codec === "riv" && (
+            <label className="qp-note qp-lossless">
+              <input type="checkbox" checked={s.rivLossless} onChange={(ev) => s.setRivLossless(ev.currentTarget.checked)} />
+              {t("quality.losslessOnly")}
+            </label>
+          )}
           {winHevcExtMissing && (s.hostCodecs?.includes("h265") ?? true) && (
             <div className="qp-note">{t("quality.noDecoderHevcWinNote")}</div>
           )}

@@ -1,4 +1,6 @@
 #[cfg(target_os = "linux")]
+pub(super) mod eis;
+#[cfg(target_os = "linux")]
 mod evdev;
 #[cfg(windows)]
 mod keymap;
@@ -298,6 +300,7 @@ mod x11_tests {
                 .map(|(c, d)| InputEvent::Key {
                     code: c.to_string(),
                     down: *d,
+                    caps_lock: None,
                 })
                 .collect::<Vec<_>>()
         };

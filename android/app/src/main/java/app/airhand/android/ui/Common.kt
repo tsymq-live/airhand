@@ -529,3 +529,14 @@ fun <T> ChoiceDialog(
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } },
     )
 }
+
+
+internal const val PROJECT_URL = "https://github.com/tsymq-live/airhand"
+
+internal fun openProjectPage(context: android.content.Context) {
+    runCatching {
+        context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(PROJECT_URL)))
+    }.onFailure {
+        android.widget.Toast.makeText(context, app.airhand.android.R.string.open_link_failed, android.widget.Toast.LENGTH_SHORT).show()
+    }
+}

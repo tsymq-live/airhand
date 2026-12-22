@@ -65,9 +65,9 @@ fn nv12_source_attrs(w: u32, h: u32) -> CFRetained<CFDictionary> {
 
 fn codec_type(c: Codec) -> CMVideoCodecType {
     match c {
-        Codec::H264 | Codec::Unknown(_) => kCMVideoCodecType_H264,
+        Codec::H264 | Codec::Riv | Codec::Unknown(_) => kCMVideoCodecType_H264,
         Codec::H265 => kCMVideoCodecType_HEVC,
-        Codec::AV1 => kCMVideoCodecType_AV1,
+        Codec::AV1 | Codec::AV1High => kCMVideoCodecType_AV1,
     }
 }
 
@@ -307,7 +307,7 @@ impl VtEncoder {
         kbps: u32,
         gpu: Option<&GpuFrame>,
     ) -> Result<Self> {
-        if codec == Codec::AV1 {
+        if matches!(codec, Codec::AV1 | Codec::AV1High) {
             bail!("VideoToolbox can't encode AV1");
         }
         let reg_id = match resolved_macos_target() {
@@ -388,9 +388,9 @@ impl VtEncoder {
                 name: format!(
                     "VideoToolbox {}",
                     match codec {
-                        Codec::H264 | Codec::Unknown(_) => "H.264",
+                        Codec::H264 | Codec::Riv | Codec::Unknown(_) => "H.264",
                         Codec::H265 => "HEVC",
-                        Codec::AV1 => "AV1",
+                        Codec::AV1 | Codec::AV1High => "AV1",
                     }
                 ),
                 hardware: true,

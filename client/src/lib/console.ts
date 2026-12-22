@@ -44,7 +44,7 @@ export interface ViewOutput {
   screenOutput(generation: number, state: import("./api").CameraState): void;
   size(stream: number, w: number, h: number, firstSeq?: number): void;
   cursor(pkt: Uint8Array): void;
-  undecodable(codec: Codec): void;
+  undecodable(codec: Codec, video?: Codec): void;
   recovered(codec: Codec): void;
   stats(decodeMs: number, sync: AvSyncStats, debug?: ViewDebugStats): void;
 }
@@ -137,6 +137,10 @@ export class ConsoleLink {
   constructor(url: () => Promise<string>) {
     this.url = url;
     this.worker = new ConsoleWorker();
+    if (typeof document !== "undefined") void import("./riv-module").then(async ({ rivBackend }) => {
+      const backend = await rivBackend;
+      if (backend) this.post({ t: "riv", backend });
+    });
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => this.onWorker(e.data);
     this.worker.onerror = (e) => {
       console.warn("console worker error", e);
@@ -321,7 +325,7 @@ export class ConsoleLink {
         this.views.get(m.id)?.size(m.stream, m.w, m.h, m.firstSeq);
         return;
       case "undecodable":
-        this.views.get(m.id)?.undecodable(m.codec);
+        this.views.get(m.id)?.undecodable(m.codec, m.video);
         return;
       case "recovered":
         this.views.get(m.id)?.recovered(m.codec);

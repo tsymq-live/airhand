@@ -539,6 +539,7 @@ mod tests {
                             width: 2560,
                             height: 1440,
                             scale: None,
+                            position: None,
                         })
         ));
 
@@ -554,6 +555,7 @@ mod tests {
                 width: 1920,
                 height: 1080,
                 scale: None,
+                position: None,
             })
         ));
 

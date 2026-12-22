@@ -252,11 +252,18 @@
     <string name="update_channel_stable_desc">Only released versions (recommended)</string>
     <string name="update_channel_prerelease">Pre-release</string>
     <string name="update_channel_prerelease_desc">Also versions being tested (-rc): new features sooner, may be unstable. Switching back to stable doesn\'t downgrade</string>
+    <string name="update_proxy">Update proxy</string>
+    <string name="update_proxy_direct">GitHub (direct)</string>
+    <string name="update_proxy_custom">Custom proxy</string>
+    <string name="update_proxy_label">HTTPS URL prefix</string>
+    <string name="update_proxy_hint">A third party handles checks and downloads and can see your IP, version and platform. Airhand verifies the publisher signature and installer.</string>
+    <string name="update_proxy_format">Use an HTTPS prefix supporting the GitHub API and release assets, without credentials, query or fragment.</string>
     <string name="update_auto">Check automatically</string>
     <string name="update_auto_desc">When Airhand Plus opens, at most every 6 hours. Nothing is installed until you tap Update</string>
     <string name="update_found">Airhand Plus %1$s is available</string>
     <string name="update_now">Update</string>
-    <string name="update_problem_network">can\'t reach GitHub (%1$s)</string>
+    <string name="update_problem_network">can\'t reach the update source (%1$s)</string>
+    <string name="update_problem_manifest">missing or invalid signed update manifest. Update stopped. Change the source or try again later</string>
     <string name="update_problem_corrupted">the download failed verification</string>
     <string name="update_problem_declined">installation was cancelled</string>
     <string name="update_problem_conflict">the new version is signed with a different key. Uninstall Airhand Plus first, then install it from the release page</string>
@@ -833,4 +840,6 @@
     <string name="auto_privacy_hint">Applies the next time you connect to this device</string>
     <string name="session_actions">Actions</string>
     <string name="session_settings">Settings</string>
+    <string name="open_link_failed">Couldn\'t open the link. Check that a browser is installed.</string>
+    <string name="virtual_position">Display position</string>
 </resources>

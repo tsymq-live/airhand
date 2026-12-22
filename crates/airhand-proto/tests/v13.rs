@@ -810,11 +810,16 @@ fn stream_reports_and_quality_keep_their_wire_encoding() {
 #[test]
 fn virtual_display_layout() {
     golden(
+        VirtualDisplayConfig { on: true, position: Some(3), ..Default::default() },
+        "85f50000f603",
+    );
+    golden(
         VirtualDisplayConfig {
             on: true,
             width: 0,
             height: 0,
             scale: Some(150),
+            position: None,
         },
         "84f500001896",
     );
@@ -824,6 +829,7 @@ fn virtual_display_layout() {
             width: 1920,
             height: 1080,
             scale: Some(125),
+            position: None,
         },
         "820b84f5190780190438187d",
     );
@@ -833,6 +839,7 @@ fn virtual_display_layout() {
             width: 0,
             height: 0,
             scale: None,
+            position: None,
         },
         "83f40000",
     );
@@ -842,6 +849,7 @@ fn virtual_display_layout() {
             width: 0,
             height: 0,
             scale: None,
+            position: None,
         },
         "83f50000",
     );
@@ -851,6 +859,7 @@ fn virtual_display_layout() {
             width: 2560,
             height: 1440,
             scale: None,
+            position: None,
         },
         "83f5190a001905a0",
     );
@@ -880,6 +889,7 @@ fn virtual_display_layout() {
             width: 1920,
             height: 1080,
             scale: None,
+            position: None,
         },
         "820b83f5190780190438",
     );
@@ -889,6 +899,7 @@ fn virtual_display_layout() {
             width: 0,
             height: 0,
             scale: None,
+            position: None,
         },
         "820b83f40000",
     );
@@ -910,6 +921,7 @@ fn virtual_display_layout() {
             width: 1920,
             height: 1080,
             scale: None,
+            position: None,
         }),
         ..intro_none.clone()
     };
@@ -1045,6 +1057,23 @@ fn direct_offer_nat_info_and_reflex_layout() {
     let resp = ReflexPacket::encode_response(nonce, addr);
     assert_eq!(resp.len(), REFLEX_LEN);
     assert_eq!(ReflexPacket::decode_response(&resp), Some((nonce, addr)));
+}
+
+#[test]
+fn riv_video_capabilities_are_opaque_and_local_to_riv() {
+    let mut q = QualitySettings {
+        codec: Codec::Riv,
+        ..Default::default()
+    };
+    assert_eq!(q.riv_video_mask, 0);
+    for bits in 0..=u8::MAX {
+        q.riv_video_mask = bits;
+        let wire = framing::to_vec(&(q, true));
+        let (new, audio): (QualitySettings, bool) = framing::decode_known(&wire).unwrap();
+        assert_eq!((new.sanitized(), audio), (q, true));
+    }
+    q.codec = Codec::AV1;
+    assert_eq!(q.sanitized().riv_video_mask, 0);
 }
 
 #[test]

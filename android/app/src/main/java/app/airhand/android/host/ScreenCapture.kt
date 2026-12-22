@@ -451,7 +451,7 @@ class ScreenCapture(
         }
 
         val encodable: List<Codec> by lazy {
-            Codec.entries.filter { pickEncoder(it) != null }.ifEmpty { listOf(Codec.H264) }
+            Codec.PRIORITY.reversed().filter { pickEncoder(it) != null }.ifEmpty { listOf(Codec.H264) }
         }
 
         @SuppressLint("InlinedApi")
@@ -491,7 +491,7 @@ class ScreenCapture(
                         }
                     }
                 }
-                Codec.AV1 -> {}
+                Codec.AV1, Codec.AV1_HIGH, Codec.RIV -> {}
             }
             if (caps.encoderCapabilities?.isBitrateModeSupported(BITRATE_MODE_VBR) == true) {
                 setInteger(MediaFormat.KEY_BITRATE_MODE, BITRATE_MODE_VBR)

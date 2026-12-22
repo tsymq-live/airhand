@@ -211,6 +211,7 @@ async fn run(
         clipboard: None,
         session: None,
         video: None,
+        riv_decoder: None,
         video_decoder: None,
         auth,
         meta: Some(meta),

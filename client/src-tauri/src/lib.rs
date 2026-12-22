@@ -619,17 +619,18 @@ fn set_update_prefs(app: &AppHandle, channel: Option<update::Channel>, auto_chec
 }
 
 fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
+    let proxy = state.hub.borrow().update.proxy.clone();
     #[cfg(windows)]
     if state.service_mode {
         if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
-            link.send(winsvc::ipc::ToAgent::SetUpdate { channel, check });
+            link.send(winsvc::ipc::ToAgent::SetUpdate { channel, check, proxy });
         }
         return;
     }
     #[cfg(not(windows))]
     let _ = state;
     std::thread::spawn(move || {
-        if let Err(e) = config::save_update(channel, check) {
+        if let Err(e) = config::save_update(channel, check, proxy) {
             warn!("can't save the update settings: {e:#}");
         }
     });
@@ -1226,6 +1227,16 @@ fn update_open_page(state: tauri::State<'_, AppState>) {
     if let Some(u) = state.updater.get() {
         u.open_page();
     }
+}
+
+#[tauri::command]
+fn update_set_proxy(state: tauri::State<'_, AppState>, proxy: String) -> Result<bool, Problem> {
+    state.ensure_unlocked()?;
+    let Some(updater) = state.updater.get() else { return Ok(false) };
+    if !updater.set_proxy(&proxy) { return Ok(false); }
+    let current = state.hub.borrow().update.clone();
+    save_update_prefs(&state, current.channel, current.auto_check);
+    Ok(true)
 }
 
 #[tauri::command]
@@ -2842,6 +2853,7 @@ pub fn run() {
             update_install,
             update_open_page,
             update_set_channel,
+            update_set_proxy,
             update_set_auto_check,
             gpu_status,
             set_gpu_preference,

@@ -161,6 +161,7 @@ class RemoteSession(
     @Volatile
     private var privacyPref = initialPrefs?.autoPrivacy ?: initialPrefs?.privacy ?: false
     val privacyOnConnect = MutableStateFlow(privacyPref)
+    val virtualPosition = MutableStateFlow(0)
     val virtualScale = MutableStateFlow(initialPrefs?.virtualScale ?: 0)
 
     @Volatile
@@ -526,7 +527,7 @@ class RemoteSession(
                     val cfg = if (wantVirtual) {
                         val res = effectiveVirtualResolution()
                         lastSentVirtualRes = res
-                        VirtualDisplayConfig(on = true, width = res.first, height = res.second, scale = virtualScale.value)
+                        VirtualDisplayConfig(on = true, width = res.first, height = res.second, scale = virtualScale.value, position = virtualPosition.value)
                     } else {
                         lastSentVirtualRes = null
                         null
@@ -1142,6 +1143,12 @@ class RemoteSession(
         syncLinkedScreenMode()
     }
 
+    fun setVirtualPosition(side: Int) {
+        if (mode != Mode.CONTROL || side !in 0..4) return
+        virtualPosition.value = side
+        if (virtualDisplayState.value == VirtualDisplayState.ON) sendVirtualDisplay(true, true)
+    }
+
     fun setVirtualScale(scale: Int) {
         if (mode != Mode.CONTROL || scale == virtualScale.value) return
         virtualScale.value = scale
@@ -1172,7 +1179,7 @@ class RemoteSession(
                 return
             }
             lastSentVirtualRes = res
-            command { Commands.virtualDisplay(it, true, res.first, res.second, virtualScale.value) }
+            command { Commands.virtualDisplay(it, true, res.first, res.second, virtualScale.value, virtualPosition.value) }
             virtualDisplayDetail.value = null
             virtualDisplayState.value = VirtualDisplayState.STARTING
         } else {

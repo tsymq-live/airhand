@@ -732,6 +732,13 @@ function VirtualPrivacyMenu({ s, onClose }: { s: RemoteSession; onClose: () => v
           <MenuToggle checked={vOn} disabled={!vOk} onChange={(v) => s.setVirtualDisplay(v)} label={<>{t("virtual.toggle")}<span className="muted small block">{virtualHint(s)}</span></>} />
           {vOk && (
             <div className="vp-res-box">
+              <div className="vp-res-head"><span className="muted small">{t("virtual.position")}</span></div>
+              <div className="vp-presets">
+                {[t("virtual.auto"), "←", "→", "↑", "↓"].map((label, i) => (
+                  <button key={i} type="button" className={`vp-chip ${s.virtualPosition === i ? "active" : ""}`}
+                    aria-pressed={s.virtualPosition === i} onClick={() => s.setVirtualPosition(i)}>{label}</button>
+                ))}
+              </div>
               {s.supportsVirtualScale && (
                 <>
                   <div className="vp-res-head"><span className="muted small">{t("virtual.scale")}</span></div>

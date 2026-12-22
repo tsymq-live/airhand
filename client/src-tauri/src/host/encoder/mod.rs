@@ -8,6 +8,10 @@ pub(crate) mod linux;
 pub(crate) mod mf;
 #[cfg(windows)]
 pub(crate) mod nvenc;
+#[cfg(any(windows, target_os = "linux"))]
+mod av1_high;
+#[cfg(any(windows, target_os = "linux"))]
+mod riv;
 mod software;
 #[cfg(target_os = "macos")]
 mod vt;
@@ -106,6 +110,7 @@ pub trait VideoEncoder {
     fn set_fps(&mut self, _fps: u8) -> bool {
         false
     }
+    fn request_refinement(&mut self) -> bool { true }
     fn ltr_slots(&self) -> u8 {
         0
     }
@@ -126,6 +131,9 @@ fn crop_only((src_w, src_h): (u32, u32), (w, h): (u32, u32)) -> bool {
 fn codec_size(codec: Codec, src: (u32, u32), max_short: u16) -> (u32, u32) {
     let (src_w, src_h) = src;
     let (w, h) = target_size(src_w, src_h, max_short);
+    if codec == Codec::Riv && h > 2304 {
+        return (((w * 2304 / h) & !1).max(MIN_SIDE), 2304);
+    }
     let aligned_h = h / 8 * 8;
     if codec != Codec::AV1 || aligned_h == h || crop_only(src, (w, h)) {
         return (w, h);
@@ -212,17 +220,17 @@ fn blacklist_set() -> &'static Mutex<HashSet<Codec>> {
 }
 
 pub fn blacklist_codec(codec: Codec) {
-    if !matches!(codec, Codec::H265 | Codec::AV1) {
+    if !matches!(codec, Codec::H265 | Codec::AV1 | Codec::AV1High) {
         return;
     }
     let mut guard = blacklist_set().lock().unwrap_or_else(|e| e.into_inner());
     if guard.insert(codec) {
-        warn!(?codec, "blacklisting broken hardware codec");
+        warn!(?codec, "blacklisting broken codec");
     }
 }
 
 pub fn is_codec_blacklisted(codec: Codec) -> bool {
-    if !matches!(codec, Codec::H265 | Codec::AV1) {
+    if !matches!(codec, Codec::H265 | Codec::AV1 | Codec::AV1High) {
         return false;
     }
     blacklist_set()
@@ -282,6 +290,8 @@ pub fn available_codecs() -> Vec<Codec> {
         }
         #[allow(unused_mut)]
         let mut list = vec![Codec::H264];
+        #[cfg(any(windows, target_os = "linux"))]
+        list.extend([Codec::AV1High, Codec::Riv]);
         #[allow(unused_mut)]
         let mut had_timeout = false;
         if !super::gpu::is_software() {
@@ -395,7 +405,7 @@ pub(crate) fn codec_probe_token(codec: Codec) -> Option<&'static str> {
         Codec::H264 => Some("h264"),
         Codec::H265 => Some("h265"),
         Codec::AV1 => Some("av1"),
-        Codec::Unknown(_) => None,
+        Codec::AV1High | Codec::Riv | Codec::Unknown(_) => None,
     }
 }
 
@@ -665,6 +675,7 @@ pub struct Encoder {
     source: Option<u64>,
     gpu: bool,
     gpu_gen: u64,
+    riv_video_mask: u8,
 }
 
 impl Encoder {
@@ -686,13 +697,32 @@ impl Encoder {
         let mut inner: Option<Box<dyn VideoEncoder>> = None;
 
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-        if allow_hw {
+        if s.codec == Codec::AV1High && !is_codec_blacklisted(s.codec) {
+            #[cfg(any(windows, target_os = "linux"))]
+            match av1_high::Av1HighEncoder::new(size(s.codec), s.fps, kbps) {
+                Ok(enc) => inner = Some(Box::new(enc)),
+                Err(err) => warn!("AV1 High unavailable: {err:#}"),
+            }
+        }
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        if s.codec == Codec::Riv {
+            #[cfg(any(windows, target_os = "linux"))]
+            {
+                inner = Some(riv::open(size(s.codec), s.fps, kbps, gpu.filter(|_| allow_hw),
+                    riv_hybrid::VideoSet::from_bits(s.riv_video_mask))?);
+            }
+            #[cfg(not(any(windows, target_os = "linux")))]
+            bail!("RIV requires BGRA capture");
+        }
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        if allow_hw && inner.is_none() {
             let probed = available_codecs();
             let mut order = vec![s.codec];
             if s.codec != Codec::H264 {
                 order.push(Codec::H264);
             }
             for codec in order {
+                if matches!(codec, Codec::Riv | Codec::AV1High) { continue; }
                 if codec != Codec::H264 && (!probed.contains(&codec) || is_codec_blacklisted(codec))
                 {
                     continue;
@@ -737,6 +767,7 @@ impl Encoder {
             source: frame.gpu.as_ref().map(GpuFrame::source),
             gpu,
             gpu_gen,
+            riv_video_mask: s.riv_video_mask,
         })
     }
 
@@ -747,12 +778,15 @@ impl Encoder {
             && self.fps == s.fps
             && self.max_short == s.max_short
             && self.codec == s.codec
+            && (s.codec != Codec::Riv || s.riv_video_mask == self.riv_video_mask)
             && self.gpu_gen == super::gpu::generation()
     }
 
     pub fn info(&self) -> &EncoderInfo {
         self.inner.info()
     }
+
+    pub fn request_refinement(&mut self) -> bool { self.inner.request_refinement() }
 
     pub fn uses_gpu(&self) -> bool {
         self.gpu
@@ -1076,7 +1110,7 @@ pub(crate) fn is_sync_keyframe_with_headers(codec: Codec, data: &[u8]) -> bool {
             irap && vps && sps && pps
         }
         Codec::AV1 => av1_is_key_frame_with_sequence_header(data),
-        Codec::Unknown(_) => false,
+        Codec::AV1High | Codec::Riv | Codec::Unknown(_) => false,
     }
 }
 
@@ -1186,6 +1220,32 @@ mod tests {
     use super::*;
 
     static BLACKLIST_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn true_color_does_not_require_hardware_or_reuse_a_420_encoder() {
+        let frame = synthetic(640, 360);
+        let mut s = QualitySettings {
+            codec: Codec::AV1High,
+            max_short: 270,
+            ..Default::default()
+        };
+        for allow_hw in [false, true] {
+            let mut enc = Encoder::new(&frame, &s, 4000, allow_hw, true, true).unwrap();
+            let info = enc.info();
+            assert_eq!(info.codec, Codec::AV1High);
+            assert!(!info.hardware && !enc.uses_gpu());
+            assert_eq!((info.width, info.height), (480, 270));
+            assert!(enc.encode(&frame, true).unwrap().unwrap().key);
+            assert!(enc.compatible(&frame, &s));
+            for codec in [Codec::H264, Codec::AV1] {
+                assert!(!enc.compatible(&frame, &QualitySettings { codec, ..s }));
+            }
+        }
+        s.codec = Codec::AV1;
+        let main = Encoder::new(&frame, &s, 4000, false, false, true).unwrap();
+        assert_eq!(main.info().codec, Codec::H264, "never auto-select 4:4:4");
+    }
 
     #[test]
     fn sizes() {
@@ -1377,7 +1437,7 @@ mod tests {
         let _guard = BLACKLIST_TEST_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        for c in available_codecs() {
+        for c in available_codecs().into_iter().filter(|c| !matches!(c, Codec::AV1High | Codec::Riv)) {
             match check(c, true) {
                 Some(name) => println!("{c:?}: {name}"),
                 None => println!("{c:?}: 回退到其他编码器"),
@@ -1433,7 +1493,7 @@ mod tests {
 
         crate::host::gpu::set_preference_for_test(crate::host::gpu::GpuPreference::Software);
         assert!(!is_codec_blacklisted(Codec::H265));
-        assert_eq!(available_codecs(), vec![Codec::H264]);
+        assert!(available_codecs().iter().all(|c| matches!(c, Codec::H264 | Codec::AV1High | Codec::Riv)));
 
         let frame = synthetic(640, 360);
         let settings = QualitySettings {
@@ -1648,6 +1708,7 @@ mod tests {
             source: None,
             gpu: false,
             gpu_gen: crate::host::gpu::generation(),
+            riv_video_mask: 0,
         };
         let frame = Frame::from_pixels(64, 64, vec![0; 64 * 64 * 4], Instant::now());
         let s60 = QualitySettings {
@@ -1658,6 +1719,7 @@ mod tests {
             codec: Codec::H264,
             draw_cursor: false,
             video_paused: false,
+            riv_video_mask: 0,
         };
 
         let mut hot = make_enc(true);

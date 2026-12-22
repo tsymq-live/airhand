@@ -22,6 +22,7 @@ concurrency:
 env:
   AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER || 'airhand.rw2.cc:4433' }}
   AIRHAND_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
+  AIRHAND_UPDATE_PUBLIC_KEY: ${{ vars.AIRHAND_UPDATE_PUBLIC_KEY }}
   AIRHAND_UPDATE_REPO: ${{ github.repository }}
   CARGO_TERM_COLOR: always
   XCODE_VERSION: "27.2"
@@ -152,7 +153,7 @@ jobs:
           elif choco install nasm -y --no-progress; then
             echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
           else
-            echo "::warning::NASM is unavailable: OpenH264 is built without assembly"
+            echo "::warning::NASM is unavailable: OpenH264 and libaom are built without assembly"
           fi
 
       - name: Set version
@@ -451,6 +452,27 @@ jobs:
 
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
+
+      # help 只解析构建插件，不重复编译 Rust 或打包 APK。
+      - name: Resolve Gradle plugins
+        working-directory: android
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/gradle-plugins.log"
+          retry_args=()
+          for delay in 0 10 30; do
+            if (( delay > 0 )); then
+              echo "::notice::Retrying Gradle plugin resolution in ${delay}s"
+              sleep "$delay"
+            fi
+            if ./gradlew help --console=plain "${retry_args[@]}" 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            grep -Eiq "could not resolve plugin artifact|could not (GET|HEAD) '?https?://|(connect|read) timed out" "$log" || exit 1
+            retry_args=(--refresh-dependencies --info)
+          done
+          exit 1
 
       - name: Signing key
         env:
@@ -870,6 +892,22 @@ jobs:
           path: digests
           pattern: docker-digest-*
           merge-multiple: true
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+          path: publisher
+
+      - name: Validate update metadata
+        run: |
+          node publisher/.github/scripts/sign-update.mjs check
+          node --test publisher/.github/scripts/sign-update.test.mjs
+
+      - name: Sign desktop and Android update manifest
+        env:
+          AIRHAND_UPDATE_PRIVATE_KEY: ${{ secrets.AIRHAND_UPDATE_PRIVATE_KEY }}
+        run: node publisher/.github/scripts/sign-update.mjs sign dist
 
       - name: Checksums
         working-directory: dist

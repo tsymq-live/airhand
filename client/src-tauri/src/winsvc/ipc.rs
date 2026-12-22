@@ -94,6 +94,7 @@ pub enum ToAgent {
     SetUpdate {
         channel: crate::update::Channel,
         check: bool,
+        proxy: Option<String>,
     },
     SetServer {
         server: String,
@@ -596,8 +597,8 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 tokio::task::spawn_blocking(move || crate::host::terminal::save_allowed(&hub, on))
                     .await;
         }
-        ToAgent::SetUpdate { channel, check } => {
-            let r = tokio::task::spawn_blocking(move || crate::config::save_update(channel, check))
+        ToAgent::SetUpdate { channel, check, proxy } => {
+            let r = tokio::task::spawn_blocking(move || crate::config::save_update(channel, check, proxy))
                 .await;
             match r {
                 Ok(Ok(())) => info!(channel = channel.code(), check, "update settings saved"),

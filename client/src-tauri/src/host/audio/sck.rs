@@ -245,13 +245,14 @@ fn append_stereo(sb: &CMSampleBuffer, out: &mut Vec<f32>) -> Result<()> {
 }
 
 #[cfg(test)]
-pub(crate) struct TonePlayer {
+pub(crate) use tests::TonePlayer;
+
+/// 子进程里在默认输出设备上播放正弦波（AudioQueue），Drop 时停止。
+#[cfg(test)]
+struct LocalTone {
     queue: *mut std::ffi::c_void,
     _state: Box<tone::State>,
 }
-
-#[cfg(test)]
-unsafe impl Send for TonePlayer {}
 
 #[cfg(test)]
 mod tone {
@@ -304,6 +305,7 @@ mod tone {
         pub amp: f32,
     }
 
+    /// AudioQueue 的内部线程上调用：填满缓冲并重新排队
     pub extern "C-unwind" fn fill(
         user: *mut c_void,
         queue: *mut c_void,
@@ -327,13 +329,13 @@ mod tone {
 }
 
 #[cfg(test)]
-impl TonePlayer {
-    pub fn start(freq: f64, amp: f32) -> Result<Self> {
+impl LocalTone {
+    fn start(freq: f64, amp: f32) -> Result<Self> {
         use objc2_core_audio_types::{AudioStreamBasicDescription, kAudioFormatLinearPCM};
         let format = AudioStreamBasicDescription {
             mSampleRate: AUDIO_SAMPLE_RATE as f64,
             mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: FLAG_FLOAT | (1 << 3),
+            mFormatFlags: FLAG_FLOAT | (1 << 3), // float、紧密排列
             mBytesPerPacket: 8,
             mFramesPerPacket: 1,
             mBytesPerFrame: 8,
@@ -360,6 +362,7 @@ impl TonePlayer {
             if st != 0 {
                 bail!("AudioQueueNewOutput: {st}");
             }
+            // 3 个 20 ms 的缓冲
             for _ in 0..3 {
                 let mut buf = std::ptr::null_mut();
                 if tone::AudioQueueAllocateBuffer(queue, AUDIO_SAMPLE_RATE / 50 * 8, &mut buf) == 0
@@ -381,8 +384,9 @@ impl TonePlayer {
 }
 
 #[cfg(test)]
-impl Drop for TonePlayer {
+impl Drop for LocalTone {
     fn drop(&mut self) {
+        // 立即停止并等内部线程退出，之后才能释放 state
         unsafe { tone::AudioQueueDispose(self.queue, 1) };
     }
 }
@@ -390,8 +394,83 @@ impl Drop for TonePlayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::fd::{AsFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+    use std::process::{Child, Command, Stdio};
     use std::time::Duration;
 
+    const TONE_ARGS: &str = "AIRHAND_TEST_TONE";
+
+    /// ScreenCaptureKit 排除了采集进程自己的声音。环回和端到端测试都让另一个进程播放，
+    /// 这样两者都能用和实际被控端一样的采集配置。
+    pub(crate) struct TonePlayer {
+        child: Child,
+        control: UnixStream,
+    }
+
+    impl TonePlayer {
+        pub fn start(freq: f64, amp: f32) -> Result<Self> {
+            // 只有 AudioQueue 打不开时才让端到端测试跳过声音检查，子进程本身出错要报出来。
+            let mut player = Self::spawn(freq, amp).expect("启动测试音子进程");
+            let mut status = String::new();
+            if let Err(e) = BufReader::new(&player.control).read_line(&mut status) {
+                let _ = player.child.kill();
+                panic!("等待测试音子进程启动: {e}");
+            }
+            match status.trim_end() {
+                "ready" => Ok(player),
+                "" => panic!("测试音子进程未报告播放状态就退出了"),
+                error => bail!("{error}"),
+            }
+        }
+
+        fn spawn(freq: f64, amp: f32) -> Result<Self> {
+            // 用子进程的 stdin 双向通信，避免把测试框架的输出当作启动结果。
+            let (control, input) = UnixStream::pair()?;
+            control.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let child = Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "host::audio::sck::tests::tone_helper",
+                    "--ignored",
+                ])
+                .env(TONE_ARGS, format!("{freq} {amp}"))
+                .stdin(OwnedFd::from(input))
+                .stdout(Stdio::null())
+                .spawn()?;
+            Ok(Self { child, control })
+        }
+    }
+
+    impl Drop for TonePlayer {
+        fn drop(&mut self) {
+            let _ = self.control.shutdown(std::net::Shutdown::Write);
+            let _ = self.child.wait();
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn tone_helper() -> Result<()> {
+        let Ok(args) = std::env::var(TONE_ARGS) else {
+            return Ok(()); // 直接运行所有忽略的测试
+        };
+        let (freq, amp) = args.split_once(' ').unwrap();
+        let mut control = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+        match LocalTone::start(freq.parse()?, amp.parse()?) {
+            Ok(_tone) => {
+                writeln!(control, "ready")?;
+                // 父进程放开 TonePlayer 或意外退出时读到 EOF，停止播放。
+                let _ = control.read(&mut [0])?;
+            }
+            Err(e) => writeln!(control, "{e:#}")?,
+        }
+        Ok(())
+    }
+
+    /// 需要"屏幕与系统录音"权限和一个输出设备。会以 -60 dBFS（几乎听不见）播放 1.5 秒 440 Hz。
+    /// `cargo test --lib loopback_captures_tone -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn loopback_captures_tone() {
@@ -417,12 +496,16 @@ mod tests {
         assert!(peak > 1e-4, "没有采集到测试音");
     }
 
+    /// 只播放（不需要任何权限），确认测试音本身能工作
     #[test]
     fn tone_player_starts() {
         match TonePlayer::start(440.0, 0.0) {
-            Ok(t) => {
+            Ok(mut t) => {
                 std::thread::sleep(Duration::from_millis(100));
-                drop(t);
+                assert!(
+                    t.child.try_wait().unwrap().is_none(),
+                    "测试音子进程提前退出"
+                );
             }
             Err(e) => println!("没有声音输出设备？{e:#}"),
         }

@@ -4,6 +4,21 @@ export const SNAP = 1.04;
 const MAX_LONG = 3840;
 const MAX_SHORT = 2160;
 
+/** AV1 解码器有时会把对齐填充区也暴露成显示尺寸。 */
+export type VideoImage = VideoFrame | OffscreenCanvas;
+
+export function imageSize(image: VideoImage): [number, number] {
+  return "displayWidth" in image ? [image.displayWidth, image.displayHeight] : [image.width, image.height];
+}
+
+export function hasExposedPadding(frame: VideoFrame, width: number, height: number): boolean {
+  const { displayWidth: w, displayHeight: h } = frame;
+  if ((w === width && h === height) || width <= 0 || height <= 0 || w < width || h < height) return false;
+  const r = frame.visibleRect;
+  return frame.codedWidth === w && frame.codedHeight === h &&
+    r?.x === 0 && r.y === 0 && r.width === w && r.height === h;
+}
+
 export function targetSize(w: number, h: number, maxShort: number): [number, number] {
   const short = Math.min(w, h);
   if (maxShort > 0 && short > maxShort) {

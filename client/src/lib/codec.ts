@@ -54,12 +54,13 @@ const PROBE_HVCC_H265: ProbeCandidate[] = [
   { codec: "hvc1.1.6.L120.B0", hw: "prefer-hardware", latency: false, format: "hvcc", level: 120 },
 ];
 
-const PROBE_CANDIDATES: Record<Codec, ProbeCandidate[]> = {
+const PROBE_CANDIDATES: Record<Exclude<Codec, "riv">, ProbeCandidate[]> = {
   h264: [
     { codec: "avc1.640033", hw: "prefer-hardware", latency: true },
     { codec: "avc1.640033", hw: "no-preference", latency: true },
   ],
   h265: PROBE_ANNEXB_H265,
+  av1High: [{ codec: "av01.1.13M.08.0.000.01.01.01.0", hw: "prefer-software", latency: true }],
   av1: [
     { codec: "av01.0.13M.08", hw: "prefer-hardware", latency: true },
     { codec: "av01.0.08M.08", hw: "prefer-hardware", latency: true },
@@ -292,6 +293,8 @@ export function codecString(
       if (opts?.prefix) return `${opts.prefix}${probed.slice(4)}`;
       return probed;
     }
+    case "riv": throw new Error("RIV must be unpacked before decoding");
+    case "av1High": return PROBE_CANDIDATES.av1High[0].codec;
     case "av1":
       return matchedProfile.av1?.codec ?? "av01.0.13M.08";
   }
@@ -518,12 +521,15 @@ export function hevcProbeStatus(): string {
 
 export const CODEC_PRIORITY: readonly Codec[] = ["av1", "h265", "h264"];
 
+export const CODEC_CHOICES: readonly Codec[] = [...CODEC_PRIORITY, "av1High", "riv"];
+
 export function codecUsable(c: Codec, decoders: Codec[], hostCodecs?: Codec[]): boolean {
-  return c === "h264" || (decoders.includes(c) && (hostCodecs?.includes(c) ?? true));
+  return (c === "h264" && !decoders.includes("riv")) || (decoders.includes(c) && (hostCodecs?.includes(c) ?? CODEC_PRIORITY.includes(c)));
 }
 
 export function bestCodec(decoders: Codec[], hostCodecs?: Codec[]): Codec {
-  return CODEC_PRIORITY.find((c) => codecUsable(c, decoders, hostCodecs)) ?? "h264";
+  return CODEC_PRIORITY.find((c) => codecUsable(c, decoders, hostCodecs))
+    ?? (decoders.includes("riv") && (!hostCodecs || hostCodecs.includes("riv")) ? "riv" : "h264");
 }
 
 export function matchedDecoderProfiles(): DecoderProfiles {
@@ -552,13 +558,13 @@ let availableNativeDecoders = new Set<Codec>();
 let activeNativeDecoders = new Set<Codec>();
 let failedNativeDecoders = new Set<Codec>();
 
-const CANONICAL_CODECS: readonly Codec[] = ["h264", "h265", "av1"];
+const CANONICAL_CODECS: readonly Codec[] = ["h264", "h265", "av1", "av1High", "riv"];
 
 function mergeAvailableDecoders(): Codec[] {
   const out: Codec[] = [];
   for (const c of CANONICAL_CODECS) {
     if (
-      c === "h264" ||
+      (c === "h264" && !webCodecsDecoders.has("riv")) ||
       webCodecsDecoders.has(c) ||
       (availableNativeDecoders.has(c) && !failedNativeDecoders.has(c))
     ) {
@@ -627,7 +633,7 @@ export function supportedDecoders(uaRaw = ua): Promise<Codec[]> {
   probeCache ??= (async () => {
     const probed = new Set<Codec>();
     const hvccFirst = prefersHvccFirst(uaRaw);
-    for (const c of ["h264", "h265", "av1"] as Codec[]) {
+    for (const c of ["h264", "h265", "av1", "av1High"] as const) {
       const candidates =
         c === "h265"
           ? hvccFirst
@@ -668,7 +674,8 @@ export function supportedDecoders(uaRaw = ua): Promise<Codec[]> {
         hevcStatus = "unsupported";
       }
     }
-    probed.add("h264");
+    if (typeof document !== "undefined" && await (await import("./riv-module.ts")).rivBackend) probed.add("riv");
+    if (!probed.has("riv") || typeof VideoDecoder !== "undefined") probed.add("h264");
     webCodecsDecoders = probed;
     probeFinished = true;
     for (const c of availableNativeDecoders) {
