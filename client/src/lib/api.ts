@@ -14,7 +14,7 @@ import type { ScrollStyle } from "./scroll-style";
 import type { VisibilityWindow } from "./visibility";
 
 export type { GamepadSettings, GpuInfo, GpuPreference, GpuStatus };
-export type Codec = "h264" | "h265" | "av1" | "av1High";
+export type Codec = "h264" | "h265" | "av1" | "av1High" | "riv";
 
 export interface QualitySettings {
   fps: number;
@@ -25,6 +25,7 @@ export interface QualitySettings {
   drawCursor?: boolean;
   /** 仅本次视频订阅；旧被控端忽略，按同一条设置里的低帧率和低码率发送。 */
   videoPaused?: boolean;
+  rivVideoMask?: number;
 }
 
 export type MouseMode = "auto" | "desktop" | "game";

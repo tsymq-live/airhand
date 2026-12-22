@@ -11,6 +11,7 @@ import { t, type MsgKey } from "./i18n";
 import type { Session } from "./store";
 
 export type LocalNotice =
+  | { kind: "noCommonCodec" }
   | { kind: "h264Undecodable" }
   | { kind: "codecFallback"; codec: string; to: string }
   | { kind: "encoderFallback"; codec: string; to: string }

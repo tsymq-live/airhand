@@ -12,6 +12,8 @@ RUN --mount=type=cache,id=airhand-npm,target=/root/.npm \
  && npm ci --no-audit --no-fund
 COPY client/index.html client/vite.config.ts client/tsconfig.json ./
 COPY client/public ./public
+COPY client/scripts/build-riv-web.mjs ./scripts/
+COPY client/src-tauri/Cargo.lock ./src-tauri/
 COPY client/src ./src
 RUN npm run build
 

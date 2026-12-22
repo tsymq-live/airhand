@@ -8,6 +8,7 @@ import { isMutableNoticeKind, VIRTUAL_SCALES, MUTABLE_NOTICE_KINDS } from "../sr
 import { isValidUnlockPin } from "../src/lib/devices.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
+import { rivVideoMask } from "../src/lib/riv.ts";
 import * as media from "../src/lib/media.ts";
 import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
 import { LocalCursor } from "../src/lib/cursor.ts";
@@ -1043,7 +1044,7 @@ function createRealSession(
     const sandbox: any = {
     console, performance, clearTimeout, setTimeout, queueMicrotask,
     Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap,
-    ConnectionAttempt, fitSize, stricter, viewMaxShort, renderPlan, media,
+    ConnectionAttempt, fitSize, stricter, viewMaxShort, renderPlan, media, rivVideoMask,
     hitTest, layoutTiles, placeDisplays, isMutableNoticeKind, VIRTUAL_SCALES, MUTABLE_NOTICE_KINDS,
     RECOVERS, isValidUnlockPin,
     CODEC_LABEL: { h264: "H.264", h265: "H.265", vp9: "VP9", av1: "AV1" },
@@ -1509,6 +1510,10 @@ test("Windows 虚拟屏 DPI 随连接恢复，切回自动时清除手动比例�
     s.hostVersion = "0.6.12";
     s.setVirtualScale(125);
     assert.equal(r.commands[0].scale, 125);
+    s.setVirtualPosition(3);
+    assert.equal(r.commands[1].position, 3);
+    assert.equal(r.commands[1].scale, 125);
+    r.commands.splice(1);
     assert.equal(s.exportPrefs().virtualScale, 125);
     s.setVirtualScale(0);
     assert.equal(r.commands[1].scale, undefined);
@@ -2245,4 +2250,22 @@ test("仅观看和远程应用不能开启本机摄像头", () => {
     assert.equal(s.cameraEnabled, false);
     s.dispose();
   }
+});
+
+test("RIV limits video negotiation to WebCodecs and keeps lossless mode per session", async () => {
+  const r = createRealSession(undefined, { codecs: ["h264", "h265", "av1", "av1High", "riv"], activeNative: ["h265"] });
+  const s = r.session;
+  try {
+    await s.start();
+    s.hostCodecs = ["h264", "riv"];
+    s.updateSettings({ ...s.settings, codec: "riv" });
+    assert.equal(s.effectiveSettings().rivVideoMask, 20);
+    s.onUndecodable("riv", "av1");
+    assert.equal(s.effectiveSettings().rivVideoMask, 16);
+    s.setRivLossless(true);
+    assert.equal(s.effectiveSettings().codec, "riv");
+    assert.equal(s.effectiveSettings().rivVideoMask, undefined);
+    s.hostCodecs = ["h264"];
+    assert.equal(s.effectiveSettings().codec, "h264");
+  } finally { s.dispose(); }
 });

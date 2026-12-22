@@ -65,7 +65,7 @@ fn nv12_source_attrs(w: u32, h: u32) -> CFRetained<CFDictionary> {
 
 fn codec_type(c: Codec) -> CMVideoCodecType {
     match c {
-        Codec::H264 | Codec::Unknown(_) => kCMVideoCodecType_H264,
+        Codec::H264 | Codec::Riv | Codec::Unknown(_) => kCMVideoCodecType_H264,
         Codec::H265 => kCMVideoCodecType_HEVC,
         Codec::AV1 | Codec::AV1High => kCMVideoCodecType_AV1,
     }
@@ -388,7 +388,7 @@ impl VtEncoder {
                 name: format!(
                     "VideoToolbox {}",
                     match codec {
-                        Codec::H264 | Codec::Unknown(_) => "H.264",
+                        Codec::H264 | Codec::Riv | Codec::Unknown(_) => "H.264",
                         Codec::H265 => "HEVC",
                         Codec::AV1 | Codec::AV1High => "AV1",
                     }

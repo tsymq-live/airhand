@@ -1,3 +1,4 @@
+import { rivVideoMask } from "./riv";
 import {
   api,
   toProblem,
@@ -209,6 +210,14 @@ export class RemoteSession implements GamepadTarget {
   maxStreams = 1;
   allDisplays = false;
   hostCodecs: Codec[] = ["h264"];
+  private rivFailed = new Set<Codec>();
+  rivLossless = false;
+
+  setRivLossless(value: boolean) {
+    this.rivLossless = value;
+    if (this.settings.codec === "riv") this.pushSettings();
+    this.emit();
+  }
   hostPlatform: Platform | null = null;
   hostActions: SystemAction[] = [];
   encoder: EncoderState | null = null;
@@ -472,7 +481,7 @@ export class RemoteSession implements GamepadTarget {
         }
       },
       cursor: (pkt) => this.onCursor(pkt),
-      undecodable: (codec) => this.onUndecodable(codec),
+      undecodable: (codec, video) => this.onUndecodable(codec, video),
       recovered: (codec) => {
         if ((this.codecWatchTarget ?? null) === codec) this.clearCodecWatch();
         if (this.blockingNotice?.kind === "h264Undecodable") { this.blockingNotice = null; this.emit(); }
@@ -995,6 +1004,7 @@ export class RemoteSession implements GamepadTarget {
         if (!this.application) this.setShown(ev.displays, ev.current, ev.shown);
         this.hostCodecs = ev.codecs;
         this.fitCodec();
+        if (this.settings.codec === "riv" || this.settings.codec === "av1High") this.pushSettings();
         if (this.settings.codec === "h264") this.clearCodecWatch();
         else if (this.encoder?.codec !== this.settings.codec && (this.codecWatchTarget ?? null) !== this.settings.codec) {
           this.armCodecWatch(this.settings.codec);
@@ -1274,7 +1284,12 @@ export class RemoteSession implements GamepadTarget {
     this.updateSettings({ ...this.settings, codec: to }, false);
   }
 
-  private onUndecodable(codec: Codec) {
+  private onUndecodable(codec: Codec, video?: Codec) {
+    if (codec === "riv" && video && this.settings.codec === "riv") {
+      this.rivFailed.add(video);
+      this.pushSettings();
+      return;
+    }
     this.clearCodecWatch();
     if (codec === "h264") {
       this.blockingNotice = { kind: "h264Undecodable" };
@@ -2146,12 +2161,26 @@ export class RemoteSession implements GamepadTarget {
 
   private fitCodec() {
     const decoders = store.get().decoders;
+    if (!decoders.some(c => this.hostCodecs.includes(c))) {
+      this.blockingNotice = { kind: "noCommonCodec" };
+      this.emit();
+      return;
+    }
+    if (this.blockingNotice?.kind === "noCommonCodec") this.blockingNotice = null;
     if (codecUsable(this.settings.codec, decoders, this.hostCodecs)) return;
     this.updateSettings({ ...this.settings, codec: bestCodec(decoders, this.hostCodecs) }, false);
   }
 
   private effectiveSettings(): QualitySettings {
     const s = { ...this.settings };
+    delete s.rivVideoMask;
+    if ((s.codec === "riv" || s.codec === "av1High") && !this.hostCodecs.includes(s.codec)) {
+      s.codec = bestCodec(store.get().decoders, this.hostCodecs);
+    }
+    if (s.codec === "riv" && !this.rivLossless) {
+      const available = store.get().decoders.filter(c => !this.rivFailed.has(c) && !nativeDecodeCodecs().includes(c));
+      s.rivVideoMask = rivVideoMask(available);
+    }
     delete s.drawCursor;
     if (this.viewOnly || (!this.application && this.input.mode === "game")) s.drawCursor = true;
     delete s.videoPaused;
@@ -2690,6 +2719,6 @@ function sameView(a: StreamView[], b: StreamView[]): boolean {
 
 function sameQuality(a: QualitySettings, b: QualitySettings): boolean {
   return a.fps === b.fps && a.bitrateKbps === b.bitrateKbps && a.maxShort === b.maxShort
-    && a.adaptive === b.adaptive && a.codec === b.codec
+    && a.adaptive === b.adaptive && a.codec === b.codec && a.rivVideoMask === b.rivVideoMask
     && !!a.drawCursor === !!b.drawCursor && !!a.videoPaused === !!b.videoPaused;
 }

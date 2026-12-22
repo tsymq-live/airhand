@@ -6,7 +6,10 @@ import org.json.JSONObject
 enum class Codec(val id: Int, val wire: String, val mime: String, val label: String) {
     H264(0, "h264", "video/avc", "H.264"),
     H265(1, "h265", "video/hevc", "H.265 / HEVC"),
-    AV1(2, "av1", "video/av01", "AV1");
+    AV1(2, "av1", "video/av01", "AV1"),
+    // Desktop-only wire IDs. Never advertise them as Android hardware decoders.
+    AV1_HIGH(3, "av1High", "", "AV1 4:4:4"),
+    RIV(4, "riv", "", "RIV");
 
     companion object {
         fun fromWire(s: String?): Codec? = entries.firstOrNull { it.wire.equals(s, ignoreCase = true) }

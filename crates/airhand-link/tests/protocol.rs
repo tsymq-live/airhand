@@ -69,6 +69,7 @@ fn settings() -> QualitySettings {
         codec: Codec::H265,
         draw_cursor: false,
         video_paused: false,
+        riv_video_mask: 0,
     }
 }
 

@@ -12,6 +12,12 @@ class DecoderRecoveryTest {
     private val selection = CodecSelection(host)
     private val watch = DecodeWatchdog()
 
+    @Test fun desktopOnlyCodecsAreRecognizedButNeverAdvertised() {
+        assertEquals(Codec.AV1_HIGH, Codec.fromId(3))
+        assertEquals(Codec.RIV, Codec.fromId(4))
+        assertTrue(selection.available(listOf(Codec.AV1_HIGH, Codec.RIV)).isEmpty())
+    }
+
     @Test
     fun handshakeAndReconnectUseTheSamePriorityAndRespectFailures() {
         assertEquals(Codec.AV1, selection.pick(host, null))

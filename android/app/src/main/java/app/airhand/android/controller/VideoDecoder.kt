@@ -554,7 +554,7 @@ class VideoDecoder(
                     val pps = nals.firstOrNull { ((p.data[it.first].toInt() shr 1) and 0x3f) == 34 }
                     if (vps != null && sps != null && pps != null) listOf(nal(vps) + nal(sps) + nal(pps)) else emptyList()
                 }
-                Codec.AV1 -> emptyList()
+                Codec.AV1, Codec.AV1_HIGH, Codec.RIV -> emptyList()
             }
         }
 
@@ -565,7 +565,7 @@ class VideoDecoder(
         private class Decoder(val info: MediaCodecInfo, val caps: MediaCodecInfo.VideoCapabilities?)
 
         private val decoders: Map<Codec, Decoder?> by lazy {
-            Codec.entries.associateWith { c ->
+            Codec.PRIORITY.associateWith { c ->
                 val all = infos.mapNotNull { i ->
                     if (i.isEncoder) return@mapNotNull null
                     val type = i.supportedTypes.firstOrNull { it.equals(c.mime, ignoreCase = true) } ?: return@mapNotNull null

@@ -106,7 +106,7 @@ impl ProbeCache {
             Codec::H264 => &self.h264,
             Codec::H265 => &self.h265,
             Codec::AV1 => &self.av1,
-            Codec::AV1High | Codec::Unknown(_) => &[],
+            Codec::AV1High | Codec::Riv | Codec::Unknown(_) => &[],
         }
     }
 
@@ -115,7 +115,7 @@ impl ProbeCache {
             Codec::H264 => Some(&mut self.h264),
             Codec::H265 => Some(&mut self.h265),
             Codec::AV1 => Some(&mut self.av1),
-            Codec::AV1High | Codec::Unknown(_) => None,
+            Codec::AV1High | Codec::Riv | Codec::Unknown(_) => None,
         }
     }
 
@@ -544,7 +544,7 @@ fn discover_vaapi_nodes(device_override: Option<&str>) -> Vec<RenderNode> {
 
 fn codec_label(codec: Codec) -> &'static str {
     match codec {
-        Codec::H264 | Codec::Unknown(_) => "H.264",
+        Codec::H264 | Codec::Riv | Codec::Unknown(_) => "H.264",
         Codec::H265 => "HEVC",
         Codec::AV1 | Codec::AV1High => "AV1",
     }
@@ -555,7 +555,7 @@ fn codec_media_type(codec: Codec) -> Option<&'static str> {
         Codec::H264 => Some("video/x-h264"),
         Codec::H265 => Some("video/x-h265"),
         Codec::AV1 => Some("video/x-av1"),
-        Codec::AV1High | Codec::Unknown(_) => None,
+        Codec::AV1High | Codec::Riv | Codec::Unknown(_) => None,
     }
 }
 
@@ -1305,7 +1305,7 @@ fn output_caps_candidates(codec: Codec) -> Vec<gst::Caps> {
                 .field("stream-format", "obu-stream")
                 .build(),
         ],
-        Codec::AV1High | Codec::Unknown(_) => Vec::new(),
+        Codec::AV1High | Codec::Riv | Codec::Unknown(_) => Vec::new(),
     }
 }
 
@@ -1868,7 +1868,7 @@ impl LinuxHwEncoder {
             let has_sync = match self.info.codec {
                 Codec::H264 => annexb_nal_types(&data, false).any(|t| t == 5),
                 Codec::H265 => annexb_nal_types(&data, true).any(|t| (16..=21).contains(&t)),
-                Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => false,
+                Codec::AV1 | Codec::AV1High | Codec::Riv | Codec::Unknown(_) => false,
             };
             if has_sync {
                 let mut v = Vec::with_capacity(self.seq_header.len() + data.len());
@@ -2383,7 +2383,7 @@ mod tests {
         match codec {
             Codec::H265 => "hevc",
             Codec::AV1 | Codec::AV1High => "obu",
-            Codec::H264 | Codec::Unknown(_) => "h264",
+            Codec::H264 | Codec::Riv | Codec::Unknown(_) => "h264",
         }
     }
 

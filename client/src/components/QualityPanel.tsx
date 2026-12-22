@@ -142,7 +142,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
           />
 
           <Label text={t("quality.codec")} />
-          <div className="segmented">
+          <div className="segmented qp-codecs">
             {CODEC_CHOICES.map((c) => {
               const ok = codecOk(c);
               const why = !decoders.includes(c)
@@ -157,12 +157,18 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
                     disabled={!ok}
                     onClick={() => apply({ codec: c })}
                   >
-                    {CODEC_LABEL[c]}
+                    {c === "h265" ? "H.265" : c === "av1High" ? "4:4:4" : CODEC_LABEL[c]}
                   </button>
                 </span>
               );
             })}
           </div>
+          {cur.codec === "riv" && (
+            <label className="qp-note qp-lossless">
+              <input type="checkbox" checked={s.rivLossless} onChange={(ev) => s.setRivLossless(ev.currentTarget.checked)} />
+              {t("quality.losslessOnly")}
+            </label>
+          )}
           {winHevcExtMissing && (s.hostCodecs?.includes("h265") ?? true) && (
             <div className="qp-note">{t("quality.noDecoderHevcWinNote")}</div>
           )}

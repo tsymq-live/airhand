@@ -73,7 +73,7 @@ export function sanitizeVirtualResolution(
 export const MAX_LOCAL_DEVICE_PREFS = 50;
 export const DEVICE_PREFS_STORAGE_KEY = "airhand.devicePrefs";
 
-const VALID_CODECS = new Set<Codec>(["h264", "h265", "av1"]);
+const VALID_CODECS = new Set<Codec>(["h264", "h265", "av1", "av1High", "riv"]);
 const VALID_MOUSE = new Set<MouseMode>(["auto", "desktop", "game"]);
 const VALID_SCALE = new Set<ScaleModePref>(["fit", "localFit", "native"]);
 const VALID_CODE = /^[1-9]\d{5}$/;

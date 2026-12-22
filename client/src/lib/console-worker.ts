@@ -7,6 +7,8 @@ import { applyDecoderProfiles, type DecoderProfiles } from "./codec";
 import type { Area, EnhanceLevel } from "./enhance";
 import * as media from "./media";
 import { MicEncoder } from "./mic-encoder";
+import { installRiv } from "./riv";
+import type { RivBackend } from "./riv-module";
 import { VideoPlayer, type VideoDebugStats } from "./video";
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -14,6 +16,7 @@ declare const self: DedicatedWorkerGlobalScope;
 import type { VideoRect } from "./console";
 
 export type ToWorker =
+  | { t: "riv"; backend: RivBackend }
   | { t: "nativeVideo"; id: number; generation: number; rect: VideoRect | null }
   | { t: "nativePrepared"; id: number; ch: number; generation: number }
   | { t: "camera"; id: number; generation: number; port: MessagePort | null }
@@ -45,7 +48,7 @@ export type FromWorker =
   | { t: "text"; text: string }
   | { t: "cursor"; id: number; pkt: Uint8Array }
   | { t: "size"; id: number; stream: number; w: number; h: number; firstSeq?: number }
-  | { t: "undecodable"; id: number; codec: Codec }
+  | { t: "undecodable"; id: number; codec: Codec; video?: Codec }
   | { t: "recovered"; id: number; codec: Codec }
   | {
       t: "stats";
@@ -119,7 +122,7 @@ class View {
       ctx: canvas.getContext("2d", { alpha: false, desynchronized: true })!,
       sync: this.sync,
       requestKeyframe: () => this.requestKeyframe(stream),
-      unsupported: (codec) => post({ t: "undecodable", id, codec }),
+      unsupported: (codec, video) => post({ t: "undecodable", id, codec, video }),
       recovered: (codec) => post({ t: "recovered", id, codec }),
       resized: (w, h) => post({ t: "size", id, stream, w, h, firstSeq }),
       presented: () => {
@@ -359,6 +362,7 @@ function unbind(ch: number) {
 self.onmessage = (e: MessageEvent<ToWorker>) => {
   const m = e.data;
   switch (m.t) {
+    case "riv": installRiv(m.backend); return;
     case "open":
       open(m.url);
       return;

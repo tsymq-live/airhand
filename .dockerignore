@@ -16,7 +16,9 @@ client/dist
 client/tests
 crates/airhand-proto/fuzz
 # 桌面客户端的 Rust 部分、Android 与 iOS 应用，两个镜像都用不到
-client/src-tauri
+client/src-tauri/*
+!client/src-tauri/Cargo.lock
+client/src/lib/riv_web.wasm
 android
 ios
 web/.env

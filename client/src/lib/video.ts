@@ -1,3 +1,4 @@
+import { RivDecoder } from "./riv.ts";
 import type { Codec } from "./api";
 import type { AvSync } from "./avsync";
 import {
@@ -37,7 +38,7 @@ interface VideoOptions {
   ctx: OffscreenCanvasRenderingContext2D;
   sync: AvSync;
   requestKeyframe(): void;
-  unsupported(codec: Codec): void;
+  unsupported(codec: Codec, video?: Codec): void;
   recovered(codec: Codec): void;
   resized(w: number, h: number): void;
   enhance?: (frame: VideoImage, w: number, h: number, level: EnhanceLevel) => OffscreenCanvas | null;
@@ -52,6 +53,8 @@ export interface VideoDebugStats {
   decoderCodec: string | null;
 }
 
+const MAX_DECODING = 8;
+const RIV_FIRST_PICTURE_MS = 250;
 const MAX_QUEUED = 120;
 const MAX_BYTES = 32 * 1024 * 1024;
 const FIRST_FRAME_TIMEOUT_MS = 2500;
@@ -83,7 +86,12 @@ export class VideoPlayer {
   private queue: PendingVideo[] = [];
   private queuedBytes = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
-  private last: VideoFrame | null = null;
+  private riv: RivDecoder | null = null;
+  /** RIV 的视频解码是异步的，出图之前不要让下一条记录覆盖这一帧的无损底图。 */
+  private rivPending: number | null = null;
+  private rivSoftware = false;
+  private rivStartupTimer: ReturnType<typeof setTimeout> | undefined;
+  private last: VideoImage | null = null;
   private lastCrop: OffscreenCanvas | null = null;
   private presented = false;
   private frameW = 0;
@@ -130,7 +138,23 @@ export class VideoPlayer {
   /** 借用到下一帧为止，不要 close。 */
   get latest(): VideoImage | null { return this.presented ? this.lastCrop ?? this.last : null; }
 
+  private closeDecoder() {
+    clearTimeout(this.rivStartupTimer);
+    this.rivStartupTimer = undefined;
+    const decoder = this.decoder;
+    this.decoder = null; // reject any late callback from the old decoder
+    if (decoder && decoder.state !== "closed") decoder.close();
+    clearTimeout(this.outputTimer);
+    this.outputTimer = undefined;
+    this.pending.clear();
+    this.decoded = 0;
+  }
+
   reset() {
+    this.closeRiv();
+    this.rivSoftware = false;
+    clearTimeout(this.rivStartupTimer);
+    this.rivStartupTimer = undefined;
     // 旧帧只允许在原画布上重画；重新绑定后的 USB 输出必须等本次连接自己的首帧。
     this.presented = false;
     const decoder = this.decoder;
@@ -153,7 +177,7 @@ export class VideoPlayer {
     this.reset();
     this.lastKey = null;
     this.resetHevcTrials();
-    this.last?.close();
+    if (this.last && "close" in this.last) this.last.close();
     this.last = null;
     this.lastCrop = null;
     this.enhancer?.dispose();
@@ -267,17 +291,27 @@ export class VideoPlayer {
     const v: PendingVideo = {
       key: h.key, codec: h.codec, seq: h.seq, width: h.width, height: h.height, hostUs, data, due: 0,
     };
+    if (v.key && this.rivPending !== null) this.reset();
     if (v.key) this.waitKey = false;
     else if (this.waitKey) { this.options.requestKeyframe(); return; }
     const now = performance.now();
     const rawDue = this.options.sync.onVideo(hostUs, now, this.decodeAvg);
     v.due = Number.isFinite(rawDue) ? rawDue : now;
     this.pump();
-    if (this.queue.length === 0 && v.due <= now + 1) { this.decode(v); return; }
+    if (this.rivPending === null && this.queue.length === 0 && v.due <= now + 1) { this.decode(v); return; }
     this.queue.push(v);
     this.queuedBytes += v.data.byteLength;
-    if (this.queue.length > MAX_QUEUED || this.queuedBytes > MAX_BYTES) {
+    const behind = this.rivPending !== null && this.queue.length > MAX_DECODING &&
+      this.queue[this.queue.length - MAX_DECODING - 1].due <= now + 1;
+    if (behind || this.queue.length > MAX_QUEUED || this.queuedBytes > MAX_BYTES) {
+      // Do not burst 120 stale frames into the decoder after a stalled UI.
+      // 高帧率下可能在首图超时前就排满。下一次刷新直接用软件解；两条路径都
+      // 不出图时只撤回此视频格式，避免「等首图 → 排满 → 重新要关键帧」循环。
+      const stalled = this.rivPending !== null && !this.decoded;
+      if (stalled && (this.codec !== "h264" || this.rivSoftware)) { this.unsupported(this.codec); return; }
+      const software = stalled || this.rivSoftware;
       this.reset();
+      this.rivSoftware = software;
       if (v.key) {
         this.waitKey = false;
         this.decode(v);
@@ -291,7 +325,7 @@ export class VideoPlayer {
     clearTimeout(this.timer);
     this.timer = undefined;
     const now = performance.now();
-    while (this.queue.length && this.queue[0].due <= now + 1) {
+    while (this.rivPending === null && this.queue.length && this.queue[0].due <= now + 1) {
       const v = this.queue.shift()!;
       this.queuedBytes -= v.data.byteLength;
       this.decode(v);
@@ -299,7 +333,7 @@ export class VideoPlayer {
     this.schedule();
   };
   private schedule() {
-    if (this.timer !== undefined || !this.queue.length) return;
+    if (this.rivPending !== null || this.timer !== undefined || !this.queue.length) return;
     this.timer = setTimeout(this.pump, Math.max(0, this.queue[0].due - performance.now()));
   }
   pushRaw(h: RawVideoHeader, nv12: Uint8Array) {
@@ -394,6 +428,11 @@ export class VideoPlayer {
       this.pendingRaw = null;
       this.draw(f);
     }
+    if (this.riv || this.queue.some(v => v.codec === "riv")) {
+      for (const v of this.queue) v.due = 0;
+      this.pump();
+      return;
+    }
     const q = this.queue;
     this.queue = [];
     this.queuedBytes = 0;
@@ -411,6 +450,11 @@ export class VideoPlayer {
   }
 
   private unsupported(codec: Codec) {
+    if (this.riv || codec === "riv") {
+      this.reset();
+      this.options.unsupported("riv", codec === "riv" ? undefined : codec);
+      return;
+    }
     this.reset();
     if (codec !== "h265") {
       if (this.effectiveHwAccel(codec) === "prefer-hardware") {
@@ -477,7 +521,7 @@ export class VideoPlayer {
     this.outputTimer = setTimeout(() => {
       this.outputTimer = undefined;
       if (this.decoder !== decoder || !waiting()) return;
-      if (this.decoded === 0) this.unsupported(codec);
+      if (this.riv || this.decoded === 0) this.unsupported(codec);
       else {
         this.reset();
         this.options.requestKeyframe();
@@ -485,7 +529,62 @@ export class VideoPlayer {
     }, this.decoded === 0 ? timeout : 2000);
   }
 
+  private closeRiv() {
+    this.riv?.close();
+    this.riv = null;
+    this.rivPending = null;
+  }
+
   private decode(v: PendingVideo) {
+    const started = performance.now();
+    if (v.codec === "riv") {
+      try {
+        if (v.key) {
+          this.closeDecoder();
+          this.closeRiv();
+          this.riv = new RivDecoder();
+        }
+        if (!this.riv) throw new Error("missing RIV session");
+        const unit = this.riv.apply(v.key, v.width, v.height, v.data);
+        const timestamp = v.seq * 1000;
+        if (!unit) {
+          const image = this.riv.present();
+          this.pending.set(timestamp, started);
+          if (this.decoded++ === 0) this.options.recovered("riv");
+          this.draw(image, null, timestamp);
+          return;
+        }
+        if (unit.key) this.closeDecoder();
+        this.rivPending = timestamp;
+        const video: PendingVideo = { ...v, ...unit };
+        if (video.codec !== "h264") this.rivSoftware = false;
+        this.decodeVideo(video, started);
+        if (unit.key && !this.rivSoftware && this.rivPending === timestamp) {
+          this.rivStartupTimer = setTimeout(() => {
+            if (this.rivPending !== timestamp) return;
+            if (video.codec !== "h264") { this.unsupported(video.codec); return; }
+            this.closeDecoder();
+            this.rivSoftware = true;
+            // 只重放视频单元，不重复提交 RIV 记录或移动无损参考图。
+            this.decodeVideo(video, performance.now());
+          }, RIV_FIRST_PICTURE_MS);
+        }
+      } catch (e) {
+        console.warn("can't decode RIV", e);
+        if (v.key) this.unsupported("riv");
+        else { this.reset(); this.options.requestKeyframe(); }
+      }
+      return;
+    }
+    if (this.riv) {
+      this.closeDecoder();
+      this.closeRiv();
+    }
+    this.rivSoftware = false;
+    this.decodeVideo(v, started);
+  }
+
+  private decodeVideo(v: PendingVideo, started: number) {
     let data = v.data;
     if (v.key) {
       if (v.codec !== this.codec) {
@@ -499,7 +598,7 @@ export class VideoPlayer {
         codec = codecString("h264", v.data);
         if (h264NeedsAvc()) {
           const conv = annexBToAvc(v.data);
-          if (!conv.sps || !conv.pps) { this.waitKey = true; this.options.requestKeyframe(); return; }
+          if (!conv.sps || !conv.pps) { if (this.riv) return this.unsupported(v.codec); this.waitKey = true; this.options.requestKeyframe(); return; }
           description = avcC(conv.sps, conv.pps);
           data = conv.data;
           fmt = "avc";
@@ -508,7 +607,7 @@ export class VideoPlayer {
         const useHvcc = this.effectiveHevcFormat() === "hvcc";
         if (useHvcc) {
           const conv = annexBToHevc(v.data);
-          if (!conv.vps || !conv.sps || !conv.pps) { this.waitKey = true; this.options.requestKeyframe(); return; }
+          if (!conv.vps || !conv.sps || !conv.pps) { if (this.riv) return this.unsupported(v.codec); this.waitKey = true; this.options.requestKeyframe(); return; }
           description = hvcC(conv.vps, conv.sps, conv.pps);
           data = conv.data;
           fmt = "hvcc";
@@ -523,13 +622,14 @@ export class VideoPlayer {
         codec = codecString(v.codec, v.data);
       }
       const optLatency = this.effectiveLatency(v.codec);
-      const hwAccel = this.effectiveHwAccel(v.codec);
+      const hwAccel = this.rivSoftware ? "prefer-software" : this.effectiveHwAccel(v.codec);
       this.decoderCodecStr = `${codec}/${fmt}/${optLatency ? "ll" : "std"}`;
       const key = `${codec}/${v.width}x${v.height}/${optLatency ? "ll" : "std"}/${hwAccel}/${fmt}/${description?.join(",") ?? "annexb"}`;
       if (!this.decoder || this.decoder.state === "closed" || key !== this.configKey) {
         if (!this.configure(v.codec, codec, v.width, v.height, key, fmt, optLatency, hwAccel, description)) return;
       }
     } else if (this.waitKey || !this.decoder || this.decoder.state === "closed" || v.codec !== this.codec) {
+      if (this.riv) this.reset();
       this.waitKey = true;
       this.options.requestKeyframe();
       return;
@@ -555,11 +655,12 @@ export class VideoPlayer {
     }
     this.chunks++;
     const timestamp = v.seq * 1000;
-    this.pending.set(timestamp, performance.now());
+    this.pending.set(timestamp, started);
     try {
       decoder.decode(new EncodedVideoChunk({ type: v.key ? "key" : "delta", timestamp, data }));
       this.armOutputTimer(decoder);
     } catch {
+      if (this.riv) { this.unsupported(v.codec); return; }
       this.reset();
       this.options.requestKeyframe();
     }
@@ -600,7 +701,7 @@ export class VideoPlayer {
               if (this.hevcTrialNoLatency) markH265NoLatency();
               if (this.hevcTrialNoHwPref) markDecoderNoHwPref("h265");
             }
-            this.options.recovered(kind);
+            this.options.recovered(this.riv ? "riv" : kind);
           }
           let crop: OffscreenCanvas | null = null;
           if (kind === "av1High" && (frame.format === "NV12" || frame.format?.startsWith("I42"))) {
@@ -619,13 +720,23 @@ export class VideoPlayer {
               crop = null;
             }
           }
-          this.draw(frame, crop);
+          if (this.riv) {
+            const timestamp = frame.timestamp;
+            if (this.rivPending !== timestamp) { frame.close(); return; }
+            clearTimeout(this.rivStartupTimer);
+            this.rivStartupTimer = undefined;
+            this.rivPending = null;
+            if (crop) frame.close();
+            try { this.draw(this.riv.present(crop ?? frame), null, timestamp); }
+            catch { this.unsupported(kind); return; }
+            if (this.queue.length) queueMicrotask(this.pump);
+          } else this.draw(frame, crop);
           if (decoder && this.decoder === decoder) this.armOutputTimer(decoder);
         },
         error: (e) => {
           console.warn("video decoder error", e);
           if (this.decoder !== decoder) return;
-          if (this.decoded === 0) this.unsupported(kind);
+          if (this.riv || this.decoded === 0) this.unsupported(kind);
           else { this.reset(); this.options.requestKeyframe(); }
         },
       });
@@ -648,14 +759,14 @@ export class VideoPlayer {
     }
   }
 
-  private draw(frame: VideoFrame, crop: OffscreenCanvas | null = null) {
+  private draw(frame: VideoImage, crop: OffscreenCanvas | null = null, timestamp = "timestamp" in frame ? frame.timestamp : 0) {
     let stored = false;
     try {
-      const t0 = this.pending.get(frame.timestamp);
+      const t0 = this.pending.get(timestamp);
       if (t0 !== undefined) {
         for (const pts of this.pending.keys()) {
           this.pending.delete(pts);
-          if (pts === frame.timestamp) break;
+          if (pts === timestamp) break;
         }
         const now = performance.now();
         const ms = Math.max(0, now - t0);
@@ -672,7 +783,7 @@ export class VideoPlayer {
         this.frameH = h;
         this.options.resized(w, h);
       }
-      this.last?.close();
+      if (this.last && "close" in this.last) this.last.close();
       this.last = frame;
       this.lastCrop = crop;
       stored = true;
@@ -680,11 +791,11 @@ export class VideoPlayer {
       this.presented = true;
       this.options.presented?.();
     } finally {
-      if (!stored) frame.close();
+      if (!stored && "close" in frame) frame.close();
     }
   }
 
-  private render(frame: VideoFrame, crop: OffscreenCanvas | null = null) {
+  private render(frame: VideoImage, crop: OffscreenCanvas | null = null) {
     const r0 = performance.now();
     try {
       const { canvas, ctx } = this.options;

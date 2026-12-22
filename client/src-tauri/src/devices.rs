@@ -385,6 +385,7 @@ fn quality_from(item: &Item) -> Option<QualitySettings> {
         codec,
         draw_cursor: false,
         video_paused: false,
+        riv_video_mask: 0,
     })
 }
 
@@ -634,6 +635,7 @@ mod tests {
                 codec: Codec::H265,
                 draw_cursor: false,
                 video_paused: false,
+                riv_video_mask: 0,
             }),
             mouse: Some("game".into()),
             swap_ctrl_command: true,

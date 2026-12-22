@@ -1,3 +1,4 @@
+use windows::Win32::Foundation::RECT;
 use std::collections::HashSet;
 use std::mem::ManuallyDrop;
 use std::sync::{Arc, OnceLock};
@@ -50,7 +51,7 @@ enum Pull {
 
 fn subtype(c: Codec) -> GUID {
     match c {
-        Codec::H264 | Codec::Unknown(_) => MFVideoFormat_H264,
+        Codec::H264 | Codec::Riv | Codec::Unknown(_) => MFVideoFormat_H264,
         Codec::H265 => MFVideoFormat_HEVC,
         Codec::AV1 | Codec::AV1High => MFVideoFormat_AV1,
     }
@@ -91,7 +92,7 @@ fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
 fn enum_mfts(codec: Codec, luid: Option<u64>) -> Result<Vec<IMFActivate>> {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
-    ensure!(codec != Codec::AV1High, "MFT input is NV12, not 4:4:4");
+    ensure!(!matches!(codec, Codec::AV1High | Codec::Riv), "MFT input is NV12, not 4:4:4");
     ensure_init()?;
     let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
     let output = MFT_REGISTER_TYPE_INFO {
@@ -613,7 +614,7 @@ fn ltr_trusted(codec: Codec, name: &str) -> bool {
     match codec {
         Codec::H264 => true,
         Codec::AV1 => name.contains("NVIDIA"),
-        Codec::H265 | Codec::AV1High | Codec::Unknown(_) => false,
+        Codec::H265 | Codec::AV1High | Codec::Riv | Codec::Unknown(_) => false,
     }
 }
 
@@ -864,7 +865,7 @@ impl MfEncoder {
                             &MF_MT_MPEG2_PROFILE,
                             eAVEncH265VProfile_Main_420_8.0 as u32,
                         )?,
-                        Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => {}
+                        Codec::AV1 | Codec::AV1High | Codec::Riv | Codec::Unknown(_) => {}
                     }
                 }
                 if with_color {
@@ -876,7 +877,7 @@ impl MfEncoder {
                 Codec::H264 | Codec::H265 => {
                     &[(true, true), (true, false), (false, true), (false, false)]
                 }
-                Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => &[(true, true), (true, false)],
+                Codec::AV1 | Codec::AV1High | Codec::Riv | Codec::Unknown(_) => &[(true, true), (true, false)],
             };
             let mut first_err = None;
             for &(with_profile, with_color) in candidates {
@@ -1401,7 +1402,7 @@ impl MfEncoder {
                     clean || annexb_nal_types(&data, true).any(|t| (16..=21).contains(&t))
                 }
                 Codec::AV1 => super::av1_is_key_frame_with_sequence_header(&data),
-                Codec::AV1High | Codec::Unknown(_) => clean,
+                Codec::AV1High | Codec::Riv | Codec::Unknown(_) => clean,
             };
             if let Some(ps) = extract_parameter_sets(self.info.codec, &data) {
                 self.seq_header = ps;
@@ -1425,7 +1426,7 @@ impl MfEncoder {
                         }
                         vps && sps && pps
                     }
-                    Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => true,
+                    Codec::AV1 | Codec::AV1High | Codec::Riv | Codec::Unknown(_) => true,
                 };
                 if !has_ps {
                     let mut v = Vec::with_capacity(self.seq_header.len() + data.len());
@@ -1892,5 +1893,219 @@ mod tests {
             any || !hw,
             "there's a hardware H.264 encoder but GPU zero-copy didn't work"
         );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) struct VideoBlit {
+    /// 只处理这一路采集的画面（见 [`GpuFrame::source`]）
+    source: u64,
+    video_device: ID3D11VideoDevice,
+    video_ctx: ID3D11VideoContext,
+    proc_enum: ID3D11VideoProcessorEnumerator,
+    processor: ID3D11VideoProcessor,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl VideoBlit {
+    /// 处理 `g` 这样的画面（同一路采集、同样的尺寸和旋转方向），输出 `w`×`h`。
+    /// 显卡的视频处理器不支持需要的格式、旋转时出错
+    pub(super) fn new(g: &GpuFrame, w: u32, h: u32, fps: u8, format: DXGI_FORMAT) -> Result<Self> {
+        let d3d: &D3dSource = g.d3d();
+        let (in_w, in_h) = g.texture_size();
+        let degrees = g.rotation_degrees();
+        unsafe {
+            let video_device: ID3D11VideoDevice = d3d.device().cast()?;
+            let video_ctx: ID3D11VideoContext = d3d.context().cast()?;
+            let rate = DXGI_RATIONAL {
+                Numerator: fps.max(1) as u32,
+                Denominator: 1,
+            };
+            let desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+                InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+                InputFrameRate: rate,
+                InputWidth: in_w,
+                InputHeight: in_h,
+                OutputFrameRate: rate,
+                OutputWidth: w,
+                OutputHeight: h,
+                // 缩一帧画面在显卡上不到 1 毫秒，要质量好一点的缩放（驱动支持的话）
+                Usage: D3D11_VIDEO_USAGE_OPTIMAL_QUALITY,
+            };
+            let proc_enum = video_device
+                .CreateVideoProcessorEnumerator(&desc)
+                .context("CreateVideoProcessorEnumerator")?;
+            let input = proc_enum.CheckVideoProcessorFormat(DXGI_FORMAT_B8G8R8A8_UNORM)?;
+            if input & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT.0 as u32 == 0 {
+                bail!("the video processor can't read BGRA");
+            }
+            let output = proc_enum.CheckVideoProcessorFormat(format)?;
+            if output & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT.0 as u32 == 0 {
+                bail!("the video processor can't write {format:?}");
+            }
+            if degrees != 0 {
+                let mut caps = D3D11_VIDEO_PROCESSOR_CAPS::default();
+                proc_enum.GetVideoProcessorCaps(&mut caps)?;
+                if caps.FeatureCaps & D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION.0 as u32 == 0 {
+                    bail!("the video processor can't rotate");
+                }
+            }
+            let processor = video_device
+                .CreateVideoProcessor(&proc_enum, 0)
+                .context("CreateVideoProcessor")?;
+
+            let vp = &processor;
+            video_ctx.VideoProcessorSetStreamFrameFormat(
+                vp,
+                0,
+                D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+            );
+            // 不要驱动自作主张的"画质增强"（降噪、锐化、肤色……）
+            video_ctx.VideoProcessorSetStreamAutoProcessingMode(vp, 0, false);
+            // 奇数尺寸多出来的 1 像素裁掉（和内存那条路一样），不为它缩放
+            let (fw, fh) = if degrees % 180 == 90 {
+                (in_h, in_w)
+            } else {
+                (in_w, in_h)
+            };
+            let (cw, ch) = if super::crop_only((fw, fh), (w, h)) {
+                (w, h)
+            } else {
+                (fw, fh)
+            };
+            // 源矩形是旋转之前的纹理坐标
+            let (cw, ch) = if degrees % 180 == 90 {
+                (ch, cw)
+            } else {
+                (cw, ch)
+            };
+            let src = RECT {
+                left: 0,
+                top: 0,
+                right: cw as i32,
+                bottom: ch as i32,
+            };
+            let dst = RECT {
+                left: 0,
+                top: 0,
+                right: w as i32,
+                bottom: h as i32,
+            };
+            video_ctx.VideoProcessorSetStreamSourceRect(vp, 0, true, Some(&src));
+            video_ctx.VideoProcessorSetStreamDestRect(vp, 0, true, Some(&dst));
+            video_ctx.VideoProcessorSetOutputTargetRect(vp, true, Some(&dst));
+            if degrees != 0 {
+                let r = match degrees {
+                    90 => D3D11_VIDEO_PROCESSOR_ROTATION_90,
+                    180 => D3D11_VIDEO_PROCESSOR_ROTATION_180,
+                    _ => D3D11_VIDEO_PROCESSOR_ROTATION_270,
+                };
+                video_ctx.VideoProcessorSetStreamRotation(vp, 0, true, r);
+            }
+            // 缩放 BGRA 时保留全范围 RGB；转 NV12 时输出 BT.709 有限范围。
+            let rgb = format == DXGI_FORMAT_B8G8R8A8_UNORM;
+            match video_ctx.cast::<ID3D11VideoContext1>() {
+                Ok(c1) => {
+                    c1.VideoProcessorSetStreamColorSpace1(
+                        vp,
+                        0,
+                        DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                    );
+                    c1.VideoProcessorSetOutputColorSpace1(
+                        vp,
+                        if rgb {
+                            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+                        } else {
+                            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
+                        },
+                    );
+                }
+                Err(_) => {
+                    // 位域：Usage(1) RGB_Range(1) YCbCr_Matrix(1) YCbCr_xvYCC(1) Nominal_Range(2)
+                    let rgb_full = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
+                    let bt709_limited = D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
+                        _bitfield: (1 << 2) | (1 << 4),
+                    };
+                    video_ctx.VideoProcessorSetStreamColorSpace(vp, 0, &rgb_full);
+                    video_ctx.VideoProcessorSetOutputColorSpace(
+                        vp,
+                        if rgb { &rgb_full } else { &bt709_limited },
+                    );
+                }
+            }
+
+            Ok(Self {
+                source: g.source(),
+                video_device,
+                video_ctx,
+                proc_enum,
+                processor,
+            })
+        }
+    }
+
+    pub(super) fn output_view(
+        &self,
+        tex: &ID3D11Texture2D,
+    ) -> Result<ID3D11VideoProcessorOutputView> {
+        let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+            },
+        };
+        let mut view = None;
+        unsafe {
+            self.video_device
+                .CreateVideoProcessorOutputView(tex, &self.proc_enum, &desc, Some(&mut view))
+                .context("CreateVideoProcessorOutputView")?;
+        }
+        view.ok_or_else(|| anyhow!("the output view is null"))
+    }
+
+    pub(super) fn render(
+        &self,
+        g: &GpuFrame,
+        out_view: &ID3D11VideoProcessorOutputView,
+    ) -> Result<()> {
+        if g.source() != self.source {
+            bail!("the frame comes from another capture device");
+        }
+        let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+            FourCC: 0,
+            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_VPIV {
+                    MipSlice: 0,
+                    ArraySlice: 0,
+                },
+            },
+        };
+        unsafe {
+            // 输入视图很便宜，每帧建一个（帧缓冲池里的纹理会轮流用，不必缓存）
+            let mut in_view = None;
+            self.video_device
+                .CreateVideoProcessorInputView(
+                    g.texture(),
+                    &self.proc_enum,
+                    &desc,
+                    Some(&mut in_view),
+                )
+                .context("CreateVideoProcessorInputView")?;
+            let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
+                Enable: true.into(),
+                pInputSurface: ManuallyDrop::new(in_view),
+                ..Default::default()
+            };
+            let r = self.video_ctx.VideoProcessorBlt(
+                &self.processor,
+                out_view,
+                0,
+                std::slice::from_ref(&stream),
+            );
+            ManuallyDrop::drop(&mut stream.pInputSurface);
+            r.context("VideoProcessorBlt")?;
+        }
+        Ok(())
     }
 }

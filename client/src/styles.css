@@ -2791,6 +2791,11 @@ body:has(.remote-window .metal-ready),
   gap: 16px;
 }
 .quality-panel .segmented button { padding: 5px 6px; font-size: 12px; }
+.qp-codecs { flex-wrap: wrap; border-radius: 14px; }
+.quality-panel .qp-codecs .segmented-item { flex: 1 0 42px; }
+.quality-panel .qp-codecs button { padding-inline: 2px; }
+.qp-lossless { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.qp-lossless input { accent-color: var(--md-primary); }
 .qp-grid {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);

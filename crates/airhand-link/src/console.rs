@@ -120,6 +120,7 @@ pub struct Setup {
     pub clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
     pub session: Option<fn() -> SessionGuard>,
     pub video: Option<Arc<dyn NativeVideo>>,
+    pub riv_decoder: Option<fn() -> DecodeFrame>,
     pub video_decoder: Option<DecoderFactory>,
     pub auth: Option<tokio::sync::watch::Receiver<Option<String>>>,
     pub meta: Option<crate::controller::ServerMetaHandler>,
@@ -354,7 +355,10 @@ where
         loop {
             let (msg, _permit) = tokio::select! {
                 m = rx.recv() => match m {
-                    Some(m) => (m.message, Some(m.permit)),
+                    Some(m) => match m.prepare().await {
+                        Ok((msg, permit)) => (msg, Some(permit)),
+                        Err(_) => return,
+                    },
                     None => return,
                 },
                 _ = ping.tick() => (WsMessage::Ping, None),
@@ -422,6 +426,7 @@ where
         clipboard: setup.clipboard,
         session: setup.session,
         video: setup.video,
+        riv_decoder: setup.riv_decoder,
         video_decoder: setup.video_decoder,
         native_sessions: Arc::default(),
         connect_tasks: JoinSet::new(),
@@ -513,9 +518,33 @@ where
     }
 }
 
+pub type DecodeFrame = Arc<dyn Fn(&VideoHeader, &[u8], &mut Vec<u8>) + Send + Sync>;
+
 struct Queued {
+    decode: Option<(VideoHeader, DecodeFrame)>,
     message: WsMessage,
     permit: OwnedSemaphorePermit,
+}
+
+impl Queued {
+    /// 队列只存压缩包。轮到写本机 WebSocket 才展开一帧，不阻塞 QUIC 读循环，
+    /// 也不会有多个解码任务乱序写同一份参考图。
+    async fn prepare(self) -> Result<(WsMessage, OwnedSemaphorePermit), tokio::task::JoinError> {
+        let message = match (self.message, self.decode) {
+            (WsMessage::Binary(b), Some((header, decode))) => {
+                tokio::task::spawn_blocking(move || {
+                    // ch 后是已经通过 VideoHeader::decode 的媒体包，包括可选扩展。
+                    let split = 4 + airhand_proto::media::header_len(&b[4..]).unwrap();
+                    let mut out = b[..split].to_vec();
+                    decode(&header, &b[split..], &mut out);
+                    WsMessage::Binary(out.into())
+                })
+                .await?
+            }
+            (other, _) => other,
+        };
+        Ok((message, self.permit))
+    }
 }
 
 #[derive(Clone)]
@@ -528,6 +557,10 @@ struct Outbox {
 
 impl Outbox {
     fn push(&self, message: WsMessage) -> Result<(), UiClosed> {
+        self.push_video(message, None)
+    }
+
+    fn push_video(&self, message: WsMessage, decode: Option<(VideoHeader, DecodeFrame)>) -> Result<(), UiClosed> {
         let len = match &message {
             WsMessage::Text(t) => t.len(),
             WsMessage::Binary(b) => b.len(),
@@ -541,7 +574,7 @@ impl Outbox {
                 self.overflow.notify_one();
                 UiClosed
             })?;
-        match self.tx.try_send(Queued { message, permit }) {
+        match self.tx.try_send(Queued { message, permit, decode }) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => {
                 self.overflow.notify_one();
@@ -570,7 +603,7 @@ impl Outbox {
         else {
             return false;
         };
-        matches!(self.tx.try_send(Queued { message, permit }), Ok(()))
+        matches!(self.tx.try_send(Queued { message, permit, decode: None }), Ok(()))
     }
 
     fn json(&self, v: &impl Serialize) -> Result<(), UiClosed> {
@@ -597,6 +630,8 @@ struct DecodeJob {
 type NativeSessionMap = Arc<Mutex<HashMap<u32, Arc<Mutex<HashSet<Codec>>>>>>;
 
 struct ConsoleUi {
+    riv_factory: Option<fn() -> DecodeFrame>,
+    riv: Mutex<HashMap<u8, DecodeFrame>>,
     video: Option<Arc<dyn NativeVideo>>,
     ch: u32,
     out: Outbox,
@@ -622,6 +657,8 @@ impl ConsoleUi {
             ch,
             out,
             factory,
+            riv_factory: None,
+            riv: Mutex::default(),
             native_codecs: Arc::new(Mutex::new(initial_codecs.iter().copied().collect())),
             dropped_until_key: Mutex::default(),
             worker_tx: Mutex::default(),
@@ -778,7 +815,9 @@ fn run_decode_worker(
 impl SessionUi for ConsoleUi {
     fn native_video(&self, header: &VideoHeader, packet: Vec<u8>) -> Result<(), Vec<u8>> {
         match &self.video {
-            Some(video) if header.stream == 0 => video.submit(self.ch, header, packet),
+            Some(video) if header.stream == 0 && !matches!(header.codec, Codec::Riv | Codec::AV1High) => {
+                video.submit(self.ch, header, packet)
+            }
             _ => Err(packet),
         }
     }
@@ -827,11 +866,21 @@ impl SessionUi for ConsoleUi {
                 }
             }
         }
+        let mut decode = None;
+        if let Some(open) = self.riv_factory
+            && packet.first() == Some(&(Kind::Video as u8))
+            && let Some(hdr) = VideoHeader::decode(&packet)
+            && hdr.codec == Codec::Riv && hdr.stream < airhand_proto::MAX_STREAMS
+            && airhand_proto::media::header_len(&packet).is_some()
+        {
+            let decoder = self.riv.lock().unwrap().entry(hdr.stream).or_insert_with(open).clone();
+            decode = Some((hdr, decoder));
+        }
         let len = packet.len();
         packet.resize(len + 4, 0);
         packet.copy_within(..len, 4);
         packet[..4].copy_from_slice(&self.ch.to_le_bytes());
-        self.out.push(WsMessage::Binary(Bytes::from(packet)))
+        self.out.push_video(WsMessage::Binary(Bytes::from(packet)), decode)
     }
 
     fn event(&self, event: SessionEvent) -> Result<(), UiClosed> {
@@ -851,6 +900,7 @@ struct Console {
     clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
     session: Option<fn() -> SessionGuard>,
     video: Option<Arc<dyn NativeVideo>>,
+    riv_decoder: Option<fn() -> DecodeFrame>,
     video_decoder: Option<DecoderFactory>,
     native_sessions: NativeSessionMap,
     connect_tasks: JoinSet<()>,
@@ -1077,19 +1127,22 @@ impl Console {
                 };
                 let (svc, out) = (self.svc.clone(), self.out.clone());
                 let guard = self.session.map(|new| new());
+                let riv_factory = self.riv_decoder;
                 let factory = self.video_decoder;
                 let native_sessions = Arc::clone(&self.native_sessions);
                 let video = self.video.clone();
                 let initial_codecs = opts.native_decode.clone();
                 self.connect_tasks.spawn(async move {
-                    let ui = Arc::new(ConsoleUi::new(
+                    let mut ui = ConsoleUi::new(
                         ch,
                         out.clone(),
                         guard,
                         factory,
                         &initial_codecs,
                         video,
-                    ));
+                    );
+                    ui.riv_factory = riv_factory;
+                    let ui = Arc::new(ui);
                     let r = svc.connect(&code, opts, Arc::clone(&ui) as Arc<dyn SessionUi>, frontend).await;
                     if let Ok(ref info) = r {
                         ui.bind_sid(info.sid, &native_sessions);
@@ -1453,6 +1506,7 @@ mod tests {
                 codec: Codec::AV1,
                 draw_cursor: false,
                 video_paused: false,
+                riv_video_mask: 0,
             }
         );
         assert!(opts.audio);
@@ -1607,6 +1661,7 @@ mod tests {
             clipboard: None,
             session: None,
             video: None,
+            riv_decoder: None,
             video_decoder: None,
             auth: None,
             meta: None,
@@ -1692,6 +1747,7 @@ mod tests {
             clipboard: None,
             session: Some(guard),
             video: None,
+            riv_decoder: None,
             video_decoder: None,
             auth: None,
             meta: None,
@@ -1735,6 +1791,7 @@ mod tests {
             clipboard: None,
             session: None,
             video: None,
+            riv_decoder: None,
             video_decoder: None,
             auth: None,
             meta: None,
