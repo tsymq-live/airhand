@@ -637,12 +637,18 @@ fn collect_adapters() -> Vec<AdapterInfo> {
         let mut u = a.FirstUnicastAddress;
         while !u.is_null() {
             let item = unsafe { &*u };
-            if let Some(ip) = unsafe { parse_sockaddr(item.Address.lpSockaddr) } {
-                unicast_ips.push(ip);
+            if item.DadState == windows_sys::Win32::Networking::WinSock::IpDadStatePreferred
+                && item.PreferredLifetime > 0
+                && let Some(ip) = unsafe { parse_sockaddr(item.Address.lpSockaddr) }
+            {
+                unicast_ips.push((ip, item.PreferredLifetime));
             }
             u = item.Next;
         }
 
+        // Prefer long-lived addresses over rotating temporary IPv6 sources.
+        unicast_ips.sort_by_key(|(_, life)| std::cmp::Reverse(*life));
+        let unicast_ips = unicast_ips.into_iter().map(|(ip, _)| ip).collect();
         let mut has_v4_gateway = false;
         let mut has_v6_gateway = false;
         let mut gw = a.FirstGatewayAddress;

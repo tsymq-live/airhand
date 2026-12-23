@@ -957,6 +957,8 @@ export default {
   "settings.proxy.saveBtn": "保存代理设置",
   "settings.proxy.saved": "代理设置已保存生效",
   "settings.proxy.smartTun": "智能 TUN 择优路由（物理网卡竞速）",
+  "settings.proxy.physicalOnly": "仅使用物理网卡（排查 TUN）",
+  "settings.proxy.physicalOnlyHint": "本机信令和直连只走物理网卡，仍可使用中继。物理网卡不可用时可能断开连接，关闭后恢复自动择优。",
   "settings.proxy.smartTunHint": "检测到 TUN/VPN 虚拟网卡代理时，同时测速物理直连与代理通道，自动择优并保留热备切换",
   "gpu.title": "编码显卡",
   "gpu.selectLabel": "显卡选择",

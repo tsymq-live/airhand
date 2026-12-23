@@ -965,6 +965,8 @@ const en: Record<MsgKey, Msg> = {
   "settings.proxy.saveBtn": "Save proxy",
   "settings.proxy.saved": "Proxy settings saved and applied",
   "settings.proxy.smartTun": "Smart TUN routing (race physical uplink)",
+  "settings.proxy.physicalOnly": "Physical interface only (TUN diagnostics)",
+  "settings.proxy.physicalOnlyHint": "Use the physical interface for local signaling and direct connections. Relay remains available. You may lose connectivity if binding fails. Turn off to restore automatic selection.",
   "settings.proxy.smartTunHint": "When a system TUN/VPN proxy is detected, race both TUN and the physical NIC and keep the lower-latency, lower-jitter path with hot standby",
   "gpu.title": "Encoding GPU",
   "gpu.selectLabel": "GPU preference",

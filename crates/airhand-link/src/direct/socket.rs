@@ -331,8 +331,12 @@ pub(crate) fn wrap_std_with_uplink(
     runtime: &Arc<dyn Runtime>,
     uplink: Option<crate::bypass::PhysicalUplink>,
 ) -> io::Result<(Arc<dyn AsyncUdpSocket>, Punch)> {
+    wrap_inner(runtime.wrap_udp_socket(std_sock)?, uplink)
+}
+
+fn wrap_inner(inner: Arc<dyn AsyncUdpSocket>, uplink: Option<crate::bypass::PhysicalUplink>) -> io::Result<(Arc<dyn AsyncUdpSocket>, Punch)> {
     let wrapped = Arc::new(PunchSocket {
-        inner: runtime.wrap_udp_socket(std_sock)?,
+        inner,
         mux: Mutex::default(),
         uplink,
         #[cfg(feature = "test-hooks")]
@@ -392,7 +396,13 @@ pub(crate) fn bind_bypass(
 ) -> io::Result<Bound> {
     let runtime =
         quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
-    let socket = crate::udp::bind_on_uplink(peer, uplink)?;
-    let (wrapped, punch) = wrap_std_with_uplink(socket, &runtime, Some(uplink.clone()))?;
+    #[cfg(windows)]
+    let inner = split::bind(peer, uplink, &runtime)?;
+    #[cfg(not(windows))]
+    let inner = runtime.wrap_udp_socket(crate::udp::bind_on_uplink(peer, uplink)?)?;
+    let (wrapped, punch) = wrap_inner(inner, Some(uplink.clone()))?;
     Ok((wrapped, punch, runtime))
 }
+
+#[cfg(any(windows, test))]
+mod split;

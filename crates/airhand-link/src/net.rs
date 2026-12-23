@@ -37,6 +37,7 @@ pub struct LinkConfig {
     pub auth_token: Option<String>,
     pub socks5_proxy: Option<Socks5Proxy>,
     pub smart_tun_routing: bool,
+    pub physical_only: bool,
     pub app_version: Option<String>,
     pub direct_hints: Arc<dyn crate::direct::DirectPathStore>,
 }
@@ -51,6 +52,7 @@ impl std::fmt::Debug for LinkConfig {
             .field("authenticated", &self.auth_token.is_some())
             .field("socks5_proxy", &self.socks5_proxy.is_some())
             .field("smart_tun_routing", &self.smart_tun_routing)
+            .field("physical_only", &self.physical_only)
             .field("app_version", &self.app_version)
             .finish()
     }
@@ -108,6 +110,7 @@ impl LinkConfig {
             auth_token: None,
             socks5_proxy: None,
             smart_tun_routing: true,
+            physical_only: false,
             app_version: None,
             direct_hints: Arc::new(crate::direct::MemoryDirectPathStore::default()),
         })
@@ -120,6 +123,11 @@ impl LinkConfig {
 
     pub fn with_socks5_proxy(mut self, proxy: Option<Socks5Proxy>) -> Self {
         self.socks5_proxy = proxy;
+        self
+    }
+
+    pub fn with_physical_only(mut self, enabled: bool) -> Self {
+        self.physical_only = enabled;
         self
     }
 
@@ -463,7 +471,18 @@ fn spawn_companion_direct(
             let up = uplink?;
             (
                 PathKind::PhysicalBypass,
-                crate::direct::socket::bind_bypass(ref_addr, up).ok()?,
+                crate::direct::socket::bind_bypass(ref_addr, up)
+                    .or_else(|first| {
+                        // The system winner may use a family unavailable on the physical NIC.
+                        let other: SocketAddr = if ref_addr.ip().to_canonical().is_ipv6() {
+                            (std::net::Ipv4Addr::UNSPECIFIED, 0).into()
+                        } else {
+                            (std::net::Ipv6Addr::UNSPECIFIED, 0).into()
+                        };
+                        crate::direct::socket::bind_bypass(other, up).inspect_err(|second| {
+                            tracing::warn!(%first, %second, "physical companion bind failed");
+                        })
+                    }).ok()?,
             )
         }
     };
@@ -624,25 +643,42 @@ async fn handshake(
         }
     }
 
+    if cfg.physical_only {
+        if !smart_enabled {
+            bail!("physical-only routing requires smart TUN routing without SOCKS5 or an environment override");
+        }
+        if tun_env.physical.is_none() {
+            let (physical, status) = bypass::detect_physical_uplink_fallback().await;
+            tun_env.physical = physical;
+            tun_env.status = status;
+        }
+        if tun_env.physical.is_none() {
+            bail!("physical-only routing: no usable physical network interface");
+        }
+    }
     let sys_addrs_backup = sys_addrs.as_ref().ok().cloned().unwrap_or_default();
     let expected = cfg.expected();
     let (endpoint, punch, conn, fp, primary_kind, bypass_server_addrs) =
-        if smart_enabled && tun_env.tun_detected && let Some(uplink) = tun_env.physical.clone() {
+        if smart_enabled && (tun_env.tun_detected || cfg.physical_only) && let Some(uplink) = tun_env.physical.clone() {
             let bypass_addrs = resolve_bypass_addrs(
                 &cfg.server,
                 &uplink,
                 sys_addrs.as_ref().ok().map(|v| v.as_slice()),
             )
             .await;
-            let (ep, p, c, f, kind) = race_tun_connect(
-                &sni,
-                expected,
-                mismatch,
-                sys_addrs,
-                bypass_addrs.clone(),
-                uplink,
-            )
-            .await?;
+            let (ep, p, c, f, kind) = if cfg.physical_only {
+                connect_any(bypass_addrs.clone(), sni, expected, mismatch, None, Some(uplink)).await?
+            } else {
+                race_tun_connect(
+                    &sni,
+                    expected,
+                    mismatch,
+                    sys_addrs,
+                    bypass_addrs.clone(),
+                    uplink,
+                )
+                .await?
+            };
             (ep, p, c, f, kind, bypass_addrs)
         } else {
             let addrs = sys_addrs?;
@@ -675,7 +711,7 @@ async fn handshake(
         )]
     };
 
-    let alt_direct = if smart_enabled && tun_env.tun_detected {
+    let alt_direct = if smart_enabled && tun_env.tun_detected && !cfg.physical_only {
         spawn_companion_direct(
             primary_kind,
             conn.remote_address(),
@@ -869,6 +905,15 @@ impl Reconnect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn physical_only_never_falls_through_to_system() {
+        let cfg = LinkConfig::new("127.0.0.1:4433", "", "test", "test").unwrap();
+        assert!(!cfg.physical_only);
+        let cfg = cfg.with_smart_tun_routing(false).with_physical_only(true);
+        let err = handshake(&cfg, Role::Host, None, Arc::default()).await.err().unwrap();
+        assert!(err.to_string().contains("physical-only routing"));
+    }
 
     #[test]
     fn fingerprint() {

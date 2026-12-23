@@ -102,11 +102,22 @@ pub(crate) async fn probe_nat(
     reflectors: &[SocketAddr],
     port_mapped: Option<SocketAddr>,
 ) -> NatProfile {
+    probe_socket(punch, fallback_observed, reflectors, port_mapped, true).await
+}
+
+// Only the signaling socket owns the server-observed fallback mapping.
+pub(super) async fn probe_socket(
+    punch: &Punch,
+    fallback_observed: SocketAddr,
+    reflectors: &[SocketAddr],
+    port_mapped: Option<SocketAddr>,
+    signaling: bool,
+) -> NatProfile {
     let fallback = super::canonical(fallback_observed);
     let port_mapped = port_mapped.map(super::canonical);
 
-    let fallback_v4 = fallback.is_ipv4().then_some(fallback);
-    let fallback_v6 = fallback.is_ipv6().then_some(fallback);
+    let fallback_v4 = (signaling && fallback.is_ipv4()).then_some(fallback);
+    let fallback_v6 = (signaling && fallback.is_ipv6()).then_some(fallback);
 
     if !punch.is_active() {
         return NatProfile {
@@ -142,6 +153,13 @@ pub(crate) async fn probe_nat(
         .filter_map(|(target, mapped)| mapped.map(|m| (target, m)))
         .collect();
 
+    tracing::info!(
+        path = if punch.uplink().is_some() { "physical_bypass" } else { "system" },
+        ?local, signaling,
+        v4 = ?v4_samples.first().map(|s| s.1),
+        v6 = ?v6_samples.first().map(|s| s.1),
+        "direct socket reflector observations"
+    );
     let kind = if !v4_samples.is_empty() {
         classify_v4(&v4_samples, local)
     } else if !v6_samples.is_empty() {
@@ -494,6 +512,8 @@ mod tests {
             "0.0.0.0:40003".parse().unwrap(),
             Box::new(|_, _| "203.0.113.50:55555".parse().unwrap()),
         );
+        let alt = probe_socket(&unknown_punch, fallback, &[], None, false).await;
+        assert!(alt.observed_v4.is_none() && alt.observed_v6.is_none());
         let profile = probe_nat(&unknown_punch, fallback, &[], None).await;
         assert_eq!(profile.kind, NatKind::Unknown);
         assert_eq!(profile.primary_observed, fallback);

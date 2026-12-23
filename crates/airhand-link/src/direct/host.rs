@@ -454,7 +454,7 @@ async fn gather_host_nat_and_candidates(
     if let Some(alt) = hub.alt_endpoint() {
         let refl_alt = hub.reflectors_for(alt.kind);
         let alt_fut = async {
-            let nat = probe_nat(&alt.punch, observed, &refl_alt, alt_pm).await;
+            let nat = super::nat::probe_socket(&alt.punch, observed, &refl_alt, alt_pm, false).await;
             let cands =
                 candidates(&alt.endpoint, &hub.relay, &nat, round, alt.punch.uplink()).await;
             (nat, cands)
@@ -839,7 +839,10 @@ fn spawn_rev_dial(
         Ok(connecting) => {
             attempts.spawn(async move {
                 match tokio::time::timeout(DIAL_ATTEMPT_TIMEOUT, connecting).await {
-                    Ok(Ok(conn)) => Ok((kind, conn)),
+                    Ok(Ok(conn)) => {
+                        debug!(%addr, kind = kind.label(), "host direct QUIC dial succeeded");
+                        Ok((kind, conn))
+                    }
                     Ok(Err(e)) => {
                         debug!(%addr, kind = kind.label(), "host reverse QUIC dial failed: {e:#}");
                         Err(e.into())

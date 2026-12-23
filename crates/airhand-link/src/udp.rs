@@ -72,6 +72,15 @@ fn darwin_bind_opt(
 }
 
 #[cfg(feature = "client")]
+#[cfg(windows)]
+pub fn bind_on_uplink(
+    peer: SocketAddr,
+    uplink: &crate::bypass::PhysicalUplink,
+) -> io::Result<UdpSocket> {
+    bind_on_uplink_single(peer, uplink)
+}
+
+#[cfg(all(feature = "client", not(windows)))]
 pub fn bind_on_uplink(
     peer: SocketAddr,
     uplink: &crate::bypass::PhysicalUplink,
@@ -137,6 +146,9 @@ pub fn bind_on_uplink_single(
     peer: SocketAddr,
     uplink: &crate::bypass::PhysicalUplink,
 ) -> io::Result<UdpSocket> {
+    #[cfg(windows)]
+    return bind_source(peer.ip().to_canonical().is_ipv6(), uplink, 0);
+    #[cfg(not(windows))]
     if peer.is_ipv6() {
         if uplink.v6_if_index.is_some() {
             bind_uplink_inner(
@@ -168,6 +180,27 @@ pub fn bind_on_uplink_single(
     }
 }
 
+#[cfg(all(feature = "client", windows))]
+pub(crate) fn bind_source(
+    v6: bool,
+    up: &crate::bypass::PhysicalUplink,
+    port: u16,
+) -> io::Result<UdpSocket> {
+    let missing = || {
+        io::Error::new(
+            io::ErrorKind::AddrNotAvailable,
+            "no preferred address on physical interface",
+        )
+    };
+    if v6 {
+        let (ip, idx) = up.v6_ip.zip(up.v6_if_index).ok_or_else(missing)?;
+        bind_uplink_inner((ip, port).into(), false, None, Some(idx), &up.iface_name)
+    } else {
+        let (ip, idx) = up.v4_ip.zip(up.v4_if_index).ok_or_else(missing)?;
+        bind_uplink_inner((ip, port).into(), false, Some(idx), None, &up.iface_name)
+    }
+}
+
 #[cfg(feature = "client")]
 fn bind_uplink_inner(
     addr: SocketAddr,
@@ -179,6 +212,10 @@ fn bind_uplink_inner(
     let s = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
     if dual {
         s.set_only_v6(false)?;
+    }
+    #[cfg(windows)]
+    if addr.is_ipv6() && !dual {
+        s.set_only_v6(true)?;
     }
     bind_socket_to_iface(&s, addr.is_ipv6(), v4_if_index, v6_if_index, iface_name)?;
     enlarge(|n| s.set_recv_buffer_size(n));
@@ -311,15 +348,24 @@ mod tests {
     #[test]
     fn darwin_bind_opt_uses_only_v6_for_ipv6_and_dual_stack_sockets() {
         // Dual-stack or IPv6-only socket (AF_INET6) must only set IPV6_BOUND_IF, never IP_BOUND_IF.
-        assert_eq!(darwin_bind_opt(true, Some(11), Some(11)), DarwinBindOpt::V6(11));
+        assert_eq!(
+            darwin_bind_opt(true, Some(11), Some(11)),
+            DarwinBindOpt::V6(11)
+        );
         assert_eq!(darwin_bind_opt(true, Some(11), None), DarwinBindOpt::V6(11));
         assert_eq!(darwin_bind_opt(true, None, Some(15)), DarwinBindOpt::V6(15));
         assert_eq!(darwin_bind_opt(true, Some(0), Some(0)), DarwinBindOpt::None);
 
         // IPv4-only socket (AF_INET) must only set IP_BOUND_IF.
-        assert_eq!(darwin_bind_opt(false, Some(11), Some(11)), DarwinBindOpt::V4(11));
+        assert_eq!(
+            darwin_bind_opt(false, Some(11), Some(11)),
+            DarwinBindOpt::V4(11)
+        );
         assert_eq!(darwin_bind_opt(false, None, Some(11)), DarwinBindOpt::None);
-        assert_eq!(darwin_bind_opt(false, Some(0), Some(11)), DarwinBindOpt::None);
+        assert_eq!(
+            darwin_bind_opt(false, Some(0), Some(11)),
+            DarwinBindOpt::None
+        );
     }
 
     #[cfg(all(feature = "client", target_os = "linux"))]
