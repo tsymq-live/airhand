@@ -189,7 +189,7 @@ class ControllerClient(private val settings: SettingsStore) {
 
     companion object {
         private const val TAG = "airhand"
-        private const val IDLE_STOP_MS = 60_000L
+        private const val IDLE_STOP_MS = 300_000L
 
         fun formatOsName(release: String, isTv: Boolean, isTablet: Boolean): String {
             val prefix = when {

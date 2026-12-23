@@ -576,6 +576,7 @@ internal fun shouldAutoBindHost(
 
 class AccountManager(context: Context, private val settings: SettingsStore) {
     private val appContext = context.applicationContext
+    private val deviceCache = File(context.cacheDir, "account-device-list.json")
     private val sessionFile = File(context.filesDir, "account_session.json")
     private val bindingFile = File(context.filesDir, "host_binding.json")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -632,12 +633,40 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         if (json == null) AtomicFile(file).delete() else SecretFile.write(file, json.toString())
     }
 
+    // Only restore display metadata. Authorization and preferences must come from the server.
+    private fun cachedDevices(session: AccountSession, server: String): CloudSnapshot = runCatching {
+        val data = JSONObject(SecretFile.read(deviceCache) ?: return CloudSnapshot())
+        if (data.optString("owner") != session.user.id || data.optString("server") != server ||
+            System.currentTimeMillis() - data.optLong("savedAt") !in 0L..86_400_000L) return CloudSnapshot()
+        CloudSnapshot.parse(data)
+    }.getOrDefault(CloudSnapshot())
+
+    private fun cacheDevices(obj: JSONObject, session: AccountSession, server: String) {
+        val data = JSONObject().put("owner", session.user.id).put("server", server)
+            .put("savedAt", System.currentTimeMillis())
+        val fields = listOf("id", "code", "hostname", "os", "hostName", "hostOs", "alias", "groupId", "hostKey",
+            "lastSeenAt", "updatedAt", "name", "sortOrder")
+        for (key in listOf("ownedDevices", "savedDevices", "groups")) {
+            val rows = obj.optJSONArray(key) ?: continue
+            val clean = JSONArray()
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val display = JSONObject()
+                for (field in fields) if (row.has(field)) display.put(field, row.opt(field))
+                clean.put(display)
+            }
+            data.put(key, clean)
+        }
+        writeOrDelete(deviceCache, data)
+    }
+
     private fun initialState(): AccountState {
         val currentServer = settings.value.server
         val savedSession = readMatchingFile(sessionFile, currentServer, AccountSession::parse) { it.server }
         val savedBinding = readMatchingFile(bindingFile, currentServer, HostBinding::parse) { it.server }
         return AccountState(
             session = savedSession,
+            cloud = savedSession?.let { cachedDevices(it, currentServer) } ?: CloudSnapshot(),
             hostBinding = savedBinding,
             apiUrl = savedSession?.apiUrl,
         )
@@ -728,6 +757,7 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         _state.update {
             it.copy(
                 session = session,
+                cloud = if (it.session?.user?.id == user.id && it.session?.server == session.server) it.cloud else CloudSnapshot(),
                 apiUrl = api ?: it.apiUrl,
                 error = null,
             )
@@ -739,6 +769,7 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         pollJob?.cancel()
         pollJob = null
         saveSession(null)
+        writeOrDelete(deviceCache, null)
         _state.update {
             it.copy(
                 loading = false,
@@ -1062,11 +1093,16 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
     }
 
     suspend fun refreshDevices(): CloudSnapshot {
-        _state.value.session ?: return CloudSnapshot()
+        val owner = _state.value.session ?: return CloudSnapshot()
+        val server = settings.value.server
         return try {
             val obj = rpcObj("listDevices")
+            if (_state.value.session?.token != owner.token || server != settings.value.server) return _state.value.cloud
+            if (!obj.has("ownedDevices") && !obj.has("savedDevices")) return _state.value.cloud
+            runCatching { cacheDevices(obj, owner, server) }
             val snap = CloudSnapshot.parse(obj)
             _state.update {
+                if (it.session?.token != owner.token) return@update it
                 it.copy(
                     cloud = snap,
                     error = null,
@@ -1075,6 +1111,7 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
             }
             snap
         } catch (e: AccountException) {
+            if (_state.value.session?.token != owner.token || server != settings.value.server) return _state.value.cloud
             handleRpcFailure(e)
         }
     }

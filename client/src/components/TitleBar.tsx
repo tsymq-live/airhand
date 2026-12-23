@@ -9,7 +9,7 @@ import { isDesktop, showGrid, store, useSession, useSessionBadge, useSessionTitl
 import { AccountButton } from "./AccountMenu";
 import { ServerIndicator, SettingsButton } from "./AppMenu";
 import {
-  IconAppWindow, IconClose, IconEye, IconGrid, IconLock, IconMonitor, IconMonitorPlus, IconPlus,
+  IconAppWindow, IconClose, IconEyeActive, IconGrid, IconLock, IconMonitor, IconMonitorPlus, IconPlus,
   IconRefresh, IconTerminal, IconWarn, IconWinClose, IconWinMaximize, IconWinMinimize, IconWinRestore,
 } from "./Icons";
 import remoteIcon from "../assets/remote-window.png";
@@ -260,7 +260,7 @@ function SessionTab({ s, active, onPress, onContextMenu }: {
           : s.state === "closed" ? <IconWarn size={14} className="tab-warn" />
           : terminal ? <IconTerminal size={15} className={`tab-term ${s.state}`} />
           : app ? <IconAppWindow size={16} className={`tab-term ${s.state}`} />
-          : viewOnly ? <IconEye size={15} className={`tab-term ${s.state}`} />
+          : viewOnly ? <IconEyeActive size={15} className={`tab-term ${s.state}`} />
           : <span className={`avatar tiny ${s.state}`}>{name.slice(0, 1).toUpperCase()}</span>}
       </span>
       <span className="tab-title">{tabName}</span>

@@ -437,6 +437,13 @@ export const store = {
       recent: state.recent.filter((r) => r.code !== s.code || r.mode !== mode),
     });
   },
+  replaceDesktop: (previous: RemoteSession, next: RemoteSession) => {
+    if (previous.id !== next.id || !state.sessions.includes(previous) || state.appLocked) return false;
+    const sessions = state.sessions.map((s) => s === previous ? next : s);
+    previous.dispose();
+    set({ sessions });
+    return true;
+  },
   addAfter: (afterId: string, s: Session) => {
     if (typeof (s as { setAppLocked?: unknown }).setAppLocked === "function") {
       (s as { setAppLocked: (locked: boolean) => void }).setAppLocked(state.appLocked);

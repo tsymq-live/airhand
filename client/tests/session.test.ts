@@ -2269,3 +2269,24 @@ test("RIV limits video negotiation to WebCodecs and keeps lossless mode per sess
     assert.equal(s.effectiveSettings().codec, "h264");
   } finally { s.dispose(); }
 });
+
+test("权限切换必须等到新会话授权完成，拒绝和重复点击不影响原会话", async () => {
+  const { session: s } = sessionHarness();
+  s.state = "live";
+  s.sid = 3;
+  const other = sessionHarness();
+  other.session.viewOnly = true;
+  const pending = s.authorizeMode(other.session);
+  assert.equal(s.switchingMode, true);
+  assert.equal(await s.authorizeMode(other.session), false);
+  assert.equal(s.sid, 3);
+  other.session.state = "live";
+  other.resolve();
+  assert.equal(await pending, true);
+  assert.equal(s.switchingMode, false);
+  const denied = sessionHarness(async () => { throw new Error("denied"); });
+  await assert.rejects(s.authorizeMode(denied.session), /denied/);
+  assert.equal(s.sid, 3);
+  assert.equal(s.state, "live");
+  assert.equal(s.switchingMode, false);
+});

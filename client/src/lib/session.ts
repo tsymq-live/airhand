@@ -192,7 +192,39 @@ export class RemoteSession implements GamepadTarget {
   appPopupBlocked = false;
   appSeparate = true;
   private appFirstSeq?: number;
-  readonly id = `s${nextId++}`;
+  readonly id: string;
+  private replacement: RemoteSession | null = null;
+  get switchingMode() { return this.replacement !== null; }
+
+  // Keep the existing view attached until the host authorizes the new mode.
+  async authorizeMode(next: RemoteSession) {
+    if (this.disposed || this.replacement) return false;
+    this.replacement = next;
+    this.emit();
+    try {
+      await next.connect();
+      if (next.sid === null || next.isDisposed || this.disposed) return false;
+      if (next.state !== "live") {
+        await new Promise<void>((resolve, reject) => {
+          const finish = (ok: boolean) => {
+            clearTimeout(timer);
+            unsubscribe();
+            if (ok) resolve();
+            else reject(next.closedReason ?? { kind: "notConnected" });
+          };
+          const timer = setTimeout(() => finish(false), 10000);
+          const unsubscribe = next.subscribe(() => {
+            if (next.state !== "connecting") finish(next.state === "live");
+          });
+          if (next.state !== "connecting") finish(next.state === "live");
+        });
+      }
+      return !this.disposed && !next.isDisposed && next.state === "live";
+    } finally {
+      this.replacement = null;
+      this.emit();
+    }
+  }
   readonly code: string;
   readonly viewOnly: boolean;
   readonly screen: HTMLDivElement;
@@ -396,8 +428,9 @@ export class RemoteSession implements GamepadTarget {
     settings: QualitySettings,
     saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand" | "prefs" | "unlockPin">,
     pairing?: string | null,
-    extra?: { virtualDisplay?: VirtualDisplayConfig; forceVirtualDisplay?: boolean; viewOnly?: boolean; application?: boolean },
+    extra?: { tabId?: string; virtualDisplay?: VirtualDisplayConfig; forceVirtualDisplay?: boolean; viewOnly?: boolean; application?: boolean },
   ) {
+    this.id = extra?.tabId ?? `s${nextId++}`;
     this.application = Boolean(extra?.application);
     this.viewOnly = !this.application && Boolean(extra?.viewOnly);
     const locked = this.viewOnly || this.application;
@@ -963,6 +996,7 @@ export class RemoteSession implements GamepadTarget {
     if (this.disposed) return;
     this.stopUsbVideo();
     this.disposed = true;
+    this.replacement?.dispose();
     this.annotationGeneration = 0;
     this.annotating = false;
     this.attempt.invalidate();
@@ -2126,6 +2160,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setAppLocked(locked: boolean) {
+    this.replacement?.setAppLocked(locked);
     if (this.appLocked === locked) return;
     if (locked) this.setAnnotating(false);
     if (locked) this.stopUsbVideo();

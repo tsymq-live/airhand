@@ -237,6 +237,10 @@ impl Hosting {
 }
 
 fn set_console_service(app: &AppHandle, on: bool) {
+    // A hidden tray window still consumes presence and device updates.
+    if !on && app.get_webview_window(CONSOLE).is_some() {
+        return;
+    }
     let state = app.state::<AppState>();
     if state.hub.borrow().console == on {
         return;

@@ -503,14 +503,24 @@ export function closeDraft() {
   store.closeDraft();
 }
 
-export function switchDesktopMode(s: RemoteSession) {
+export async function switchDesktopMode(s: RemoteSession): Promise<void> {
   const st = store.get();
-  if (s.application || s.state !== "live" || st.draft?.busy || !st.sessions.includes(s)) return;
+  if (s.application || s.state !== "live" || s.switchingMode || st.appLocked || !st.sessions.includes(s)) return;
   const opts = { viewOnly: !s.viewOnly, hostKey: s.hostKey, resume: s.resumeToken, overrideQuality: true };
+  const { sessionSaved } = prepareDesktopSession(s.code, s.settings, opts);
+  const next = new RemoteSession(s.code, s.settings, sessionSaved, null, { viewOnly: opts.viewOnly, tabId: s.id });
   void flushCloudPrefsSync(s.code);
-  // Dispose every old channel before requesting a differently authorized session.
-  store.remove(s.id);
-  void openSession(s.code, s.settings, opts);
+  let installed = false;
+  try {
+    if (!await s.authorizeMode(next)) return;
+    installed = store.replaceDesktop(s, next);
+    if (!installed) return;
+    next.onConnected = rememberSession;
+    next.onPrefsChange = rememberPrefs;
+    rememberSession(next);
+  } finally {
+    if (!installed) next.dispose();
+  }
 }
 
 export function closeTab(view: string) {

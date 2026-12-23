@@ -927,12 +927,6 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   color: #202124;
   line-height: 1.3;
 }
-.driver-meta {
-  font-size: 11.5px;
-  color: #5f6368;
-  margin-top: 1px;
-  word-break: break-word;
-}
 .driver-badges {
   display: flex;
   align-items: center;
@@ -5629,3 +5623,31 @@ input[type="range"].settings-range {
 .local-term-output .xterm { width: max-content; }
 
 .remote-ime { position: absolute; width: 1px; height: 1px; opacity: .01; resize: none; overflow: hidden; z-index: 3; }
+
+.session-tools .mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  line-height: 1;
+  transition: background-color .18s ease, color .18s ease;
+}
+.session-tools .mode-toggle svg, .tab .tab-term { display: block; flex: none; align-self: center; }
+.session-tools .mode-toggle.on { box-shadow: inset 0 0 0 1px #15945444; }
+.mode-action { border-inline-start: 1px solid currentColor; padding-inline-start: 6px; }
+.mode-progress {
+  position: absolute;
+  z-index: 10;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: white;
+  background: #08171066;
+  font-size: 14px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mode-progress, .session-view .mode-toggle.on svg { animation: mode-enter .18s ease-out; }
+  @keyframes mode-enter { from { opacity: 0; transform: translateY(3px); } }
+}

@@ -15,9 +15,11 @@ export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: 
   useLayoutEffect(() => {
     const el = ref.current!;
     s.attach(el);
+    return () => { s.setInteractive(false); s.detach(); };
+  }, [s]);
+  useLayoutEffect(() => {
     s.setInteractive(active);
     if (active) s.focus();
-    return () => { s.setInteractive(false); s.detach(); };
   }, [s, active]);
   const native = active && s.scaleMode === "native";
   return <div ref={ref} className={`canvas-host ${native ? "native" : ""} ${native && !s.annotating && s.zoom === 1 && scrollStyle !== "bar" ? "auto-scroll" : ""}`} />;

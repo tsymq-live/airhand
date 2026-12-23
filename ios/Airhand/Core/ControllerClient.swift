@@ -95,7 +95,7 @@ final class ControllerClient {
             if idle { self.stop() }
         }
         stopWork = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 300, execute: w)
     }
 
     private func start() {

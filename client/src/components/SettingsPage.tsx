@@ -423,9 +423,7 @@ function DriverRow({
   onInstallUsbip?: () => void;
 }) {
   const title = t(kind === "vdd" ? "settings.drivers.vdd" : "settings.drivers.usbip");
-  const basePurpose = t(kind === "vdd" ? "settings.drivers.vddPurpose" : "settings.drivers.usbipPurpose");
-  const purpose = status.detail ? `${basePurpose} · ${status.detail}` : basePurpose;
-  const meta = status.version ? `${status.name} · ${status.version}` : status.name;
+  const purpose = t(kind === "vdd" ? "settings.drivers.vddPurpose" : "settings.drivers.usbipPurpose");
   const hasIssue = Boolean(status.error || status.errorCode);
   const friendly = hasIssue ? driverErrorMessage(status, t) : "";
   const rawDetail = hasIssue
@@ -452,7 +450,6 @@ function DriverRow({
           </span>
           <div>
             <div className="driver-title">{title}</div>
-            <div className="driver-meta">{meta}</div>
           </div>
         </div>
         <div className="driver-badges">
@@ -1498,8 +1495,6 @@ function ProxySettingsTab() {
   const [password, setPassword] = useState("");
   const [clearPassword, setClearPassword] = useState(false);
   const [noProxy, setNoProxy] = useState(remoteProxy?.noProxy ?? "localhost,127.0.0.1,::1");
-  const [physicalOnly, setPhysicalOnly] = useState(remoteProxy?.physicalOnly ?? false);
-  const [smartTunRouting, setSmartTunRouting] = useState(remoteProxy?.smartTunRouting ?? true);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ProxyTestResult | null>(null);
@@ -1514,8 +1509,7 @@ function ProxySettingsTab() {
     if (syncedProxyKeyRef.current === nextKey) return;
     syncedProxyKeyRef.current = nextKey;
     setMode(remoteProxy.mode); setHost(remoteProxy.host); setPort(remoteProxy.port ? String(remoteProxy.port) : "");
-    setPhysicalOnly(remoteProxy.physicalOnly ?? false);
-    setUsername(remoteProxy.username); setNoProxy(remoteProxy.noProxy); setSmartTunRouting(remoteProxy.smartTunRouting ?? true); setPassword(""); setClearPassword(false);
+    setUsername(remoteProxy.username); setNoProxy(remoteProxy.noProxy); setPassword(""); setClearPassword(false);
   }, [remoteProxy]);
 
   if (api.kind === "web") {
@@ -1534,8 +1528,8 @@ function ProxySettingsTab() {
       mode, host: host.trim(),
       port: Number.isInteger(portNum) && portNum > 0 && portNum <= 65535 ? portNum : 0,
       username: username.trim(), password: clearPassword ? "" : password.length > 0 ? password : undefined, noProxy: noProxy.trim(),
-      smartTunRouting,
-      physicalOnly: mode !== "socks5" && smartTunRouting && physicalOnly,
+      smartTunRouting: true,
+      physicalOnly: false,
     };
   };
 
@@ -1570,26 +1564,6 @@ function ProxySettingsTab() {
           </div>
           <div className="am-hint">{t(mode === "socks5" ? "settings.proxy.socks5Hint" : "settings.proxy.modeHint")}</div>
         </div>
-
-        {mode !== "socks5" && (
-          <SwitchRow
-            label={t("settings.proxy.smartTun")}
-            hint={t("settings.proxy.smartTunHint")}
-            checked={smartTunRouting}
-            disabled={busy}
-            onChange={(v) => { setSmartTunRouting(v); setSavedNotice(false); }}
-          />
-        )}
-
-        {mode !== "socks5" && smartTunRouting && (
-          <SwitchRow
-            label={t("settings.proxy.physicalOnly")}
-            hint={t("settings.proxy.physicalOnlyHint")}
-            checked={physicalOnly}
-            disabled={busy}
-            onChange={(v) => { setPhysicalOnly(v); setSavedNotice(false); }}
-          />
-        )}
 
         {manual && (
           <>
@@ -1817,7 +1791,6 @@ function AboutSettingsTab() {
             <div className="muted small">{t(web ? "menu.versionWeb" : "menu.version", { version: app?.version ?? APP_VERSION })}</div>
           </div>
         </div>
-        <a href="https://github.com/tsymq-live/airhand" target="_blank" rel="noopener noreferrer">GitHub · tsymq-live/airhand</a>
         {!web && canUninstall && (
           <div className="am-group">
             <div className="am-row am-stack">
