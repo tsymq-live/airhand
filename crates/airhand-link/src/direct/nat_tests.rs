@@ -1587,6 +1587,15 @@ async fn background_upgrade_promotes_physical_bypass_without_dropping_live_syste
 
 #[tokio::test]
 async fn cross_paired_slow_vpn_does_not_block_unknown_nat_birthday_bypass_upgrade() {
+    check_cross_paired_bypass(true).await;
+}
+
+#[tokio::test]
+async fn unknown_nat_dual_transport_can_bypass_on_first_round() {
+    check_cross_paired_bypass(false).await;
+}
+
+async fn check_cross_paired_bypass(block_first: bool) {
     const HOST_VPN_PUB: Ipv4Addr = Ipv4Addr::new(111, 91, 17, 91);
     const CTRL_VPN_PUB: Ipv4Addr = Ipv4Addr::new(195, 245, 242, 152);
     const HOST_VPN_PRIV: Ipv4Addr = Ipv4Addr::new(10, 10, 1, 2);
@@ -1594,6 +1603,7 @@ async fn cross_paired_slow_vpn_does_not_block_unknown_nat_birthday_bypass_upgrad
 
     #[derive(Debug)]
     struct DualPathNet {
+        block_physical_pair: bool,
         host_phys: NatBox,
         host_vpn: NatBox,
         ctrl_phys: NatBox,
@@ -1604,6 +1614,7 @@ async fn cross_paired_slow_vpn_does_not_block_unknown_nat_birthday_bypass_upgrad
     impl DualPathNet {
         fn new(reflector: SocketAddr) -> Arc<Mutex<Self>> {
             Arc::new(Mutex::new(Self {
+                block_physical_pair: false,
                 host_phys: NatBox::new(
                     SimNatMode::SymmetricRand(BIRTHDAY_RANGE),
                     HOST_PUB_IP,
@@ -1649,6 +1660,11 @@ async fn cross_paired_slow_vpn_does_not_block_unknown_nat_birthday_bypass_upgrad
                 return None;
             }
 
+            if self.block_physical_pair && !is_vpn
+                && dst.ip() == IpAddr::V4(if from_host { CTRL_PUB_IP } else { HOST_PUB_IP })
+            {
+                return None;
+            }
             let src_delay = if is_vpn {
                 Duration::from_millis(if from_host { 200 } else { 140 })
             } else {
@@ -1807,6 +1823,7 @@ async fn cross_paired_slow_vpn_does_not_block_unknown_nat_birthday_bypass_upgrad
     let runtime = quinn::default_runtime().expect("tokio runtime");
     let net = DualPathNet::new(single_reflector[0]);
 
+    net.lock().unwrap().block_physical_pair = block_first;
     let mk_ep = |from_host: bool, is_vpn: bool| {
         let raw = DualSimSocket::bind(Arc::clone(&net), from_host, is_vpn);
         let spawner = (!is_vpn).then(|| {
@@ -1924,9 +1941,13 @@ async fn cross_paired_slow_vpn_does_not_block_unknown_nat_birthday_bypass_upgrad
         },
     )));
 
+    let bridge_net = Arc::clone(&net);
     let bridge_task = OwnedTask(tokio::spawn(async move {
         while let Some(bytes) = ctrl_rx.recv().await {
             if let Ok(HostMsg::Direct(offer)) = framing::decode_known(&bytes[framing::PREFIX..]) {
+                if offer.round > 1 {
+                    bridge_net.lock().unwrap().block_physical_pair = false;
+                }
                 let _ = offers_tx.send(offer).await;
             }
         }
@@ -1966,7 +1987,7 @@ async fn cross_paired_slow_vpn_does_not_block_unknown_nat_birthday_bypass_upgrad
 
     started.notify_one();
 
-    // 1. Round 1 must first attach at least one slow cross-paired VPN direct path.
+    // Allow the system route to carry media while physical probes run.
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if host_paths.direct().is_some() && ctrl_paths.direct().is_some() {
@@ -1978,8 +1999,6 @@ async fn cross_paired_slow_vpn_does_not_block_unknown_nat_birthday_bypass_upgrad
     .await
     .expect("timed out waiting for Round 1 cross-paired direct path");
 
-    // 2. Subsequent background rounds flip unknown-NAT birthday polarity and establish true
-    //    PhysicalBypass <-> PhysicalBypass despite slow cross-paired VPN links connecting first.
     tokio::time::timeout(Duration::from_secs(35), async {
         loop {
             let host_on_true_bypass = host_paths.media_is_direct()
@@ -2004,7 +2023,11 @@ async fn cross_paired_slow_vpn_does_not_block_unknown_nat_birthday_bypass_upgrad
 
     let h = host_debug.lock().unwrap().clone();
     assert_eq!(h.nat_type.as_deref(), Some("unknown"));
-    assert!(h.round >= 2, "expected birthday round >= 2, got {}", h.round);
+    if block_first {
+        assert!(h.round >= 2);
+    } else {
+        assert_eq!(h.round, 1);
+    }
     assert_eq!(h.active_direct_kind.as_deref(), Some("physical_bypass"));
 
     drop(echo_task);

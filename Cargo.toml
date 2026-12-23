@@ -7,7 +7,7 @@ members = ["crates/airhand-proto", "crates/airhand-link", "crates/airhand-mobile
 exclude = ["crates/airhand-dock"]
 
 [workspace.package]
-version = "0.6.21"
+version = "0.6.22"
 edition = "2024"
 license = "MIT"
 

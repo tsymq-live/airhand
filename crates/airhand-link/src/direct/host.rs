@@ -47,6 +47,17 @@ const FAST_PUNCH_EVERY: Duration = Duration::from_millis(80);
 const FAST_PUNCHES: usize = 8;
 const SLOW_PUNCH_EVERY: Duration = Duration::from_millis(250);
 const MAX_SEQ_TARGETS: usize = 16;
+// Delay after a completed round. Keep the long-run degraded retry cap,
+// but avoid spending tens of seconds idle during the first recovery attempts.
+fn upgrade_delay(step: usize, degraded: bool) -> Duration {
+    let normal = UPGRADE_BACKOFF[step];
+    if degraded {
+        normal.min(Duration::from_secs([1, 2, 5, 30][step]))
+    } else {
+        normal
+    }
+}
+
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
 const RETRY_AFTER_FAILURE: [Duration; 2] = [Duration::from_secs(4), Duration::from_secs(12)];
 const TOPOLOGY_CHECK_EVERY: Duration = Duration::from_secs(20);
@@ -389,9 +400,9 @@ fn select_host_birthday_role(
     host_kind: NatKind,
     ctrl_kind: NatKind,
     round: u32,
-    prior_birthday: bool,
+    early_birthday: bool,
 ) -> BirthdayRole {
-    if round < 2 && !prior_birthday {
+    if round < 2 && !early_birthday {
         return BirthdayRole::None;
     }
     if (host_kind.is_symmetric() && ctrl_kind.is_symmetric())
@@ -954,7 +965,13 @@ async fn establish(
         host_nat.kind,
         ctrl_kind,
         round,
-        hint.as_ref().is_some_and(DirectPathHint::used_birthday),
+        hint.as_ref().is_some_and(DirectPathHint::used_birthday)
+            || super::recovery::early_birthday(
+                hub.primary_kind,
+                hub.alt_endpoint().map(|a| a.kind),
+                host_nat.kind,
+                ctrl_kind,
+            ),
     );
 
     let (mut inbound_arrived, expecting) = hub.expect(answer.cert);
@@ -1649,7 +1666,9 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
     let mut dual_window_open = arrived.is_some() || !pending_conns.is_empty();
 
     let mut upgrade_step = 0usize;
-    let upgrade_timer = tokio::time::sleep(UPGRADE_BACKOFF[0]);
+    let initially_slow = best_direct_score(&sel, primary_slot.as_ref(), alt_slot.as_ref())
+        .is_none_or(|cost| cost >= UPGRADE_HIGH_RTT_MS);
+    let upgrade_timer = tokio::time::sleep(upgrade_delay(0, initially_slow));
     tokio::pin!(upgrade_timer);
     let mut upgrade_ans_tx: Option<mpsc::Sender<DirectOffer>> = None;
     let mut upgrade_rx: Option<oneshot::Receiver<Option<EstablishedDirect>>> = None;
@@ -2091,8 +2110,15 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                 }
                 let slow = best_direct_score(&sel, primary_slot.as_ref(), alt_slot.as_ref())
                     .is_none_or(|cost| cost >= UPGRADE_HIGH_RTT_MS);
-                let delay = UPGRADE_BACKOFF[upgrade_step];
-                let delay = if slow { delay.min(Duration::from_secs(30)) } else { delay };
+                let delay = upgrade_delay(upgrade_step, slow);
+                info!(
+                    session_id = s.session_id,
+                    round = *round,
+                    attached,
+                    degraded = slow,
+                    retry_delay_ms = delay.as_millis() as u64,
+                    "direct recovery round finished"
+                );
                 upgrade_timer.as_mut().reset(Instant::now() + delay);
                 None
             }
@@ -2424,6 +2450,18 @@ mod tests {
         assert!(chosen_with_leftovers(&mut arrived, &first_arrived)
             .await
             .is_none());
+    }
+
+    #[test]
+    fn degraded_retries_accelerate_then_back_off() {
+        for (step, normal) in UPGRADE_BACKOFF.into_iter().enumerate() {
+            assert_eq!(upgrade_delay(step, false), normal);
+            assert!(upgrade_delay(step, true) <= normal);
+        }
+        assert_eq!(upgrade_delay(0, true), Duration::from_secs(1));
+        assert_eq!(upgrade_delay(1, true), Duration::from_secs(2));
+        assert_eq!(upgrade_delay(2, true), Duration::from_secs(5));
+        assert!(upgrade_delay(3, true) > upgrade_delay(2, true));
     }
 
     #[test]

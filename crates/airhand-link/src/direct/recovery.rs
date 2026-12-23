@@ -8,6 +8,23 @@ use tracing::{info, warn};
 
 pub(super) const HIGH_COST_MS: f64 = 150.0;
 
+// With only one reflector both NATs can remain unknown indefinitely.
+// Race the physical mapping immediately when a system route could win first.
+pub(super) fn early_birthday(
+    primary: PathKind,
+    alt: Option<PathKind>,
+    local: super::nat::NatKind,
+    remote: super::nat::NatKind,
+) -> bool {
+    use super::nat::NatKind;
+    local == NatKind::Unknown
+        && remote == NatKind::Unknown
+        && alt.is_some_and(|other| {
+            primary != other
+                && (primary == PathKind::PhysicalBypass || other == PathKind::PhysicalBypass)
+        })
+}
+
 pub(super) fn duplicate(a: PathKind, peer: SocketAddr, b: PathKind, other: SocketAddr) -> bool {
     a == b && canonical(peer) == canonical(other)
 }
@@ -149,6 +166,18 @@ impl Drop for DialReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn first_round_requires_dual_transport_and_two_unknown_nats() {
+        use super::super::nat::NatKind::{Cone, Unknown};
+        use PathKind::{PhysicalBypass, System};
+        assert!(early_birthday(System, Some(PhysicalBypass), Unknown, Unknown));
+        assert!(early_birthday(PhysicalBypass, Some(System), Unknown, Unknown));
+        assert!(!early_birthday(System, None, Unknown, Unknown));
+        assert!(!early_birthday(PhysicalBypass, Some(PhysicalBypass), Unknown, Unknown));
+        assert!(!early_birthday(PhysicalBypass, Some(System), Cone, Unknown));
+        assert!(!early_birthday(System, Some(PhysicalBypass), Unknown, Cone));
+    }
+
     #[test]
     fn refresh_is_bounded_and_alternates_with_full_races() {
         assert!(!refresh_due(2, false));

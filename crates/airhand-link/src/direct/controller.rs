@@ -241,9 +241,9 @@ fn select_ctrl_birthday_role(
     ctrl_kind: NatKind,
     host_kind: NatKind,
     round: u32,
-    prior_birthday: bool,
+    early_birthday: bool,
 ) -> BirthdayRole {
-    if round < 2 && !prior_birthday {
+    if round < 2 && !early_birthday {
         return BirthdayRole::None;
     }
     if (host_kind.is_symmetric() && ctrl_kind.is_symmetric())
@@ -1738,7 +1738,13 @@ async fn connect_round(
         ctrl_nat.kind,
         host_kind,
         offer.round,
-        hint.is_some_and(DirectPathHint::used_birthday),
+        hint.is_some_and(DirectPathHint::used_birthday)
+            || super::recovery::early_birthday(
+                primary_kind,
+                alt.map(|a| a.kind),
+                ctrl_nat.kind,
+                host_kind,
+            ),
     );
 
     let mut punch_targets = ordered.clone();
