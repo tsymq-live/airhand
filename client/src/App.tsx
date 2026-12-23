@@ -113,14 +113,11 @@ function Console() {
       });
       unMainVis = api.remoteWindow.onMainVisibility?.((visible) => {
         if (visible) {
-          api.setConsoleSuspended?.(false);
           void refreshSettings();
           if (!store.get().appLocked) {
             void refreshCloudDevicesIfStale(5000);
             void refreshTicketUnreadIfStale(15000);
           }
-        } else {
-          api.setConsoleSuspended?.(true);
         }
       });
       void document.body.offsetHeight;

@@ -66,6 +66,7 @@ function storeHarness() {
         sessions: unknown[];
       };
       add: (s: unknown) => void;
+      replaceDesktop: (prev: unknown, next: unknown) => boolean;
       remove: (id: string, createDraftIfEmpty?: boolean) => void;
       setDevices: (devices: unknown[], saved?: boolean) => void;
       newTab: () => void;
@@ -241,3 +242,23 @@ test("store.newTab / openHome / openSettings / openAssist 的 fullHome 标记与
   assert.equal(h.store.get().draft, null);
 });
 
+
+test("切换权限保留标签顺序、当前页面和草稿，过期请求不能替换新会话", () => {
+  const { store } = storeHarness();
+  const a = makeSession({ id: "s1", code: "123456" });
+  const b = makeSession({ id: "s2", code: "234567" });
+  const watch = { ...a, viewOnly: true };
+  store.add(a);
+  store.add(b);
+  assert.equal(store.replaceDesktop(a, watch), true);
+  assert.equal(store.get().sessions[0], watch);
+  assert.equal(store.get().view, b.id);
+  assert.equal(store.replaceDesktop(a, b), false);
+  store.newTab();
+  const draft = store.get().draft;
+  assert.equal(store.replaceDesktop(watch, a), true);
+  assert.equal(store.get().draft, draft);
+  assert.equal(store.get().sessions.length, 2);
+  store.remove(a.id);
+  assert.equal(store.replaceDesktop(a, watch), false);
+});

@@ -18,7 +18,7 @@ import { VIRTUAL_SCALES } from "../lib/device-prefs";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import {
-  IconAppWindow, IconArrowLeft, IconChevron, IconChevronRight, IconPlug, IconClipboard, IconClose, IconController, IconCpu, IconEye,
+  IconAppWindow, IconArrowLeft, IconChevron, IconChevronRight, IconPlug, IconClipboard, IconClose, IconController, IconCpu, IconEye, IconEyeActive,
   IconFit, IconGamepad, IconKeyboard, IconCamera, IconMic, IconMicOff, IconMonitor,
   IconMonitorPlus, IconMouse, IconPointer, IconPopIn, IconPopOut,
   IconShield, IconShieldOff, IconSliders, IconVirtualScreen,
@@ -195,15 +195,15 @@ export function SessionView({ s }: { s: RemoteSession }) {
         </div>
 
         <div className="tb-right session-tools">
-          {s.viewOnly && (
-            <span className="badge" title={t("connect.viewOnlyTip")}>
-              <IconEye size={14} /><span>{t("connect.viewOnly")}</span>
-            </span>
-          )}
           {live && !s.application && (
-            <button type="button" className="tb-btn" onClick={() => switchDesktopMode(s)}
-              aria-label={t(s.viewOnly ? "session.requestControl" : "session.switchView")} title={t("session.modeReconnect")}>
-              <IconEye size={15} /><span>{t(s.viewOnly ? "session.requestControl" : "connect.viewOnly")}</span>
+            <button type="button" className={`tb-btn mode-toggle${s.viewOnly ? " on" : ""}`}
+              aria-pressed={s.viewOnly} aria-busy={s.switchingMode} disabled={s.switchingMode}
+              onClick={() => { closeMenu(); void switchDesktopMode(s).catch((e) => setToast(errorText(e))); }}
+              aria-label={t(s.viewOnly ? "session.requestControl" : "session.switchView")}
+              title={t(s.viewOnly ? "session.requestControl" : "session.switchView")}>
+              {s.viewOnly ? <IconEyeActive size={17} /> : <IconEye size={17} />}
+              <span>{t("connect.viewOnly")}</span>
+              {s.viewOnly && <span className="mode-action">{t("session.requestControl")}</span>}
             </button>
           )}
           <AnnotationToggle s={s} screen={s.screen} />
@@ -444,7 +444,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
         }}
       >
-        {!s.application ? <CanvasHost s={s} interactive={live} /> : live && (
+        {s.switchingMode && (
+          <div className="mode-progress" role="status">
+            <span className="spinner" />{t(s.viewOnly ? "session.requestingControl" : "session.enteringView")}
+          </div>
+        )}
+        {!s.application ? <CanvasHost s={s} interactive={live && !s.switchingMode} /> : live && (
           !s.appWindow ? <ApplicationPicker s={s} /> : detachedApp ? <DetachedApplication s={s} /> : (
             <>
               <CanvasHost s={s} interactive={s.appInteractive} />

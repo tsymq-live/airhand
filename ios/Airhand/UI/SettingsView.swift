@@ -169,9 +169,6 @@ struct SettingsView: View {
                             Text(L.t("version"))
                         }
                     }
-                    if let project = URL(string: "https://github.com/tsymq-live/airhand") {
-                        Link("GitHub · tsymq-live/airhand", destination: project)
-                    }
                     if app.updater.enabled {
                         Button {
                             if app.updater.state.release != nil { app.updater.openPage() } else { app.updater.check() }

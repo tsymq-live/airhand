@@ -501,8 +501,8 @@ fn new_link_with_proxy(server: &str, fp: &str, proxy: &ProxyConfig) -> Arc<LinkC
             .map(|l| {
                 l.with_store(Arc::new(FileTrust::default()))
                     .with_socks5_proxy(socks5.clone())
-                    .with_smart_tun_routing(proxy.smart_tun_routing)
-                    .with_physical_only(proxy.physical_only)
+                    .with_smart_tun_routing(true)
+                    .with_physical_only(false)
                     .with_app_version(env!("CARGO_PKG_VERSION"))
                     .with_direct_path_store(Arc::clone(&DIRECT_HINTS))
             })
@@ -515,8 +515,8 @@ fn new_link_with_proxy(server: &str, fp: &str, proxy: &ProxyConfig) -> Arc<LinkC
                     os,
                     auth_token: None,
                     socks5_proxy: socks5,
-                    smart_tun_routing: proxy.smart_tun_routing,
-                    physical_only: proxy.physical_only,
+                    smart_tun_routing: true,
+                    physical_only: false,
                     app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
                     direct_hints: Arc::clone(&DIRECT_HINTS),
                 }
@@ -534,14 +534,12 @@ pub fn apply_proxy(cfg: &ProxyConfig) {
     *PROXY.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
     LINK.send_if_modified(|link| {
         let next_socks = cfg.to_socks5_for_link(&link.server);
-        if link.socks5_proxy == next_socks && link.smart_tun_routing == cfg.smart_tun_routing && link.physical_only == cfg.physical_only {
+        if link.socks5_proxy == next_socks {
             return false;
         }
         info!(
             socks5 = next_socks.is_some(),
-            smart_tun = cfg.smart_tun_routing,
-            physical_only = cfg.physical_only,
-            "Proxy or smart TUN routing settings changed, rebuilding relay link"
+            "Proxy settings changed, rebuilding relay link"
         );
         let choice = ServerChoice::of(link);
         *link = new_link_with_proxy(&choice.server, &choice.fingerprint, cfg);

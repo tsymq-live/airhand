@@ -66,6 +66,7 @@ export const IconLogout = mk(<><path d="M10 19.5H5.5a2 2 0 0 1-2-2v-11a2 2 0 0 1
 export const IconAssist = mk(<><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4" /><path d="M4.9 4.9l4.3 4.3M14.8 14.8l4.3 4.3M19.1 4.9l-4.3 4.3M9.2 14.8l-4.3 4.3" /></>);
 export const IconLock = mk(<><rect x="5" y="11" width="14" height="9.5" rx="2.4" /><path d="M8.2 11V7.8a3.8 3.8 0 0 1 7.6 0V11" /></>);
 export const IconEye = mk(<><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z" /><circle cx="12" cy="12" r="2.7" /></>);
+export const IconEyeActive = mk(<><path fill="currentColor" stroke="none" fillRule="evenodd" d="M1 12Q5 4 12 4Q19 4 23 12Q19 20 12 20Q5 20 1 12ZM8 12a4 4 0 1 0 8 0a4 4 0 1 0-8 0Z"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/></>);
 export const IconEyeOff = mk(<path d="M3 3l18 18M10.6 6.2A9.4 9.4 0 0 1 12 6c6 0 9.5 6 9.5 6a16.8 16.8 0 0 1-3.3 4.2M6.7 8A16.6 16.6 0 0 0 2.5 12s3.5 6 9.5 6a9.6 9.6 0 0 0 4.2-.9M9.9 9.9a3 3 0 0 0 4.2 4.2" />);
 export const IconKey = mk(<><circle cx="8" cy="14" r="4" /><path d="M11.1 11.4L19.5 3M17 5.5l2.5 2.5M14.8 7.7l2 2" /></>);
 export const IconUserPlus = mk(<><circle cx="9.5" cy="8.2" r="3.6" /><path d="M3.5 19.5a6 6 0 0 1 12 0M18.5 8v5M16 10.5h5" /></>);

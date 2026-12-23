@@ -374,6 +374,32 @@ final class AccountManager {
     private(set) var hostBinding: HostBinding?
     private(set) var hostKey: String?
     private(set) var cloud = CloudSnapshot()
+
+    private static var deviceCache: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("account-device-list.json")
+    }
+
+    private static func cachedDevices(_ owner: String, server: String) -> CloudSnapshot {
+        guard let data = try? Data(contentsOf: deviceCache),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? JSON,
+              obj.str("owner") == owner, obj.str("server") == server,
+              let saved = obj["savedAt"] as? Double,
+              (0...86400).contains(Date().timeIntervalSince1970 - saved) else { return CloudSnapshot() }
+        return CloudSnapshot.parse(obj)
+    }
+
+    private static func cacheDevices(_ obj: JSON, owner: String, server: String) {
+        var display: JSON = ["owner": owner, "server": server, "savedAt": Date().timeIntervalSince1970]
+        let fields: Set<String> = ["id", "code", "hostname", "os", "hostName", "hostOs", "alias", "groupId", "hostKey",
+                                   "lastSeenAt", "updatedAt", "name", "sortOrder"]
+        for key in ["ownedDevices", "savedDevices", "groups"] {
+            let rows = obj[key] as? [JSON] ?? []
+            display[key] = rows.map { row in row.filter { fields.contains($0.key) } }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: display) else { return }
+        try? data.write(to: deviceCache, options: [.atomic, .completeFileProtection])
+    }
     private(set) var apiUrl: String?
     private(set) var serverAccount: ServerAccountMeta?
     private(set) var browserLoginPending = false
@@ -425,6 +451,7 @@ final class AccountManager {
         let curServer = settings().server
         if let saved = AccountSession.load(), saved.server.isEmpty || saved.server == curServer {
             self.session = saved
+            self.cloud = Self.cachedDevices(saved.user.id, server: curServer)
             self.apiUrl = saved.apiUrl
             setCachedToken(saved.token)
         } else {
@@ -516,6 +543,7 @@ final class AccountManager {
         let next = AccountSession(token: token, apiUrl: api, server: settings().server, user: user)
         next.save()
         setCachedToken(token)
+        if session?.user.id != user.id || session?.server != next.server { cloud = CloudSnapshot() }
         session = next
         if let api { apiUrl = api }
         error = nil
@@ -532,6 +560,7 @@ final class AccountManager {
         setCachedToken(nil)
         loading = false
         session = nil
+        try? FileManager.default.removeItem(at: Self.deviceCache)
         cloud = CloudSnapshot()
         browserLoginPending = false
         error = msg
@@ -955,14 +984,19 @@ final class AccountManager {
     @MainActor
     @discardableResult
     func refreshDevices() async throws -> CloudSnapshot {
-        guard session != nil else { return CloudSnapshot() }
+        guard let owner = session else { return CloudSnapshot() }
+        let server = settings().server
         do {
             let obj = try await rpcObj("listDevices")
+            guard owner.token == session?.token, server == settings().server,
+                  obj["ownedDevices"] != nil || obj["savedDevices"] != nil else { return cloud }
+            Self.cacheDevices(obj, owner: owner.user.id, server: server)
             let snap = CloudSnapshot.parse(obj)
             cloud = snap
             error = nil
             return snap
         } catch {
+            guard owner.token == session?.token, server == settings().server else { return cloud }
             handleError(error)
             throw error
         }
