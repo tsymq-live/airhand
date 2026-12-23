@@ -81,6 +81,7 @@ impl NatKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NatProfile {
     pub kind: NatKind,
+    pub additional: Vec<SocketAddr>,
     pub observed_v4: Option<SocketAddr>,
     pub observed_v6: Option<SocketAddr>,
     pub port_mapped: Option<SocketAddr>,
@@ -124,6 +125,7 @@ pub(super) async fn probe_socket(
     if !punch.is_active() {
         return NatProfile {
             kind: NatKind::Unknown,
+            additional: Vec::new(),
             observed_v4: fallback_v4,
             observed_v6: fallback_v6,
             port_mapped,
@@ -139,10 +141,40 @@ pub(super) async fn probe_socket(
         select_reflectors(reflectors, false, MAX_V6_REFLECTORS)
     };
 
-    let (v4_results, v6_results) = tokio::join!(
-        probe_list(punch, &v4_targets),
-        probe_list(punch, &v6_targets),
+    let sources = punch.sources();
+    let v4 = sources.iter().copied().find(IpAddr::is_ipv4);
+    let v6 = sources.iter().copied().find(IpAddr::is_ipv6);
+    // Never mix mappings from different NICs when inferring a NAT type.
+    let extra: Vec<_> = sources
+        .iter()
+        .copied()
+        .filter(|&ip| Some(ip) != v4 && Some(ip) != v6)
+        .filter_map(|ip| {
+            let targets = if ip.is_ipv4() {
+                &v4_targets
+            } else {
+                &v6_targets
+            };
+            Some((*targets.first()?, Some(ip)))
+        })
+        .collect();
+    let (v4_results, v6_results, mappings) = tokio::join!(
+        probe_list(punch, v4_targets.iter().map(|&target| (target, v4))),
+        probe_list(punch, v6_targets.iter().map(|&target| (target, v6))),
+        probe_list(punch, extra.iter().copied()),
     );
+    let mut additional = Vec::new();
+    for ((target, source), mapped) in extra.into_iter().zip(mappings) {
+        tracing::info!(round, ?source, %target, ?mapped, "additional physical mapping");
+        additional.extend(mapped);
+    }
+    if let Some(local) = local {
+        additional.extend(
+            sources
+                .into_iter()
+                .map(|ip| SocketAddr::new(ip, local.port())),
+        );
+    }
 
     for (family, targets, results) in [
         ("IPv4", &v4_targets, &v4_results),
@@ -156,8 +188,15 @@ pub(super) async fn probe_socket(
             "no reflector response"
         };
         if punch.uplink().is_some() {
-            tracing::info!(round, family, ?local, signaling, status, targets=targets.len(),
-                "physical NAT probe");
+            tracing::info!(
+                round,
+                family,
+                ?local,
+                signaling,
+                status,
+                targets = targets.len(),
+                "physical NAT probe"
+            );
         }
     }
     let v4_samples: Vec<(SocketAddr, SocketAddr)> = v4_targets
@@ -203,6 +242,7 @@ pub(super) async fn probe_socket(
     };
 
     NatProfile {
+        additional,
         kind,
         observed_v4,
         observed_v6,
@@ -242,13 +282,29 @@ fn select_reflectors(reflectors: &[SocketAddr], want_v4: bool, limit: usize) -> 
     preferred
 }
 
-async fn probe_list(punch: &Punch, targets: &[SocketAddr]) -> Vec<Option<SocketAddr>> {
-    if targets.is_empty() {
-        return Vec::new();
-    }
+fn valid_mapping(target: SocketAddr, mapped: SocketAddr) -> bool {
+    target.is_ipv4() == mapped.is_ipv4()
+        && mapped.port() != 0
+        && !crate::bypass::is_fake_or_tun_ip(mapped.ip())
+}
+
+async fn probe_list(
+    punch: &Punch,
+    targets: impl Iterator<Item = (SocketAddr, Option<IpAddr>)>,
+) -> Vec<Option<SocketAddr>> {
     let mut futs: Vec<Pin<Box<dyn Future<Output = Option<SocketAddr>> + Send>>> = targets
-        .iter()
-        .map(|&target| Box::pin(punch.reflex_probe(target, REFLEX_TIMEOUT)) as _)
+        .map(|(target, source)| {
+            Box::pin(async move {
+                let mapped = punch
+                    .reflex_probe_from(target, REFLEX_TIMEOUT, source)
+                    .await?;
+                if !valid_mapping(target, mapped) {
+                    tracing::warn!(%target, %mapped, "ignoring incompatible reflector mapping");
+                    return None;
+                }
+                Some(mapped)
+            }) as _
+        })
         .collect();
     let mut results: Vec<Option<Option<SocketAddr>>> = vec![None; futs.len()];
 
@@ -538,6 +594,16 @@ mod tests {
     }
 
     #[test]
+    fn ipv4_proxy_exit_is_not_an_ipv6_mapping() {
+        let v6 = "[240e::1]:4433".parse().unwrap();
+        let v4 = "203.0.113.1:1024".parse().unwrap();
+        assert!(!valid_mapping(v6, v4));
+        assert!(!valid_mapping(v4, v6));
+        assert!(valid_mapping(v6, v6));
+        assert!(valid_mapping(v4, v4));
+    }
+
+    #[test]
     fn nat_kind_wire_roundtrip() {
         for kind in [
             NatKind::Unknown,
@@ -548,6 +614,7 @@ mod tests {
         ] {
             let profile = NatProfile {
                 kind,
+                additional: Vec::new(),
                 observed_v4: None,
                 observed_v6: None,
                 port_mapped: None,

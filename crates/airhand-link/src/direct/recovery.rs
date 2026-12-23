@@ -42,10 +42,23 @@ pub(super) async fn refresh(
     round: u32,
     role: &'static str,
 ) -> Option<DirectTransport> {
-    // Only renew a previously enabled physical path. Respect SOCKS5 and opt-outs.
+    // Windows may have enabled TUN after the initial signaling handshake.
+    // Recheck only on scheduled recovery rounds, never on the media hot path.
     let old = primary.uplink().or_else(|| alt?.punch.uplink());
-    if old.is_none() && !primary.retry_physical {
-        return None;
+    if old.is_none() {
+        match primary.retry_physical {
+            socket::PhysicalRetry::Off => return None,
+            socket::PhysicalRetry::DetectTun => {
+                let env = crate::bypass::detect_tun_env().await;
+                if !env.tun_detected {
+                    return None;
+                }
+                let up = env.physical.as_ref()?;
+                info!(round, role, interface = %up.iface_name, "TUN detected during direct recovery");
+                return bind_fresh(up, cert, round, role, &env.status);
+            }
+            socket::PhysicalRetry::BindAgain => {}
+        }
     }
     let (detected, status) = crate::bypass::detect_physical_uplink_fallback().await;
     let Some(up) = detected.as_ref().or(old) else {

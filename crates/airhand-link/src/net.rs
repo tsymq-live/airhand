@@ -709,8 +709,11 @@ async fn handshake(
         None
     };
 
-    punch.retry_physical = smart_enabled && tun_env.tun_detected
-        && primary_kind == PathKind::System && alt_direct.is_none();
+    if primary_kind == PathKind::System && alt_direct.is_none() {
+        punch.retry_physical = crate::direct::socket::PhysicalRetry::for_system(
+            smart_enabled, tun_env.tun_detected, cfg!(windows),
+        );
+    }
 
     let (send, recv, buf) = tokio::time::timeout(Duration::from_secs(8), async {
         let (mut send, mut recv) = conn.open_bi().await?;

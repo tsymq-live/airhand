@@ -94,6 +94,14 @@ pub(crate) async fn candidates(
         limit_candidates(&mut out);
         return out;
     };
+    if !nat.additional.is_empty() {
+        // Windows reports exactly the sources bound on this endpoint's port.
+        for &addr in &nat.additional {
+            push_unique(addr);
+        }
+        limit_candidates(&mut out);
+        return out;
+    }
     for to in [PUBLIC_V6, canonical(relay.remote_address()), PUBLIC_V4] {
         if to.is_ipv6() && local.is_ipv4() {
             continue;

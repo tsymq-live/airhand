@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::{self, IoSliceMut};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -32,6 +32,8 @@ pub(crate) trait AuxSpawner: Send + Sync + std::fmt::Debug {
 
 #[derive(Debug, Default)]
 struct PunchMux {
+    #[cfg(any(windows, test))]
+    physical: Option<Arc<split::Split>>,
     tokens: HashMap<[u8; 16], mpsc::Sender<PunchEvent>>,
     reflex: HashMap<u64, oneshot::Sender<SocketAddr>>,
 }
@@ -48,12 +50,16 @@ struct PunchSocket {
 }
 
 impl PunchSocket {
-    fn handle_control_datagram(&self, pkt_bytes: &[u8], from: SocketAddr) -> bool {
+    fn handle_control_datagram(&self, pkt_bytes: &[u8], from: SocketAddr, _dst: Option<IpAddr>) -> bool {
         let len = pkt_bytes.len();
         if len >= PUNCH_MAGIC.len() && pkt_bytes[..PUNCH_MAGIC.len()] == PUNCH_MAGIC {
             if let Some(pkt) = PunchPacket::decode(pkt_bytes) {
                 let tx = self.mux.lock().unwrap().tokens.get(&pkt.token).cloned();
                 if let Some(tx) = tx {
+                    #[cfg(any(windows, test))]
+                    if let Some(src) = _dst && let Some(pool) = &self.mux.lock().unwrap().physical {
+                        pool.remember(super::canonical(from), src.to_canonical());
+                    }
                     let _ = tx.try_send(PunchEvent {
                         from: super::canonical(from),
                         pkt,
@@ -124,7 +130,7 @@ impl AsyncUdpSocket for PunchSocket {
                 let from = meta[i].addr;
                 let stride = meta[i].stride;
                 let consumed = if stride == 0 || stride >= len {
-                    self.handle_control_datagram(&bufs[i][..len], from)
+                    self.handle_control_datagram(&bufs[i][..len], from, meta[i].dst_ip)
                 } else {
                     let mut chunks = bufs[i][..len].chunks(stride);
                     if chunks.next().is_some_and(|first| {
@@ -134,7 +140,7 @@ impl AsyncUdpSocket for PunchSocket {
                                 && first[..REFLEX_MAGIC.len()] == REFLEX_MAGIC)
                     }) {
                         for seg in bufs[i][..len].chunks(stride) {
-                            let _ = self.handle_control_datagram(seg, from);
+                            let _ = self.handle_control_datagram(seg, from, meta[i].dst_ip);
                         }
                         true
                     } else {
@@ -204,16 +210,32 @@ impl Drop for ReflexGuard<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PhysicalRetry {
+    Off,
+    BindAgain,
+    DetectTun,
+}
+
+impl PhysicalRetry {
+    pub(crate) fn for_system(enabled: bool, tun_detected: bool, windows: bool) -> Self {
+        match (enabled, tun_detected, windows) {
+            (true, true, _) => Self::BindAgain,
+            (true, false, true) => Self::DetectTun,
+            _ => Self::Off,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Punch {
     socket: Option<Arc<PunchSocket>>,
-    // The system socket can still request recovery if the first NIC bind failed.
-    pub(crate) retry_physical: bool,
+    pub(crate) retry_physical: PhysicalRetry,
 }
 
 impl Punch {
     pub(crate) fn noop() -> Self {
-        Self { socket: None, retry_physical: false }
+        Self { socket: None, retry_physical: PhysicalRetry::Off }
     }
 
     pub(crate) fn is_active(&self) -> bool {
@@ -232,10 +254,25 @@ impl Punch {
         sock.local_addr()
     }
 
-    pub(crate) fn send_raw(&self, to: SocketAddr, contents: &[u8]) {
+    pub(crate) fn sources(&self) -> Vec<IpAddr> {
+        #[cfg(any(windows, test))]
+        if let Some(sock) = &self.socket && let Some(pool) = &sock.mux.lock().unwrap().physical {
+            return pool.sources();
+        }
+        Vec::new()
+    }
+
+    fn send_raw(&self, to: SocketAddr, contents: &[u8], _source: Option<IpAddr>) {
         let Some(sock) = &self.socket else {
             return;
         };
+        #[cfg(any(windows, test))]
+        let pool = sock.mux.lock().unwrap().physical.clone();
+        #[cfg(any(windows, test))]
+        if let Some(pool) = pool {
+            pool.probe(to, contents, _source);
+            return;
+        }
         let to = match (to, sock.local_addr()) {
             (SocketAddr::V4(v4), Ok(SocketAddr::V6(_))) => {
                 SocketAddr::new(v4.ip().to_ipv6_mapped().into(), v4.port())
@@ -254,7 +291,7 @@ impl Punch {
 
     pub(crate) fn send_punch(&self, to: SocketAddr, pkt: &PunchPacket) {
         let (buf, len) = pkt.encode();
-        self.send_raw(to, &buf[..len]);
+        self.send_raw(to, &buf[..len], None);
     }
 
     pub(crate) fn register(&self, token: [u8; 16]) -> (mpsc::Receiver<PunchEvent>, PunchGuard) {
@@ -271,7 +308,14 @@ impl Punch {
         )
     }
 
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) async fn reflex_probe(&self, to: SocketAddr, wait: Duration) -> Option<SocketAddr> {
+        self.reflex_probe_from(to, wait, None).await
+    }
+
+    pub(crate) async fn reflex_probe_from(
+        &self, to: SocketAddr, wait: Duration, source: Option<IpAddr>,
+    ) -> Option<SocketAddr> {
         let sock = self.socket.as_ref()?;
         let (tx, mut rx) = oneshot::channel();
         let nonce: u64 = {
@@ -288,13 +332,13 @@ impl Punch {
         };
         let _guard = ReflexGuard { sock, nonce };
         let req = ReflexPacket::encode_request(nonce);
-        self.send_raw(to, &req);
+        self.send_raw(to, &req, source);
         let half = (wait / 2).max(Duration::from_millis(20));
         match tokio::time::timeout(half, &mut rx).await {
             Ok(Ok(addr)) => Some(super::canonical(addr)),
             Ok(Err(_)) => None,
             Err(_) => {
-                self.send_raw(to, &req);
+                self.send_raw(to, &req, source);
                 let rem = wait.saturating_sub(half);
                 if rem.is_zero() {
                     return None;
@@ -348,7 +392,7 @@ fn wrap_inner(inner: Arc<dyn AsyncUdpSocket>, uplink: Option<crate::bypass::Phys
         #[cfg(test)]
         aux_spawner: None,
     });
-    Ok((wrapped.clone(), Punch { socket: Some(wrapped), retry_physical: false }))
+    Ok((wrapped.clone(), Punch { socket: Some(wrapped), retry_physical: PhysicalRetry::Off }))
 }
 
 pub(crate) fn wrap_plain(inner: Arc<dyn AsyncUdpSocket>) -> Arc<dyn AsyncUdpSocket> {
@@ -376,7 +420,7 @@ pub(crate) fn wrap_async(
         only_to: Default::default(),
         aux_spawner,
     });
-    (wrapped.clone(), Punch { socket: Some(wrapped), retry_physical: false })
+    (wrapped.clone(), Punch { socket: Some(wrapped), retry_physical: PhysicalRetry::Off })
 }
 
 pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
@@ -401,12 +445,29 @@ pub(crate) fn bind_bypass(
     let runtime =
         quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
     #[cfg(windows)]
-    let inner = split::bind(peer, uplink, &runtime)?;
+    let pool = split::bind(peer, uplink)?;
+    #[cfg(windows)]
+    let inner = pool.clone();
     #[cfg(not(windows))]
     let inner = runtime.wrap_udp_socket(crate::udp::bind_on_uplink(peer, uplink)?)?;
     let (wrapped, punch) = wrap_inner(inner, Some(uplink.clone()))?;
+    #[cfg(windows)]
+    if let Some(socket) = &punch.socket {
+        socket.mux.lock().unwrap().physical = Some(pool);
+    }
     Ok((wrapped, punch, runtime))
 }
 
 #[cfg(any(windows, test))]
 mod split;
+
+
+#[test]
+fn rediscovery_requires_smart_routing_and_respects_opt_out() {
+    use PhysicalRetry::*;
+    assert_eq!(PhysicalRetry::for_system(false, true, true), Off);
+    assert_eq!(PhysicalRetry::for_system(false, false, true), Off);
+    assert_eq!(PhysicalRetry::for_system(true, false, false), Off);
+    assert_eq!(PhysicalRetry::for_system(true, false, true), DetectTun);
+    assert_eq!(PhysicalRetry::for_system(true, true, true), BindAgain);
+}

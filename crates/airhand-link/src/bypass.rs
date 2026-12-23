@@ -366,22 +366,7 @@ fn build_uplink(a: &AdapterInfo) -> PhysicalUplink {
     }
 }
 
-pub(crate) fn select_tun_env(
-    adapters: &[AdapterInfo],
-    default_route_ips: &[IpAddr],
-) -> TunEnvironment {
-    let active_tun = adapters
-        .iter()
-        .find(|a| is_active_tun_adapter(a, default_route_ips));
-    let route_hits_tun = default_route_ips
-        .iter()
-        .copied()
-        .any(is_fake_or_tun_ip);
-    let tun_detected = active_tun.is_some() || route_hits_tun;
-    let tun_iface = active_tun
-        .map(|a| a.name.clone())
-        .or_else(|| route_hits_tun.then(|| "default-route-tun".to_string()));
-
+fn ranked_adapters(adapters: &[AdapterInfo]) -> Vec<&AdapterInfo> {
     let mut physical_cands: Vec<&AdapterInfo> = adapters
         .iter()
         .filter(|a| {
@@ -412,6 +397,69 @@ pub(crate) fn select_tun_env(
         )
     });
 
+    physical_cands
+}
+
+// Give each interface a chance before taking temporary addresses on the same NIC.
+#[cfg(any(windows, test))]
+pub(crate) fn probe_sources(
+    primary: &PhysicalUplink,
+    adapters: &[AdapterInfo],
+) -> Vec<PhysicalUplink> {
+    let mut sources = vec![primary.clone()];
+    let ranked = ranked_adapters(adapters);
+    for a in &ranked {
+        if a.name != primary.iface_name {
+            sources.push(build_uplink(a));
+        }
+    }
+    for a in ranked {
+        for &ip in &a.unicast_ips {
+            if !is_usable_non_link_local(ip) {
+                continue;
+            }
+            let mut up = build_uplink(a);
+            match ip.to_canonical() {
+                IpAddr::V6(ip) => {
+                    up.v6_ip = Some(ip);
+                    up.v4_ip = None;
+                    up.v4_if_index = None;
+                }
+                IpAddr::V4(ip) => {
+                    up.v4_ip = Some(ip);
+                    up.v6_ip = None;
+                    up.v6_if_index = None;
+                }
+            }
+            if !sources.iter().any(|s| {
+                s.iface_name == up.iface_name
+                    && (up.v6_ip.is_some() && up.v6_ip == s.v6_ip
+                        || up.v4_ip.is_some() && up.v4_ip == s.v4_ip)
+            }) {
+                sources.push(up);
+            }
+        }
+    }
+    sources
+}
+
+pub(crate) fn select_tun_env(
+    adapters: &[AdapterInfo],
+    default_route_ips: &[IpAddr],
+) -> TunEnvironment {
+    let active_tun = adapters
+        .iter()
+        .find(|a| is_active_tun_adapter(a, default_route_ips));
+    let route_hits_tun = default_route_ips
+        .iter()
+        .copied()
+        .any(is_fake_or_tun_ip);
+    let tun_detected = active_tun.is_some() || route_hits_tun;
+    let tun_iface = active_tun
+        .map(|a| a.name.clone())
+        .or_else(|| route_hits_tun.then(|| "default-route-tun".to_string()));
+
+    let physical_cands = ranked_adapters(adapters);
     let physical = physical_cands.first().map(|a| build_uplink(a));
     let status = if !tun_detected {
         "none".to_string()
@@ -537,7 +585,7 @@ fn probe_linux_bind_device(iface_name: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn collect_adapters() -> Vec<AdapterInfo> {
+pub(crate) fn collect_adapters() -> Vec<AdapterInfo> {
     use std::ffi::CStr;
     use std::ptr;
     use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
@@ -1170,6 +1218,18 @@ mod tests {
             unicast_ips: ips.iter().map(|s| s.parse().unwrap()).collect(),
             dns_servers: vec![],
         }
+    }
+
+    #[test]
+    fn physical_sources_include_other_nics_before_aliases_and_skip_tun() {
+        let eth = adapter("Ethernet", &["192.168.1.2", "240e::1", "240e::2", "fe80::1"]);
+        let wifi = adapter("Wi-Fi", &["192.168.2.2", "240e::3"]);
+        let tun = adapter("Clash", &["198.18.0.1", "240e::4"]);
+        let sources = probe_sources(&build_uplink(&eth), &[eth, wifi, tun]);
+        assert_eq!(sources.len(), 3);
+        assert_eq!(sources[1].iface_name, "Wi-Fi");
+        assert_eq!(sources[2].v6_ip, Some("240e::2".parse().unwrap()));
+        assert_eq!(sources[2].v4_ip, None);
     }
 
     #[test]

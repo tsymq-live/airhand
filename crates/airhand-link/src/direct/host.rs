@@ -895,7 +895,10 @@ fn spawn_rev_dial(
                 match tokio::time::timeout(DIAL_ATTEMPT_TIMEOUT, connecting).await {
                     Ok(Ok(conn)) => {
                         if let Some(a) = attempt { a.finish(Ok(())); }
-                        debug!(%addr, kind = kind.label(), "host direct QUIC dial succeeded");
+                        if kind == PathKind::PhysicalBypass {
+                            tracing::info!(%addr, local = ?conn.local_ip(), rtt_ms = conn.rtt().as_secs_f64() * 1000.0,
+                                "host physical QUIC handshake completed");
+                        }
                         Ok((kind, conn))
                     }
                     Ok(Err(e)) => {
