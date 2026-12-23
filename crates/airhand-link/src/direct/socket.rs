@@ -205,31 +205,35 @@ impl Drop for ReflexGuard<'_> {
 }
 
 #[derive(Clone, Debug)]
-pub struct Punch(Option<Arc<PunchSocket>>);
+pub struct Punch {
+    socket: Option<Arc<PunchSocket>>,
+    // The system socket can still request recovery if the first NIC bind failed.
+    pub(crate) retry_physical: bool,
+}
 
 impl Punch {
     pub(crate) fn noop() -> Self {
-        Self(None)
+        Self { socket: None, retry_physical: false }
     }
 
     pub(crate) fn is_active(&self) -> bool {
-        self.0.is_some()
+        self.socket.is_some()
     }
 
     pub(crate) fn uplink(&self) -> Option<&crate::bypass::PhysicalUplink> {
-        self.0.as_ref().and_then(|s| s.uplink.as_ref())
+        self.socket.as_ref().and_then(|s| s.uplink.as_ref())
     }
 
     pub(crate) fn local_addr(&self) -> io::Result<SocketAddr> {
         let sock = self
-            .0
+            .socket
             .as_ref()
             .ok_or_else(|| io::Error::other("punch socket inactive"))?;
         sock.local_addr()
     }
 
     pub(crate) fn send_raw(&self, to: SocketAddr, contents: &[u8]) {
-        let Some(sock) = &self.0 else {
+        let Some(sock) = &self.socket else {
             return;
         };
         let to = match (to, sock.local_addr()) {
@@ -255,20 +259,20 @@ impl Punch {
 
     pub(crate) fn register(&self, token: [u8; 16]) -> (mpsc::Receiver<PunchEvent>, PunchGuard) {
         let (tx, rx) = mpsc::channel(PUNCH_EVENT_QUEUE);
-        if let Some(sock) = &self.0 {
+        if let Some(sock) = &self.socket {
             sock.mux.lock().unwrap().tokens.insert(token, tx);
         }
         (
             rx,
             PunchGuard {
-                sock: self.0.clone(),
+                sock: self.socket.clone(),
                 token,
             },
         )
     }
 
     pub(crate) async fn reflex_probe(&self, to: SocketAddr, wait: Duration) -> Option<SocketAddr> {
-        let sock = self.0.as_ref()?;
+        let sock = self.socket.as_ref()?;
         let (tx, mut rx) = oneshot::channel();
         let nonce: u64 = {
             let mut mux = sock.mux.lock().unwrap();
@@ -306,12 +310,12 @@ impl Punch {
 
     #[cfg(test)]
     pub(crate) fn aux_spawner(&self) -> Option<Arc<dyn AuxSpawner>> {
-        self.0.as_ref().and_then(|s| s.aux_spawner.clone())
+        self.socket.as_ref().and_then(|s| s.aux_spawner.clone())
     }
 
     #[cfg(feature = "test-hooks")]
     pub fn only_to(&self, addr: Option<SocketAddr>) {
-        if let Some(sock) = &self.0 {
+        if let Some(sock) = &self.socket {
             *sock.only_to.lock().unwrap() = addr;
         }
     }
@@ -344,7 +348,7 @@ fn wrap_inner(inner: Arc<dyn AsyncUdpSocket>, uplink: Option<crate::bypass::Phys
         #[cfg(test)]
         aux_spawner: None,
     });
-    Ok((wrapped.clone(), Punch(Some(wrapped))))
+    Ok((wrapped.clone(), Punch { socket: Some(wrapped), retry_physical: false }))
 }
 
 pub(crate) fn wrap_plain(inner: Arc<dyn AsyncUdpSocket>) -> Arc<dyn AsyncUdpSocket> {
@@ -372,7 +376,7 @@ pub(crate) fn wrap_async(
         only_to: Default::default(),
         aux_spawner,
     });
-    (wrapped.clone(), Punch(Some(wrapped)))
+    (wrapped.clone(), Punch { socket: Some(wrapped), retry_physical: false })
 }
 
 pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {

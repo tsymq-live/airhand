@@ -4,6 +4,7 @@ pub mod hint;
 pub mod host;
 mod interfaces;
 mod nat;
+mod recovery;
 #[cfg(test)]
 mod nat_tests;
 pub(crate) mod portmap;

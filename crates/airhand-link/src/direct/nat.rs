@@ -101,8 +101,9 @@ pub(crate) async fn probe_nat(
     fallback_observed: SocketAddr,
     reflectors: &[SocketAddr],
     port_mapped: Option<SocketAddr>,
+    round: u32,
 ) -> NatProfile {
-    probe_socket(punch, fallback_observed, reflectors, port_mapped, true).await
+    probe_socket(punch, fallback_observed, reflectors, port_mapped, true, round).await
 }
 
 // Only the signaling socket owns the server-observed fallback mapping.
@@ -112,6 +113,7 @@ pub(super) async fn probe_socket(
     reflectors: &[SocketAddr],
     port_mapped: Option<SocketAddr>,
     signaling: bool,
+    round: u32,
 ) -> NatProfile {
     let fallback = super::canonical(fallback_observed);
     let port_mapped = port_mapped.map(super::canonical);
@@ -142,6 +144,22 @@ pub(super) async fn probe_socket(
         probe_list(punch, &v6_targets),
     );
 
+    for (family, targets, results) in [
+        ("IPv4", &v4_targets, &v4_results),
+        ("IPv6", &v6_targets, &v6_results),
+    ] {
+        let status = if results.iter().any(Option::is_some) {
+            "mapped"
+        } else if targets.is_empty() {
+            "no compatible reflector"
+        } else {
+            "no reflector response"
+        };
+        if punch.uplink().is_some() {
+            tracing::info!(round, family, ?local, signaling, status, targets=targets.len(),
+                "physical NAT probe");
+        }
+    }
     let v4_samples: Vec<(SocketAddr, SocketAddr)> = v4_targets
         .into_iter()
         .zip(v4_results)
@@ -154,7 +172,7 @@ pub(super) async fn probe_socket(
         .collect();
 
     tracing::info!(
-        path = if punch.uplink().is_some() { "physical_bypass" } else { "system" },
+        round, path = if punch.uplink().is_some() { "physical_bypass" } else { "system" },
         ?local, signaling,
         v4 = ?v4_samples.first().map(|s| s.1),
         v6 = ?v6_samples.first().map(|s| s.1),
@@ -464,7 +482,7 @@ mod tests {
             "0.0.0.0:40000".parse().unwrap(),
             Box::new(|_, _| "203.0.113.20:51111".parse().unwrap()),
         );
-        let profile = probe_nat(&cone_punch, fallback, &[r1, r2, r3], None).await;
+        let profile = probe_nat(&cone_punch, fallback, &[r1, r2, r3], None, 1).await;
         assert_eq!(profile.kind, NatKind::Cone);
         assert_eq!(profile.observed_v4, Some("203.0.113.20:51111".parse().unwrap()));
 
@@ -479,7 +497,7 @@ mod tests {
                 SocketAddr::new(Ipv4Addr::new(203, 0, 113, 30).into(), *port)
             }),
         );
-        let profile = probe_nat(&seq_punch, fallback, &[r1, r2, r3], None).await;
+        let profile = probe_nat(&seq_punch, fallback, &[r1, r2, r3], None, 1).await;
         assert_eq!(profile.kind, NatKind::SymmetricSeq(2));
 
         // Random symmetric NAT (large inconsistent jumps).
@@ -495,7 +513,7 @@ mod tests {
                 SocketAddr::new(Ipv4Addr::new(203, 0, 113, 40).into(), p)
             }),
         );
-        let profile = probe_nat(&rand_punch, fallback, &[r1, r2, r3], None).await;
+        let profile = probe_nat(&rand_punch, fallback, &[r1, r2, r3], None, 1).await;
         assert_eq!(profile.kind, NatKind::SymmetricRand);
 
         // Open host with public local address matching all mapped samples.
@@ -504,7 +522,7 @@ mod tests {
             public_local,
             Box::new(move |_, _| public_local),
         );
-        let profile = probe_nat(&open_punch, public_local, &[r1, r2], None).await;
+        let profile = probe_nat(&open_punch, public_local, &[r1, r2], None, 1).await;
         assert_eq!(profile.kind, NatKind::Open);
 
         // Fallback when only 1 reflector or no reflectors respond.
@@ -512,9 +530,9 @@ mod tests {
             "0.0.0.0:40003".parse().unwrap(),
             Box::new(|_, _| "203.0.113.50:55555".parse().unwrap()),
         );
-        let alt = probe_socket(&unknown_punch, fallback, &[], None, false).await;
+        let alt = probe_socket(&unknown_punch, fallback, &[], None, false, 1).await;
         assert!(alt.observed_v4.is_none() && alt.observed_v6.is_none());
-        let profile = probe_nat(&unknown_punch, fallback, &[], None).await;
+        let profile = probe_nat(&unknown_punch, fallback, &[], None, 1).await;
         assert_eq!(profile.kind, NatKind::Unknown);
         assert_eq!(profile.primary_observed, fallback);
     }

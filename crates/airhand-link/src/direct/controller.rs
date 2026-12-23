@@ -312,7 +312,7 @@ async fn gather_ctrl_nat_and_candidates(
 
     let refl_primary = reflectors_for(primary_kind, reflectors, bypass_reflectors);
     let primary_fut = async {
-        let nat = probe_nat(punch, observed, &refl_primary, primary_pm).await;
+        let nat = probe_nat(punch, observed, &refl_primary, primary_pm, round).await;
         let cands = candidates(endpoint, relay, &nat, round, punch.uplink()).await;
         (nat, cands)
     };
@@ -320,7 +320,7 @@ async fn gather_ctrl_nat_and_candidates(
     if let Some(alt_tr) = alt {
         let refl_alt = reflectors_for(alt_tr.kind, reflectors, bypass_reflectors);
         let alt_fut = async {
-            let nat = super::nat::probe_socket(&alt_tr.punch, observed, &refl_alt, alt_pm, false).await;
+            let nat = super::nat::probe_socket(&alt_tr.punch, observed, &refl_alt, alt_pm, false, round).await;
             let cands =
                 candidates(&alt_tr.endpoint, relay, &nat, round, alt_tr.punch.uplink()).await;
             (nat, cands)
@@ -397,23 +397,33 @@ pub(crate) async fn run(s: Session) {
         last_round = offer.round;
         last_offer_at = Some(Instant::now());
 
+        let fresh = if super::recovery::refresh_due(offer.round, true) {
+            super::recovery::refresh(&punch, alt.as_ref(), cert, offer.round, "controller").await
+        } else {
+            None
+        };
+        let _listener = fresh.as_ref().map(|tr| OwnedTask(tokio::spawn(
+            hub.clone().accept_on(tr.endpoint.clone(), tr.kind)
+        )));
+        let initial_alt = fresh.as_ref().or(alt.as_ref());
+        let mapper = if fresh.is_some() { PortMapper::disabled() } else { portmap.clone() };
         let initial_hint = direct_hints.load(&peer_key);
 
         let (primary_nat, alt_nat, ours) = gather_ctrl_nat_and_candidates(
             &endpoint,
             &punch,
             primary_kind,
-            alt.as_ref(),
+            initial_alt,
             paths.relay(),
             &reflectors,
             &bypass_reflectors,
-            &portmap,
+            &mapper,
             observed,
             offer.round,
         )
         .await;
 
-        let alt_kind = alt.as_ref().map(|a| a.kind);
+        let alt_kind = initial_alt.map(|a| a.kind);
         let effective_nat = select_effective_nat(primary_kind, &primary_nat, alt_kind, alt_nat.as_ref());
         let display_observed = select_display_observed(primary_kind, &primary_nat, alt_kind, alt_nat.as_ref());
 
@@ -437,7 +447,7 @@ pub(crate) async fn run(s: Session) {
 
         let token = derive_token(&offer.cert, &cert.fingerprint, offer.round);
         let (punch_rx, _punch_guard) = punch.register(token);
-        let (alt_punch_rx, _alt_punch_guard) = match alt.as_ref() {
+        let (alt_punch_rx, _alt_punch_guard) = match initial_alt {
             Some(a) => {
                 let (rx, guard) = a.punch.register(token);
                 (Some(rx), Some(guard))
@@ -475,7 +485,7 @@ pub(crate) async fn run(s: Session) {
                 &endpoint,
                 &punch,
                 primary_kind,
-                alt.as_ref(),
+                initial_alt,
                 cert,
                 &offer,
                 effective_nat,
@@ -1056,22 +1066,35 @@ pub(crate) async fn run(s: Session) {
                 let up_hint = direct_hints.load(&peer_key);
 
                 let mut next_offer: Option<DirectOffer> = None;
+                let degraded = [primary_slot.as_ref(), secondary_slot.as_ref()]
+                    .into_iter().flatten().all(|slot| slot.win.kind == PathKind::System
+                        || super::select::connection_score(&slot.win.conn) >= super::recovery::HIGH_COST_MS);
                 let upgrade_out = {
                     let upgrade_fut = async {
+                        let fresh = if super::recovery::refresh_due(up_offer.round, degraded) {
+                            super::recovery::refresh(&punch, alt.as_ref(), cert, up_offer.round, "controller").await
+                        } else {
+                            None
+                        };
+                        let _listener = fresh.as_ref().map(|tr| OwnedTask(tokio::spawn(
+                            hub.clone().accept_on(tr.endpoint.clone(), tr.kind)
+                        )));
+                        let alt = fresh.as_ref().or(alt.as_ref());
+                        let mapper = if fresh.is_some() { PortMapper::disabled() } else { portmap.clone() };
                         let (p_nat, a_nat, up_ours) = gather_ctrl_nat_and_candidates(
                             &endpoint,
                             &punch,
                             primary_kind,
-                            alt.as_ref(),
+                            alt,
                             paths.relay(),
                             &reflectors,
                             &bypass_reflectors,
-                            &portmap,
+                            &mapper,
                             observed,
                             up_offer.round,
                         )
                         .await;
-                        let alt_kind = alt.as_ref().map(|a| a.kind);
+                        let alt_kind = alt.map(|a| a.kind);
                         let eff_nat = select_effective_nat(primary_kind, &p_nat, alt_kind, a_nat.as_ref());
                         let disp_obs = select_display_observed(primary_kind, &p_nat, alt_kind, a_nat.as_ref());
                         {
@@ -1095,7 +1118,7 @@ pub(crate) async fn run(s: Session) {
                         let token =
                             derive_token(&up_offer.cert, &cert.fingerprint, up_offer.round);
                         let (punch_rx, _punch_guard) = punch.register(token);
-                        let (alt_punch_rx, _alt_punch_guard) = match alt.as_ref() {
+                        let (alt_punch_rx, _alt_punch_guard) = match alt {
                             Some(a) => {
                                 let (rx, guard) = a.punch.register(token);
                                 (Some(rx), Some(guard))
@@ -1121,7 +1144,7 @@ pub(crate) async fn run(s: Session) {
                             &endpoint,
                             &punch,
                             primary_kind,
-                            alt.as_ref(),
+                            alt,
                             cert,
                             &up_offer,
                             eff_nat,
@@ -1489,7 +1512,7 @@ struct SlotView {
     kind: PathKind,
     score_ms: f64,
     rx_bytes: u64,
-    ip: IpAddr,
+    peer: SocketAddr,
 }
 
 impl SlotView {
@@ -1498,7 +1521,7 @@ impl SlotView {
             kind: slot.win.kind,
             score_ms: super::select::connection_score(&slot.win.conn),
             rx_bytes: slot.win.conn.stats().udp_rx.bytes,
-            ip: canonical(slot.win.conn.remote_address()).ip(),
+            peer: canonical(slot.win.conn.remote_address()),
         }
     }
 
@@ -1507,13 +1530,13 @@ impl SlotView {
             kind: win.kind,
             score_ms: super::select::connection_score(&win.conn),
             rx_bytes: win.conn.stats().udp_rx.bytes,
-            ip: canonical(win.conn.remote_address()).ip(),
+            peer: canonical(win.conn.remote_address()),
         }
     }
 }
 
 fn is_view_diverse(a: SlotView, b: SlotView) -> bool {
-    a.kind != b.kind || !same_network_endpoint(a.ip, b.ip)
+    a.kind != b.kind || !same_network_endpoint(a.peer.ip(), b.peer.ip())
 }
 
 fn pick_worse_slot_view(a: SlotView, b: SlotView) -> Via {
@@ -1541,6 +1564,12 @@ fn pick_upgrade_slot_view(
     primary: Option<SlotView>,
     secondary: Option<SlotView>,
 ) -> Option<Via> {
+    // A second QUIC connection over the same endpoint is not a standby.
+    if [primary, secondary].into_iter().flatten().any(|live|
+        super::recovery::duplicate(live.kind, live.peer, cand.kind, cand.peer)
+    ) {
+        return None;
+    }
     // Compare the measured costs even for the same interface/IP. Two NAT mappings
     // on one interface can have very different routes. Keep a small churn margin.
     let improves = |old: SlotView| cand.score_ms + super::select::back_margin(cand.score_ms) < old.score_ms;
@@ -1743,6 +1772,7 @@ async fn connect_round(
     let mut dialed_counts = [0usize; 2];
     let mut aux_scheduled: HashSet<(DialSlot, SocketAddr)> = HashSet::new();
     let mut aux_counts = [0usize; 2];
+    let report = super::recovery::DialReport::new(offer.round, "controller");
     let mut attempts: JoinSet<Result<(PathKind, Connection)>> = JoinSet::new();
     let mut aux_fallbacks: JoinSet<(DialSlot, SocketAddr)> = JoinSet::new();
 
@@ -1755,6 +1785,7 @@ async fn connect_round(
         if prefer_alt_first {
             if let Some(alt_tr) = alt {
                 spawn_dial(
+                    &report,
                     &alt_tr.endpoint,
                     alt_tr.kind,
                     DialSlot::Alt,
@@ -1769,6 +1800,7 @@ async fn connect_round(
             }
         }
         spawn_dial(
+            &report,
             endpoint,
             primary_kind,
             DialSlot::Primary,
@@ -1783,6 +1815,7 @@ async fn connect_round(
         if !prefer_alt_first {
             if let Some(alt_tr) = alt {
                 spawn_dial(
+                    &report,
                     &alt_tr.endpoint,
                     alt_tr.kind,
                     DialSlot::Alt,
@@ -1935,6 +1968,7 @@ async fn connect_round(
                     wan_done = true;
                     for &addr in &punch_targets {
                         spawn_dial(
+                            &report,
                             endpoint,
                             primary_kind,
                             DialSlot::Primary,
@@ -1948,6 +1982,7 @@ async fn connect_round(
                         );
                         if let Some(alt_tr) = alt {
                             spawn_dial(
+                                &report,
                                 &alt_tr.endpoint,
                                 alt_tr.kind,
                                 DialSlot::Alt,
@@ -2002,6 +2037,7 @@ async fn connect_round(
                             let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
                             punch.send_punch(from, &pong);
                             spawn_dial(
+                                &report,
                                 endpoint,
                                 primary_kind,
                                 DialSlot::Primary,
@@ -2019,6 +2055,7 @@ async fn connect_round(
                                 ready_targets.insert(from);
                             }
                             spawn_dial(
+                                &report,
                                 endpoint,
                                 primary_kind,
                                 DialSlot::Primary,
@@ -2075,6 +2112,7 @@ async fn connect_round(
                                 let pong = PunchPacket::pong(token, ev.pkt.nonce, from);
                                 alt_tr.punch.send_punch(from, &pong);
                                 spawn_dial(
+                                    &report,
                                     &alt_tr.endpoint,
                                     alt_tr.kind,
                                     DialSlot::Alt,
@@ -2092,6 +2130,7 @@ async fn connect_round(
                                     ready_targets.insert(from);
                                 }
                                 spawn_dial(
+                                    &report,
                                     &alt_tr.endpoint,
                                     alt_tr.kind,
                                     DialSlot::Alt,
@@ -2126,6 +2165,7 @@ async fn connect_round(
                         match slot {
                             DialSlot::Primary => {
                                 spawn_dial(
+                                    &report,
                                     endpoint,
                                     primary_kind,
                                     DialSlot::Primary,
@@ -2141,6 +2181,7 @@ async fn connect_round(
                             DialSlot::Alt => {
                                 if let Some(alt_tr) = alt {
                                     spawn_dial(
+                                        &report,
                                         &alt_tr.endpoint,
                                         alt_tr.kind,
                                         DialSlot::Alt,
@@ -2308,6 +2349,14 @@ async fn connect_round(
     );
 
     let mut rest: Vec<DialWin> = winners.into_iter().collect();
+    // Don't attach the provisional socket twice when a later handshake to
+    // the very same peer happens to measure slightly faster.
+    if let Some(i) = rest.iter().position(|w| {
+        Some(w.conn.stable_id()) == provisional_id &&
+            super::recovery::duplicate(w.kind, w.conn.remote_address(), rest[0].kind, rest[0].conn.remote_address())
+    }) {
+        rest.swap(0, i);
+    }
     let primary = rest.remove(0);
     let rest_meta: Vec<(PathKind, SocketAddr)> = rest
         .iter()
@@ -2347,6 +2396,7 @@ fn select_secondary_pos(
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_dial(
+    report: &Arc<super::recovery::DialReport>,
     endpoint: &Endpoint,
     kind: PathKind,
     slot: DialSlot,
@@ -2387,19 +2437,23 @@ fn spawn_dial(
         dialed_counts[slot_idx] += 1;
     }
 
+    let attempt = report.attempt(kind, addr);
     match endpoint.connect_with(config.clone(), addr, SERVER_NAME) {
         Ok(connecting) => {
             attempts.spawn(async move {
                 match tokio::time::timeout(DIAL_ATTEMPT_TIMEOUT, connecting).await {
                     Ok(Ok(conn)) => {
+                        if let Some(a) = attempt { a.finish(Ok(())); }
                         debug!(%addr, kind = kind.label(), "controller direct QUIC dial succeeded");
                         Ok((kind, conn))
                     }
                     Ok(Err(e)) => {
+                        if let Some(a) = attempt { a.finish(Err(Some(e.to_string()))); }
                         debug!(%addr, kind = kind.label(), "direct QUIC dial failed: {e:#}");
                         Err(e.into())
                     }
                     Err(_) => {
+                        if let Some(a) = attempt { a.finish(Err(None)); }
                         debug!(%addr, kind = kind.label(), "direct QUIC dial timed out");
                         Err(anyhow::anyhow!("dial attempt timed out"))
                     }
@@ -2407,6 +2461,7 @@ fn spawn_dial(
             });
         }
         Err(e) => {
+            if let Some(a) = attempt { a.finish(Err(Some(e.to_string()))); }
             debug!(%addr, kind = kind.label(), "skipping unusable direct candidate: {e:#}");
         }
     }
@@ -2477,11 +2532,16 @@ mod tests {
             kind: PathKind::System,
             score_ms: 32.0,
             rx_bytes: 100,
-            ip: "192.0.2.1".parse().unwrap(),
+            peer: "192.0.2.1:45797".parse().unwrap(),
         };
         let faster = SlotView { score_ms: 15.0, ..system };
         let slow = SlotView { kind: PathKind::PhysicalBypass, score_ms: 400.0, ..system };
-        assert_eq!(pick_upgrade_slot_view(faster, Some(system), None), Some(Via::DirectAlt));
+        assert_eq!(pick_upgrade_slot_view(faster, Some(system), None), None);
+        assert_eq!(pick_upgrade_slot_view(faster, None, Some(system)), None);
+        let mapped = SlotView { peer: "[::ffff:192.0.2.1]:45797".parse().unwrap(), ..faster };
+        assert_eq!(pick_upgrade_slot_view(mapped, Some(system), Some(slow)), None);
+        let other = SlotView { peer: "192.0.2.1:45798".parse().unwrap(), ..faster };
+        assert_eq!(pick_upgrade_slot_view(other, Some(system), None), Some(Via::DirectAlt));
         assert_eq!(pick_upgrade_slot_view(slow, Some(system), Some(faster)), None);
     }
 
@@ -2491,13 +2551,13 @@ mod tests {
             kind: PathKind::System,
             score_ms: 289.0,
             rx_bytes: 50_000,
-            ip: IpAddr::V4(Ipv4Addr::new(116, 207, 111, 111)),
+            peer: (Ipv4Addr::new(116, 207, 111, 111), 4433).into(),
         };
         let slow_bypass_slot = SlotView {
             kind: PathKind::PhysicalBypass,
             score_ms: 707.0,
             rx_bytes: 1_000,
-            ip: IpAddr::V4(Ipv4Addr::new(111, 91, 17, 91)),
+            peer: (Ipv4Addr::new(111, 91, 17, 91), 4433).into(),
         };
         assert_eq!(
             pick_worse_slot_view(sys_slot, slow_bypass_slot),
@@ -2508,7 +2568,7 @@ mod tests {
             kind: PathKind::PhysicalBypass,
             score_ms: 15.0,
             rx_bytes: 0,
-            ip: IpAddr::V4(Ipv4Addr::new(116, 207, 111, 111)),
+            peer: (Ipv4Addr::new(116, 207, 111, 111), 4433).into(),
         };
         assert_eq!(
             pick_upgrade_slot_view(fast_bypass, Some(sys_slot), Some(slow_bypass_slot)),
@@ -2523,7 +2583,7 @@ mod tests {
             kind: PathKind::PhysicalBypass,
             score_ms: 700.0,
             rx_bytes: 0,
-            ip: IpAddr::V4(Ipv4Addr::new(111, 91, 17, 91)),
+            peer: (Ipv4Addr::new(111, 91, 17, 91), 4433).into(),
         };
         assert_eq!(
             pick_upgrade_slot_view(redundant_slow_bypass, Some(sys_slot), Some(fast_bypass)),

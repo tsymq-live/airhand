@@ -51,7 +51,7 @@ const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
 const RETRY_AFTER_FAILURE: [Duration; 2] = [Duration::from_secs(4), Duration::from_secs(12)];
 const TOPOLOGY_CHECK_EVERY: Duration = Duration::from_secs(20);
 const TOPOLOGY_RETRY_AFTER: Duration = Duration::from_secs(120);
-const UPGRADE_HIGH_RTT_MS: f64 = 150.0;
+use super::recovery::HIGH_COST_MS as UPGRADE_HIGH_RTT_MS;
 #[cfg(not(test))]
 const UPGRADE_BACKOFF: [Duration; 4] = [
     Duration::from_secs(6),
@@ -79,9 +79,9 @@ pub struct DirectHub {
     primary_kind: PathKind,
     alt: Option<DirectTransport>,
     relay: Connection,
-    cert: Cert,
-    state: Mutex<HubState>,
-    expected: Notify,
+    cert: Arc<Cert>,
+    state: Arc<Mutex<HubState>>,
+    expected: Arc<Notify>,
     reflectors: Mutex<Vec<SocketAddr>>,
     bypass_reflectors: Mutex<Vec<SocketAddr>>,
     portmap: Arc<PortMapper>,
@@ -170,9 +170,9 @@ impl DirectHub {
             primary_kind,
             alt: alt.clone(),
             relay: relay.clone(),
-            cert,
-            state: Mutex::default(),
-            expected: Notify::new(),
+            cert: Arc::new(cert),
+            state: Arc::default(),
+            expected: Arc::default(),
             reflectors: Mutex::new(initial_reflectors),
             bypass_reflectors: Mutex::new(initial_bypass_reflectors),
             portmap,
@@ -192,6 +192,35 @@ impl DirectHub {
             }
         }));
         Ok((hub, task))
+    }
+
+    // Keep the signaling endpoint and its accept loop intact. Share the
+    // authenticated rendezvous with a listener owned only by this round.
+    async fn recovery_round(self: &Arc<Self>, round: u32, degraded: bool) -> (Arc<Self>, Option<OwnedTask<()>>) {
+        if !super::recovery::refresh_due(round, degraded) {
+            return (self.clone(), None);
+        }
+        let Some(fresh) = super::recovery::refresh(
+            &self.punch, self.alt_endpoint(), &self.cert, round, "host",
+        ).await else {
+            return (self.clone(), None);
+        };
+        let listener = OwnedTask(tokio::spawn(self.clone().accept_on(fresh.endpoint.clone(), fresh.kind)));
+        let hub = Self {
+            endpoint: self.endpoint.clone(),
+            punch: self.punch.clone(),
+            primary_kind: self.primary_kind,
+            alt: Some(fresh),
+            relay: self.relay.clone(),
+            cert: self.cert.clone(),
+            state: self.state.clone(),
+            expected: self.expected.clone(),
+            reflectors: Mutex::new(self.reflectors_for(PathKind::System)),
+            bypass_reflectors: Mutex::new(self.reflectors_for(PathKind::PhysicalBypass)),
+            portmap: PortMapper::disabled(),
+            direct_hints: Mutex::new(self.direct_hints()),
+        };
+        (Arc::new(hub), Some(listener))
     }
 
     pub fn set_direct_hints(&self, store: Arc<dyn DirectPathStore>) {
@@ -446,7 +475,7 @@ async fn gather_host_nat_and_candidates(
 
     let refl_primary = hub.reflectors_for(hub.primary_kind);
     let primary_fut = async {
-        let nat = probe_nat(&hub.punch, observed, &refl_primary, primary_pm).await;
+        let nat = probe_nat(&hub.punch, observed, &refl_primary, primary_pm, round).await;
         let cands = candidates(&hub.endpoint, &hub.relay, &nat, round, hub.punch.uplink()).await;
         (nat, cands)
     };
@@ -454,7 +483,7 @@ async fn gather_host_nat_and_candidates(
     if let Some(alt) = hub.alt_endpoint() {
         let refl_alt = hub.reflectors_for(alt.kind);
         let alt_fut = async {
-            let nat = super::nat::probe_socket(&alt.punch, observed, &refl_alt, alt_pm, false).await;
+            let nat = super::nat::probe_socket(&alt.punch, observed, &refl_alt, alt_pm, false, round).await;
             let cands =
                 candidates(&alt.endpoint, &hub.relay, &nat, round, alt.punch.uplink()).await;
             (nat, cands)
@@ -487,7 +516,7 @@ pub(crate) async fn run(mut s: Session) {
 
     loop {
         round += 1;
-        let hub = s.link.hub.clone();
+        let (hub, _listener) = s.link.hub.recovery_round(round, failures > 0).await;
         let (primary_nat, alt_nat, ours) =
             gather_host_nat_and_candidates(&hub, s.link.observed, round).await;
         let alt_kind = hub.alt_endpoint().map(|a| a.kind);
@@ -647,7 +676,7 @@ pub(crate) async fn run(mut s: Session) {
             let current_pm = hub.portmap.external_global();
             let refl_primary = hub.reflectors_for(hub.primary_kind);
             let current_nat =
-                probe_nat(&hub.punch, s.link.observed, &refl_primary, current_pm).await;
+                probe_nat(&hub.punch, s.link.observed, &refl_primary, current_pm, round).await;
             let current_sig = (
                 current_nat.kind,
                 current_nat.observed_v4,
@@ -788,7 +817,20 @@ struct ActiveSlot {
     _aux_ep: Option<Endpoint>,
 }
 
+fn already_attached(
+    primary: &Option<ActiveSlot>,
+    alt: &Option<ActiveSlot>,
+    kind: PathKind,
+    peer: SocketAddr,
+) -> bool {
+    [primary, alt].into_iter().flatten().any(|slot| {
+        slot.conn.close_reason().is_none()
+            && super::recovery::duplicate(slot.kind, slot.conn.remote_address(), kind, peer)
+    })
+}
+
 fn spawn_rev_dial(
+    report: &Arc<super::recovery::DialReport>,
     hub: &DirectHub,
     slot: RevSlot,
     config: &quinn::ClientConfig,
@@ -835,19 +877,23 @@ fn spawn_rev_dial(
         dialed_counts[slot_idx] += 1;
     }
 
+    let attempt = report.attempt(kind, addr);
     match ep.connect_with(config.clone(), addr, SERVER_NAME) {
         Ok(connecting) => {
             attempts.spawn(async move {
                 match tokio::time::timeout(DIAL_ATTEMPT_TIMEOUT, connecting).await {
                     Ok(Ok(conn)) => {
+                        if let Some(a) = attempt { a.finish(Ok(())); }
                         debug!(%addr, kind = kind.label(), "host direct QUIC dial succeeded");
                         Ok((kind, conn))
                     }
                     Ok(Err(e)) => {
+                        if let Some(a) = attempt { a.finish(Err(Some(e.to_string()))); }
                         debug!(%addr, kind = kind.label(), "host reverse QUIC dial failed: {e:#}");
                         Err(e.into())
                     }
                     Err(_) => {
+                        if let Some(a) = attempt { a.finish(Err(None)); }
                         debug!(%addr, kind = kind.label(), "host reverse QUIC dial timed out");
                         Err(anyhow::anyhow!("reverse dial attempt timed out"))
                     }
@@ -855,6 +901,7 @@ fn spawn_rev_dial(
             });
         }
         Err(e) => {
+            if let Some(a) = attempt { a.finish(Err(Some(e.to_string()))); }
             debug!(%addr, kind = kind.label(), "skipping unusable reverse dial candidate: {e:#}");
         }
     }
@@ -992,6 +1039,7 @@ async fn establish(
                 let mut dialed = HashSet::new();
                 let mut punch_redialed = HashSet::new();
                 let mut dialed_counts = [0usize; 2];
+                let report = super::recovery::DialReport::new(round, "host");
                 let mut rev_attempts: JoinSet<Result<(PathKind, Connection)>> = JoinSet::new();
                 let mut req_open = true;
                 loop {
@@ -1003,6 +1051,7 @@ async fn establish(
                             match req {
                                 Some((slot, addr, is_punch)) => {
                                     spawn_rev_dial(
+                                        &report,
                                         &hub_rev,
                                         slot,
                                         &client_cfg,
@@ -1660,6 +1709,11 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                 if let Ok(Some((conn2, kind2, is_rev2, is_bday2, first2, aux_ep2))) = res {
                     let conn2_id = conn2.stable_id();
                     pending_conns.retain(|c| c.stable_id() != conn2_id);
+                    if already_attached(&primary_slot, &alt_slot, kind2, conn2.remote_address()) {
+                        debug!(peer = %conn2.remote_address(), "ignored duplicate standby endpoint");
+                        conn2.close(0u32.into(), b"duplicate endpoint");
+                        continue;
+                    }
                     let via2 = if alt_slot.is_none() {
                         Via::DirectAlt
                     } else if primary_slot.is_none() {
@@ -1773,7 +1827,8 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                 let missing_pair = s.link.hub.alt_endpoint().is_some()
                     && !matches!((&primary_slot, &alt_slot), (Some(p), Some(a)) if p.kind != a.kind);
                 let best_score = best_direct_score(&sel, primary_slot.as_ref(), alt_slot.as_ref());
-                if missing_pair || best_score.is_none_or(|cost| cost >= UPGRADE_HIGH_RTT_MS) {
+                let degraded = best_score.is_none_or(|cost| cost >= UPGRADE_HIGH_RTT_MS);
+                if missing_pair || degraded {
                     debug!(session_id = s.session_id, missing_pair, ?best_score, "retrying direct path exploration");
                     *round += 1;
                     let up_round = *round;
@@ -1789,6 +1844,7 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                     let out = s.out.clone();
                     let debug = s.debug.clone();
                     _upgrade_task = Some(OwnedTask(tokio::spawn(async move {
+                        let (hub, _listener) = hub.recovery_round(up_round, degraded || missing_pair).await;
                         let (p_nat, a_nat, up_ours) =
                             gather_host_nat_and_candidates(&hub, observed, up_round).await;
                         let alt_kind = hub.alt_endpoint().map(|a| a.kind);
@@ -1888,6 +1944,9 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                             Some(via)
                         }
                     };
+                    let target_via = target_via.filter(|_| !already_attached(
+                        &primary_slot, &alt_slot, est_up.kind, est_up.conn.remote_address(),
+                    ));
                     if let Some(via) = target_via {
                         match open_lane(&est_up.conn, s.session_id, SessionLane::Control).await {
                             Ok(send) => {
@@ -2030,9 +2089,11 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                 } else {
                     upgrade_step = (upgrade_step + 1).min(UPGRADE_BACKOFF.len() - 1);
                 }
-                upgrade_timer
-                    .as_mut()
-                    .reset(Instant::now() + UPGRADE_BACKOFF[upgrade_step]);
+                let slow = best_direct_score(&sel, primary_slot.as_ref(), alt_slot.as_ref())
+                    .is_none_or(|cost| cost >= UPGRADE_HIGH_RTT_MS);
+                let delay = UPGRADE_BACKOFF[upgrade_step];
+                let delay = if slow { delay.min(Duration::from_secs(30)) } else { delay };
+                upgrade_timer.as_mut().reset(Instant::now() + delay);
                 None
             }
             _ = tick.tick() => {
