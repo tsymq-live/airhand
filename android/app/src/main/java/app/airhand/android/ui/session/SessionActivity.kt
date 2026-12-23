@@ -14,6 +14,7 @@ import android.view.WindowManager
 import android.widget.Toast
 import app.airhand.android.ui.AirhandActivity
 import androidx.activity.compose.setContent
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut

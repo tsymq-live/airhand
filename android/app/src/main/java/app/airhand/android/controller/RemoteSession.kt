@@ -567,6 +567,8 @@ class RemoteSession(
                     onConnected(h, ok)
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
+                    // 重连的 Hello 早于新画面。不能因为上一条连接有过视频就重新接管系统快捷键。
+                    videoSize.value = null
                     mic.stop(reset = true)
                     hostMute.value = null
                     lastSentVirtualRes = null

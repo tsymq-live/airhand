@@ -6,12 +6,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ImeBypassTest {
-    private val b = ImeBypass()
+    private val b = ShortcutKeys()
 
     private fun down(keyCode: Int, shortcut: Boolean, repeatCount: Int = 0): Boolean =
         b.early(keyCode, true, shortcut).also { if (it) b.sent(keyCode, repeatCount) }
 
-    private fun up(keyCode: Int): Boolean = b.early(keyCode, false, false)
+    private fun up(keyCode: Int): Boolean = b.handle(1, keyCode, KeyEvent.ACTION_UP, 0, 0, system = false) { true }
 
     @Test
     fun ctrlCGoesFirstEvenWhenCtrlIsReleasedFirst() {

@@ -77,8 +77,8 @@ class KeyboardController(
     fun key(e: KeyEvent): Boolean {
         val code = KeyMap.code(e.keyCode) ?: return false
         when (e.action) {
-            KeyEvent.ACTION_DOWN -> keyDown(code, e.metaState)
-            KeyEvent.ACTION_UP -> keyUp(code)
+            KeyEvent.ACTION_DOWN -> keyDown(code, e.metaState, e.deviceId)
+            KeyEvent.ACTION_UP -> keyUp(code, e.deviceId)
             else -> return false
         }
         return true
@@ -95,10 +95,10 @@ class KeyboardController(
             if (state(m) != Sticky.OFF) extra += m.code
             if (metaState and m.flag != 0 && side(m.code) !in physical) extra += mapped(m.code)
         }
-        val remote = heldModifiers(held.values)
+        val remote = heldModifiers(held.values.map { it.sent })
         extra.removeAll { side(it) in remote }
         if (extra.isEmpty()) {
-            held[code] = code
+            held[code] = Held(code, device)
             tapped -= code
             send(listOf(Input.key(code, true)))
         } else {
@@ -111,16 +111,18 @@ class KeyboardController(
 
     internal fun keyUp(code: String) {
         if (tapped.remove(code)) return
-        val sent = held.remove(code) ?: return
-        send(listOf(Input.key(sent, false)))
+        val key = held[code]?.takeIf { it.device == device } ?: return
+        held.remove(code)
+        send(listOf(Input.key(key.sent, false)))
     }
 
     fun releaseKeys() {
         tapped.clear()
         if (held.isEmpty()) return
-        val ups = held.values.toList().asReversed().map { Input.key(it, false) }
-        held.clear()
-        send(ups)
+        val keys = held.values.filter { device == null || it.device == device }
+        if (keys.isEmpty()) return
+        held.values.removeAll { device == null || it.device == device }
+        send(keys.asReversed().map { Input.key(it.sent, false) })
     }
 
     private fun mapped(code: String): String = if (swapCtrlCommand()) CTRL_COMMAND_SWAP[code] ?: code else code

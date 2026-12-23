@@ -49,7 +49,9 @@ val prebuiltJniLibs = setting("airhand.prebuiltJniLibs", "AIRHAND_PREBUILT_JNI_L
 
 android {
     namespace = "app.airhand.android"
-    compileSdk = 35
+    compileSdk {
+        version = release(36) { minorApiLevel = 1 }
+    }
     ndkVersion = "27.2.12479018"
 
     defaultConfig {

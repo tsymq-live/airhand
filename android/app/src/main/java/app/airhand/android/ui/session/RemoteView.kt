@@ -816,12 +816,12 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (!hasWindowFocus) {
             smooth.cancel()
             game.releaseAll()
-            host.keyboard.releaseKeys()
-            imeBypass.clear()
+            releaseHardwareKeys()
         }
     }
 
     override fun onDetachedFromWindow() {
+        shortcutCapture?.focus(false)
         smooth.cancel()
         gestures.cancel()
         super.onDetachedFromWindow()
@@ -850,7 +850,18 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             if (down) imeBypass.sent(keyCode, event.repeatCount)
             return true
         }
-        return super.onKeyPreIme(keyCode, event)
+
+    /** 只在会话可操作且处于前台时安装。窗口失焦要同步停用，不能等到 Compose 下一帧。 */
+    internal var shortcutCapture: ShortcutCapture? = null
+        set(value) {
+            field?.focus(false)
+            field = value
+            value?.focus(hasWindowFocus() && topResumed)
+        }
+
+    internal fun releaseHardwareKeys(device: Int? = null) {
+        host.keyboard.releaseKeys(device)
+        if (device == null) imeBypass.clear() else imeBypass.removeDevice(device)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =

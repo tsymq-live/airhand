@@ -1533,6 +1533,7 @@ private fun KeyboardCategoryPage(
     if (actions.isNotEmpty()) {
         SystemActions(actions, onSendAction)
     } else {
+        if (ShortcutDefaults.supports(os)) ShortcutCaptureRow(session)
         if (os == OsKind.MAC) SwapCtrlCommand(session)
         Shortcuts(os, onSendCombo)
     }
