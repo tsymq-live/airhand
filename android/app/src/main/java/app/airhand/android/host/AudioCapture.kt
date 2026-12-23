@@ -5,16 +5,14 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
-import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
-import android.media.MediaCodec
-import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.os.Build
 import android.util.Log
 import androidx.annotation.RequiresApi
 import app.airhand.android.core.Native
+import app.airhand.android.core.OpusCapture
 
 class AudioCapture(
     private val context: Context,
@@ -50,7 +48,7 @@ class AudioCapture(
         } catch (e: Exception) {
             if (running) {
                 Log.w(TAG, "audio capture failed: $e")
-                onFailure(e.toString())
+                onFailure(if (e is OpusCapture.NoEncoder) e.message else e.toString())
             }
         }
     }

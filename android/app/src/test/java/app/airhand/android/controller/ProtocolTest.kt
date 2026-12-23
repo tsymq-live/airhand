@@ -136,6 +136,8 @@ class ProtocolTest {
         assertSame(want["keyframe"], Commands.keyframe(3))
         assertSame(want["display"], Commands.display(3, 1))
         assertSame(want["audio"], Commands.audio(3, true))
+        assertSame(want["mic"], Commands.mic(3, true))
+        assertFalse(Commands.mic(3, false).getBoolean("enabled"))
         assertSame(want["hostMute"], Commands.hostMute(3, true))
         assertSame(want["clipboard"], Commands.clipboard(3, "hi"))
         assertSame(want["clipboardSync"], Commands.clipboardSync(3, false))

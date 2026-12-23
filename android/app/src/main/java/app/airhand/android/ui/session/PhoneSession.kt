@@ -1,7 +1,11 @@
 package app.airhand.android.ui.session
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -129,6 +133,7 @@ import app.airhand.android.controller.VideoDecoder
 import app.airhand.android.core.Code
 import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
+import app.airhand.android.core.MicState
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.PhoneScreenMode
 import app.airhand.android.core.Preset
@@ -193,6 +198,7 @@ fun PhoneSession(
     val notices by session.notices.collectAsState()
     val guestThrottled by session.guestThrottled.collectAsState()
     val audioError by session.audioError.collectAsState()
+    val mic by session.mic.status.collectAsState()
     val failedDecoder by session.decoderFailure.collectAsState()
     val quality by session.quality.collectAsState()
     val privacy by session.privacyState.collectAsState()
@@ -339,6 +345,7 @@ fun PhoneSession(
             listOfNotNull(
                 if (session.viewOnly && live) "viewOnly" to stringResource(R.string.view_only) else null,
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
+                mic.failure?.let { "localMic" to Messages.micHint(ctx, mic) },
                 failedDecoder?.let {
                     "decoder:${it.wire}" to if (it == quality.codec) ctx.getString(R.string.decoder_failed, it.label)
                     else ctx.getString(R.string.decoder_fallback, it.label, quality.codec.label)

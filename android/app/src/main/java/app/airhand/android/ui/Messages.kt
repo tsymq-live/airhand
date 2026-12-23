@@ -4,7 +4,9 @@ import android.content.Context
 import android.text.format.DateUtils
 import androidx.annotation.StringRes
 import app.airhand.android.R
+import app.airhand.android.controller.RemoteMic
 import app.airhand.android.core.GamepadSupport
+import app.airhand.android.core.MicState
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
