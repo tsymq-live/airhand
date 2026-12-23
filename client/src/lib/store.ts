@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
+import { OS } from "./platform";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import type { RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";

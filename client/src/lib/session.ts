@@ -1264,6 +1264,11 @@ export class RemoteSession implements GamepadTarget {
         clearTimeout(this.retryTimer);
         this.clearCodecWatch();
         for (const input of this.inputs) input.reset();
+        // 后台标签没有主画面重新挂载触发布局。独立窗口也要马上恢复系统指针，
+        // 下次连接收到新形状前不能再用上一台主机的图像或隐藏状态。
+        this.cursorRaw = null;
+        this.cursorVisible = true;
+        this.cursorInFrame = false;
         if (this.application) this.clearApplication();
         if (ev.retry) {
           this.scheduleRetry(ev.reason);
@@ -1279,6 +1284,7 @@ export class RemoteSession implements GamepadTarget {
           this.state = "closed";
           this.emit();
         }
+        this.applyCursor();
         return;
     }
     this.emit();
@@ -1487,6 +1493,7 @@ export class RemoteSession implements GamepadTarget {
     this.resizeObs?.disconnect();
     this.resizeObs = null;
     this.scroller.detach();
+    this.input.cursor.detach();
     if (this.hostEl && this.screen.parentElement === this.hostEl) this.hostEl.removeChild(this.screen);
     this.hostEl = null;
   }

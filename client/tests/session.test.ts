@@ -782,6 +782,31 @@ test("使用本机系统光标：开启后保留本机默认系统光标（含�
   assert.equal(style.cursor, remoteCss, "关闭使用本机系统光标后可立即恢复对端位图");
 });
 
+test("后台会话断开或重连时，独立窗口不等主画面重新挂载就停用软件光标", async () => {
+  for (const retry of [false, true]) {
+    const h = sessionHarness(async () => granted);
+    const s = h.create("desktop", undefined, { mouse: "desktop" });
+    await s.start();
+    h.event(windowsHello);
+    s.setVisible(false);
+    const p = fakePopout(1280, 720);
+    p.fullscreen = true;
+    s.attachPopout("B", p);
+    const other = s.popouts.get("B").input;
+    const rendered: unknown[] = [];
+    other.cursor.set = (shape: unknown, software: boolean) => rendered.push([shape, software]);
+    h.store.softwareCursor = "fullscreen";
+    h.store.localCursor = false;
+    s.cursorInFrame = true;
+    s.refreshCursor();
+    assert.deepEqual(rendered.at(-1), ["none", true]);
+    h.event({ type: "closed", reason: { kind: retry ? "serverLost" : "kicked" }, retry });
+    assert.equal(other.interactive, false);
+    assert.deepEqual(rendered.at(-1), ["default", false]);
+    s.dispose();
+  }
+});
+
 test("手柄：对方说了能不能接、正在查看并可以操作时才交给这个会话；能接时发，接不了时按下按钮说一声为什么；震动交给手柄", () => {
   const h = sessionHarness();
   const s = h.session;
