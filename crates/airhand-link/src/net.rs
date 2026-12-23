@@ -549,50 +549,38 @@ async fn race_tun_connect(
     tokio::pin!(sys_fut);
     tokio::pin!(bypass_fut);
 
-    let mut sys_done: Option<Result<Attempt>> = None;
-    let mut bypass_done: Option<Result<Attempt>> = None;
-
-    tokio::select! {
-        r = &mut bypass_fut => {
-            if r.is_ok() {
-                return r;
-            }
-            bypass_done = Some(r);
-        }
-        r = &mut sys_fut => {
-            sys_done = Some(r);
-        }
+    let (winner, other) = tokio::select! {
+        first = &mut bypass_fut => finish_race(first, sys_fut, |a| a.2.rtt()).await?,
+        first = &mut sys_fut => finish_race(first, bypass_fut, |a| a.2.rtt()).await?,
+    };
+    if let Some(other) = other {
+        info!(
+            selected = ?winner.4,
+            rtt_ms = winner.2.rtt().as_secs_f64() * 1000.0,
+            alternative = ?other.4,
+            alternative_rtt_ms = other.2.rtt().as_secs_f64() * 1000.0,
+            "TUN signaling path selected by RTT"
+        );
+        other.2.close(0u32.into(), b"race_lost");
     }
+    Ok(winner)
+}
 
-    if let Some(Ok(sys_att)) = sys_done {
-        if bypass_done.is_none()
-            && let Ok(Ok(by_att)) = tokio::time::timeout(TUN_RACE_WINDOW, &mut bypass_fut).await
-        {
-            let sys_rtt = sys_att.2.rtt().as_secs_f64() * 1000.0;
-            let by_rtt = by_att.2.rtt().as_secs_f64() * 1000.0;
-            if by_rtt <= sys_rtt * 1.15 + 20.0 {
-                info!(sys_rtt, by_rtt, "TUN detected: preferring physical bypass signaling path");
-                sys_att.2.close(0u32.into(), b"prefer_bypass");
-                return Ok(by_att);
-            }
-            info!(sys_rtt, by_rtt, "TUN detected: keeping faster system/TUN signaling path");
-            by_att.2.close(0u32.into(), b"prefer_system");
-        }
-        return Ok(sys_att);
-    }
-
-    if let Some(r) = bypass_done {
-        // Bypass already failed; wait on system path
-        if let Some(sys) = sys_done {
-            return sys.or(r);
-        }
-        return sys_fut.await;
-    }
-
-    // sys_done was Err(...)
-    match bypass_fut.await {
-        Ok(att) => Ok(att),
-        Err(be) => Err(sys_done.and_then(Result::err).unwrap_or(be)),
+// Handshake order can differ from steady-state RTT. Give either runner-up
+// the same window, but never cut short the only remaining viable attempt.
+async fn finish_race<T>(
+    first: Result<T>,
+    pending: impl Future<Output = Result<T>>,
+    rtt: impl Fn(&T) -> Duration,
+) -> Result<(T, Option<T>)> {
+    let first = match first {
+        Ok(first) => first,
+        Err(_) => return pending.await.map(|only| (only, None)),
+    };
+    match tokio::time::timeout(TUN_RACE_WINDOW, pending).await {
+        Ok(Ok(other)) if rtt(&other) < rtt(&first) => Ok((other, Some(first))),
+        Ok(Ok(other)) => Ok((first, Some(other))),
+        _ => Ok((first, None)),
     }
 }
 
@@ -908,6 +896,35 @@ impl Reconnect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tun_race_uses_lower_rtt_in_either_completion_order() {
+        for (system, physical) in [(15, 28), (28, 15)] {
+            let sys = (PathKind::System, system);
+            let phy = (PathKind::PhysicalBypass, physical);
+            for (first, second) in [(sys, phy), (phy, sys)] {
+                let (winner, other) = finish_race(Ok(first), async { Ok(second) }, |a| {
+                    Duration::from_millis(a.1)
+                })
+                .await
+                .unwrap();
+                assert_eq!(winner.1, 15);
+                assert_eq!(other.unwrap().1, 28);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn tun_race_keeps_the_only_working_path() {
+        let failed = || Err(anyhow!("unreachable"));
+        let rtt = |_: &u8| Duration::ZERO;
+        let only = (7, None);
+        assert_eq!(finish_race(failed(), async { Ok(7) }, rtt).await.unwrap(), only);
+        assert_eq!(finish_race(Ok(7), async { failed() }, rtt).await.unwrap(), only);
+        assert!(finish_race(failed(), async { failed() }, rtt).await.is_err());
+        let stalled = std::future::pending();
+        assert_eq!(finish_race(Ok(7), stalled, rtt).await.unwrap(), only);
+    }
 
     #[tokio::test]
     async fn physical_only_never_falls_through_to_system() {

@@ -1540,17 +1540,8 @@ fn is_view_diverse(a: SlotView, b: SlotView) -> bool {
 }
 
 fn pick_worse_slot_view(a: SlotView, b: SlotView) -> Via {
-    let a_bypass = a.kind == PathKind::PhysicalBypass;
-    let b_bypass = b.kind == PathKind::PhysicalBypass;
-    if (a.score_ms - b.score_ms).abs() > 1.0 {
+    if a.score_ms != b.score_ms {
         return if a.score_ms > b.score_ms { Via::Direct } else { Via::DirectAlt };
-    }
-    if a_bypass != b_bypass {
-        return if a_bypass {
-            Via::DirectAlt
-        } else {
-            Via::Direct
-        };
     }
     if a.rx_bytes < b.rx_bytes {
         Via::Direct

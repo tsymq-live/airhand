@@ -10,7 +10,6 @@ pub const PROBE_EVERY: Duration = Duration::from_millis(250);
 pub const SAMPLES: usize = 40;
 const MIN_SAMPLES: usize = 3;
 pub const PREFER_DIRECT_MS: f64 = 2.0;
-const PREFER_BYPASS_MS: f64 = PREFER_DIRECT_MS + 0.5;
 const QUEUE_TOLERANCE_MS: f64 = 40.0;
 const QUEUE_WEIGHT: f64 = 1.25;
 const EWMA_ALPHA: f64 = 0.25;
@@ -265,11 +264,7 @@ impl Selector {
             return None;
         }
         let raw = p.raw_score()?;
-        let bonus = match (via, p.kind) {
-            (Via::Relay, _) => 0.0,
-            (Via::Direct | Via::DirectAlt, PathKind::System) => PREFER_DIRECT_MS,
-            (Via::Direct | Via::DirectAlt, PathKind::PhysicalBypass) => PREFER_BYPASS_MS,
-        };
+        let bonus = if via.is_direct() { PREFER_DIRECT_MS } else { 0.0 };
         // A bounded preference keeps loss and queue penalties effective.
         let preference = if self.prefer_direct && via.is_direct() { 40.0 } else { 0.0 };
         Some((raw - bonus - preference, raw))
@@ -470,6 +465,20 @@ impl Selector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_quality_direct_paths_get_equal_scores() {
+        let mut s = Selector::default();
+        let now = Instant::now();
+        s.set_path_kind(Via::Direct, PathKind::System);
+        s.set_path_kind(Via::DirectAlt, PathKind::PhysicalBypass);
+        for _ in 0..MIN_SAMPLES {
+            s.sample(Via::Direct, 20.0, now);
+            s.sample(Via::DirectAlt, 20.0, now);
+        }
+        let score = s.adjusted_score(Via::Direct, now).unwrap();
+        assert_eq!(Some(score), s.adjusted_score(Via::DirectAlt, now));
+    }
 
     #[test]
     fn automatic_mode_ranks_quality_before_interface_and_reacts_to_moderate_loss() {
