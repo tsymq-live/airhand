@@ -1498,6 +1498,7 @@ function ProxySettingsTab() {
   const [password, setPassword] = useState("");
   const [clearPassword, setClearPassword] = useState(false);
   const [noProxy, setNoProxy] = useState(remoteProxy?.noProxy ?? "localhost,127.0.0.1,::1");
+  const [physicalOnly, setPhysicalOnly] = useState(remoteProxy?.physicalOnly ?? false);
   const [smartTunRouting, setSmartTunRouting] = useState(remoteProxy?.smartTunRouting ?? true);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -1513,6 +1514,7 @@ function ProxySettingsTab() {
     if (syncedProxyKeyRef.current === nextKey) return;
     syncedProxyKeyRef.current = nextKey;
     setMode(remoteProxy.mode); setHost(remoteProxy.host); setPort(remoteProxy.port ? String(remoteProxy.port) : "");
+    setPhysicalOnly(remoteProxy.physicalOnly ?? false);
     setUsername(remoteProxy.username); setNoProxy(remoteProxy.noProxy); setSmartTunRouting(remoteProxy.smartTunRouting ?? true); setPassword(""); setClearPassword(false);
   }, [remoteProxy]);
 
@@ -1533,6 +1535,7 @@ function ProxySettingsTab() {
       port: Number.isInteger(portNum) && portNum > 0 && portNum <= 65535 ? portNum : 0,
       username: username.trim(), password: clearPassword ? "" : password.length > 0 ? password : undefined, noProxy: noProxy.trim(),
       smartTunRouting,
+      physicalOnly: mode !== "socks5" && smartTunRouting && physicalOnly,
     };
   };
 
@@ -1575,6 +1578,16 @@ function ProxySettingsTab() {
             checked={smartTunRouting}
             disabled={busy}
             onChange={(v) => { setSmartTunRouting(v); setSavedNotice(false); }}
+          />
+        )}
+
+        {mode !== "socks5" && smartTunRouting && (
+          <SwitchRow
+            label={t("settings.proxy.physicalOnly")}
+            hint={t("settings.proxy.physicalOnlyHint")}
+            checked={physicalOnly}
+            disabled={busy}
+            onChange={(v) => { setPhysicalOnly(v); setSavedNotice(false); }}
           />
         )}
 

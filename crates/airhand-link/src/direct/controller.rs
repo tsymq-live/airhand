@@ -320,7 +320,7 @@ async fn gather_ctrl_nat_and_candidates(
     if let Some(alt_tr) = alt {
         let refl_alt = reflectors_for(alt_tr.kind, reflectors, bypass_reflectors);
         let alt_fut = async {
-            let nat = probe_nat(&alt_tr.punch, observed, &refl_alt, alt_pm).await;
+            let nat = super::nat::probe_socket(&alt_tr.punch, observed, &refl_alt, alt_pm, false).await;
             let cands =
                 candidates(&alt_tr.endpoint, relay, &nat, round, alt_tr.punch.uplink()).await;
             (nat, cands)
@@ -2315,6 +2315,11 @@ async fn connect_round(
         .collect();
     let secondary = select_secondary_pos(primary.kind, primary.conn.remote_address(), &rest_meta)
         .map(|pos| rest.remove(pos));
+    info!(
+        selected = primary.kind.label(), peer = %primary.conn.remote_address(),
+        standby = ?secondary.as_ref().map(|w| (w.kind.label(), w.conn.remote_address())),
+        discarded = rest.len(), "selected lowest direct score and diverse standby"
+    );
     for w in rest {
         if Some(w.conn.stable_id()) == provisional_id {
             drop(w);
@@ -2386,7 +2391,10 @@ fn spawn_dial(
         Ok(connecting) => {
             attempts.spawn(async move {
                 match tokio::time::timeout(DIAL_ATTEMPT_TIMEOUT, connecting).await {
-                    Ok(Ok(conn)) => Ok((kind, conn)),
+                    Ok(Ok(conn)) => {
+                        debug!(%addr, kind = kind.label(), "controller direct QUIC dial succeeded");
+                        Ok((kind, conn))
+                    }
                     Ok(Err(e)) => {
                         debug!(%addr, kind = kind.label(), "direct QUIC dial failed: {e:#}");
                         Err(e.into())

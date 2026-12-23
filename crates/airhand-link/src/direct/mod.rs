@@ -64,7 +64,13 @@ pub(crate) async fn candidates(
     let can_use = |a: SocketAddr| {
         a.port() != 0
             && usable_ip(a.ip())
-            && local.is_none_or(|l| a.is_ipv4() || l.is_ipv6())
+            && local.is_none_or(|l| {
+                if cfg!(windows) && uplink.is_some() && !l.ip().is_unspecified() {
+                    a.is_ipv4() == l.is_ipv4()
+                } else {
+                    a.is_ipv4() || l.is_ipv6()
+                }
+            })
     };
     let mut push_unique = |a: SocketAddr| {
         let a = canonical(a);
@@ -82,7 +88,6 @@ pub(crate) async fn candidates(
     if let Some(v4) = nat.observed_v4 {
         push_unique(v4);
     }
-    push_unique(nat.primary_observed);
 
     let Some(local) = local else {
         limit_candidates(&mut out);
@@ -107,7 +112,9 @@ pub(crate) async fn candidates(
         }
     }
     limit_candidates(&mut out);
-    interfaces::add(&mut out, local, round).await;
+    if !cfg!(windows) || uplink.is_none() {
+        interfaces::add(&mut out, local, round).await;
+    }
     out
 }
 

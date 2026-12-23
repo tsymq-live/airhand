@@ -604,6 +604,7 @@ export interface ProxySettingsView {
   hasPassword: boolean;
   noProxy: string;
   smartTunRouting: boolean;
+  physicalOnly?: boolean;
 }
 
 export interface ProxySettingsInput {
@@ -614,6 +615,7 @@ export interface ProxySettingsInput {
   password?: string | null;
   noProxy: string;
   smartTunRouting: boolean;
+  physicalOnly?: boolean;
 }
 
 export interface ProxyTestResult {

@@ -522,25 +522,10 @@ fn bind_aux_sockets(punch: &Punch, peer: SocketAddr, count: usize) -> Vec<Arc<dy
         return socks;
     };
 
-    let mut use_uplink = punch.uplink();
-
     for _ in 0..count {
-        let std_sock = if let Some(uplink) = use_uplink {
-            match crate::udp::bind_on_uplink_single(peer, uplink)
-                .or_else(|_| crate::udp::bind_on_uplink(peer, uplink))
-            {
-                Ok(s) => Ok(s),
-                Err(e) if socks.is_empty() => {
-                    debug!(
-                        %e,
-                        iface = %uplink.iface_name,
-                        "aux uplink socket bind unavailable, falling back to default bind"
-                    );
-                    use_uplink = None;
-                    bind_plain_aux(peer)
-                }
-                Err(e) => Err(e),
-            }
+        let std_sock = if let Some(uplink) = punch.uplink() {
+            // Never label a system socket as a physical candidate.
+            crate::udp::bind_on_uplink_single(peer, uplink)
         } else {
             bind_plain_aux(peer)
         };

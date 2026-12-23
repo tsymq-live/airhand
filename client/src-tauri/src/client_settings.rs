@@ -618,6 +618,8 @@ pub struct ProxyConfig {
     pub no_proxy: String,
     #[serde(default = "default_true")]
     pub smart_tun_routing: bool,
+    #[serde(default)]
+    pub physical_only: bool,
 }
 
 impl std::fmt::Debug for ProxyConfig {
@@ -630,6 +632,7 @@ impl std::fmt::Debug for ProxyConfig {
             .field("has_password", &(!self.password.is_empty()))
             .field("no_proxy", &self.no_proxy)
             .field("smart_tun_routing", &self.smart_tun_routing)
+            .field("physical_only", &self.physical_only)
             .finish()
     }
 }
@@ -644,6 +647,7 @@ impl Default for ProxyConfig {
             password: String::new(),
             no_proxy: "localhost,127.0.0.1,::1".into(),
             smart_tun_routing: true,
+            physical_only: false,
         }
     }
 }
@@ -658,6 +662,7 @@ impl ProxyConfig {
             has_password: !self.password.is_empty(),
             no_proxy: self.no_proxy.clone(),
             smart_tun_routing: self.smart_tun_routing,
+            physical_only: self.physical_only,
         }
     }
 
@@ -683,6 +688,7 @@ impl ProxyConfig {
             password,
             no_proxy: input.no_proxy.trim().to_string(),
             smart_tun_routing: input.smart_tun_routing,
+            physical_only: input.physical_only,
         })
     }
 
@@ -770,6 +776,8 @@ pub struct ProxySettingsView {
     pub no_proxy: String,
     #[serde(default = "default_true")]
     pub smart_tun_routing: bool,
+    #[serde(default)]
+    pub physical_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -784,6 +792,8 @@ pub struct ProxySettingsInput {
     pub no_proxy: String,
     #[serde(default = "default_true")]
     pub smart_tun_routing: bool,
+    #[serde(default)]
+    pub physical_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1332,6 +1342,7 @@ mod tests {
             password: "p@s".into(),
             no_proxy: "localhost,127.0.0.1".into(),
             smart_tun_routing: true,
+            physical_only: false,
         };
         assert!(cfg.to_socks5_for_link("127.0.0.1:4433").is_none());
         let relay = cfg.to_socks5_for_link("relay.example.com:4433").unwrap();
@@ -1363,6 +1374,7 @@ mod tests {
         let def = ProxyConfig::default();
         assert_eq!(def.mode, ProxyMode::None);
         assert!(def.smart_tun_routing);
+        assert!(!def.physical_only);
         assert!(def.to_ureq_proxy("https://api.github.com").unwrap().is_none());
         assert!(def.to_socks5_for_link("relay.example.com:4433").is_none());
     }
