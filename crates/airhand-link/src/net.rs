@@ -658,7 +658,7 @@ async fn handshake(
     }
     let sys_addrs_backup = sys_addrs.as_ref().ok().cloned().unwrap_or_default();
     let expected = cfg.expected();
-    let (endpoint, punch, conn, fp, primary_kind, bypass_server_addrs) =
+    let (endpoint, mut punch, conn, fp, primary_kind, bypass_server_addrs) =
         if smart_enabled && (tun_env.tun_detected || cfg.physical_only) && let Some(uplink) = tun_env.physical.clone() {
             let bypass_addrs = resolve_bypass_addrs(
                 &cfg.server,
@@ -720,6 +720,9 @@ async fn handshake(
     } else {
         None
     };
+
+    punch.retry_physical = smart_enabled && tun_env.tun_detected
+        && primary_kind == PathKind::System && alt_direct.is_none();
 
     let (send, recv, buf) = tokio::time::timeout(Duration::from_secs(8), async {
         let (mut send, mut recv) = conn.open_bi().await?;
