@@ -2,7 +2,31 @@ import { useId, useState } from "react";
 import { api } from "../lib/api";
 import { useT } from "../lib/i18n";
 import type { RemoteSession } from "../lib/session";
-import { IconAppWindow, IconArrowRight, IconPopIn, IconPopOut, IconRefresh, IconSearch } from "./Icons";
+import { OS } from "../lib/platform";
+import { IconCheck, IconMonitorPlus, IconWarn, IconAppWindow, IconArrowRight, IconPopIn, IconPopOut, IconRefresh, IconSearch } from "./Icons";
+
+export function AppShortcut({ s, title }: { s: RemoteSession; title: string }) {
+  const t = useT();
+  const [result, setResult] = useState<"ready" | "saving" | "saved" | "error">("ready");
+  const create = api.remoteWindow?.createAppShortcut;
+  const key = s.hostKey;
+  if (OS !== "win" || !create || !key || !title.trim()) return null;
+  const label = t(result === "saved" ? "apps.saved" : result === "error" ? "apps.saveFailed" : "apps.shortcut");
+  return (
+    <button type="button" className={`tb-btn icon app-shortcut ${result}`} title={label} aria-label={label}
+      disabled={result === "saving" || result === "saved"} onClick={async () => {
+        setResult("saving");
+        try {
+          await create(s.code, key, title);
+          setResult("saved");
+        } catch {
+          setResult("error");
+        }
+      }}>
+      {result === "saved" ? <IconCheck /> : result === "error" ? <IconWarn /> : <IconMonitorPlus />}
+    </button>
+  );
+}
 
 /** 只列标题，不用桌面截图作预览。选中之前没有可操作的远程画面。 */
 export function ApplicationPicker({ s }: { s: RemoteSession }) {
@@ -39,18 +63,19 @@ export function ApplicationPicker({ s }: { s: RemoteSession }) {
             }} />
         </div>
         <div role="status" className="app-result">
-          {status ?? (windows.length ? null : t(s.appWindows.length ? "apps.noMatch" : "apps.empty"))}
+          {status ?? (windows.length ? s.shortcutMiss ? t("apps.shortcutMiss") : null : t(s.appWindows.length ? "apps.noMatch" : "apps.empty"))}
         </div>
         {windows.length > 0 && (
           <ul className="app-list" role="list">
             {windows.map((w) => (
               <li key={w.id}>
-                <button type="button" title={w.title} disabled={loading} onClick={() => s.selectApplication(w.id, separate)}>
+                <button className="app-select" type="button" title={w.title} disabled={loading} onClick={() => s.selectApplication(w.id, separate)}>
                   <IconAppWindow size={19} />
                   <bdi className="ellipsis">{w.title}</bdi>
                   <span className="muted small">{w.width} × {w.height}</span>
                   {separate ? <IconPopOut size={16} /> : <IconArrowRight size={16} />}
                 </button>
+                <AppShortcut key={w.title} s={s} title={w.title} />
               </li>
             ))}
           </ul>

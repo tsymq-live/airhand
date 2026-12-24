@@ -411,6 +411,17 @@ export async function openRemoteRequest(req: RemoteOpenRequest): Promise<void> {
     const application = Boolean(opts.application);
     const viewOnly = !application && Boolean(opts.viewOnly);
     const st = store.get();
+    const shortcutTitle = application && opts.hostKey ? req.opts?.shortcutTitle : undefined;
+    if (shortcutTitle) {
+      const matches = st.sessions.filter(isDesktop).filter(peer =>
+        peer.application && peer.state === "live" && peer.hostKey === opts.hostKey && peer.appWindow?.title === shortcutTitle);
+      if (matches.length === 1) {
+        const existing = matches[0];
+        store.setView(existing.id);
+        existing.activateApplication();
+        return;
+      }
+    }
     const dup = !application && st.sessions.filter(isDesktop).find((s) => !s.application && s.code === req.code && s.viewOnly === viewOnly);
     if (dup) {
       store.setView(dup.id);
@@ -433,6 +444,7 @@ export async function openRemoteRequest(req: RemoteOpenRequest): Promise<void> {
       opts.pairing,
       application ? { application: true } : viewOnly ? { viewOnly: true } : undefined,
     );
+    if (shortcutTitle && opts.hostKey) s.appShortcut = { title: shortcutTitle, hostKey: opts.hostKey };
     s.onConnected = rememberSession;
     s.onPrefsChange = rememberPrefs;
     store.add(s);

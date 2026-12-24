@@ -217,6 +217,7 @@ const account: AccountBackend = {
 };
 
 const remoteWindow: RemoteWindowBridge = {
+  createAppShortcut: (code, hostKey, title) => invoke<void>("create_app_shortcut", { code, hostKey, title }),
   open: (request) => invoke<void>("open_remote_session", { request }),
   ready: () => invoke<RemoteOpenRequest[]>("remote_window_ready"),
   onOpen: (cb) => unlistenLater(listen<RemoteOpenRequest>("remote-open-session", (e) => cb(e.payload))),

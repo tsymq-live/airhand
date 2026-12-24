@@ -2361,3 +2361,26 @@ test("同一被控端并开应用时仅对已含指针的桌面去重，最后�
   assert.equal(style.cursor, "default");
   assert.equal(store.localCursor, true);
 });
+
+test("desktop shortcut waits for the connection and selects a unique title on the pinned host only once", () => {
+  const { session: s } = sessionHarness();
+  const opens: number[] = [];
+  Object.assign(s, {
+    application: true, hostKey: "A", appShortcut: { hostKey: "A", title: "Editor" },
+    appWindows: [{ id: 31, title: "Editor" }], state: "live", appState: "choose",
+    selectApplication(id: number, separate: boolean) { assert.equal(separate, true); opens.push(id); },
+  });
+  s.tryAppShortcut();
+  assert.deepEqual(opens, []);
+  s.sid = 7;
+  s.tryAppShortcut();
+  s.tryAppShortcut();
+  assert.deepEqual(opens, [31]);
+  for (const [key, titles] of [["A", ["Editor", "Editor"]], ["A", ["Editor 2"]], ["B", ["Editor"]]] as const) {
+    s.appShortcut = { hostKey: key, title: "Editor" };
+    s.appWindows = titles.map((title, id) => ({ title, id }));
+    s.tryAppShortcut();
+    assert.equal(s.shortcutMiss, true);
+    assert.deepEqual(opens, [31]);
+  }
+});

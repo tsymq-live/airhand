@@ -24,7 +24,7 @@ import {
   IconShield, IconShieldOff, IconSliders, IconVirtualScreen,
   IconVolume, IconVolumeOff, IconWarn,
 } from "./Icons";
-import { ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
+import { AppShortcut, ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
 import { Popover } from "./Popover";
 import { QualityPanel } from "./QualityPanel";
 import { CanvasHost, SessionStatusOverlay } from "./SessionShared";
@@ -202,6 +202,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
           {live && s.appWindow && (
             <>
+              <AppShortcut key={s.appWindow.title} s={s} title={s.appWindow.title} />
               <button className="tb-btn" title={t("apps.switch")} aria-label={t("apps.switch")} onClick={() => s.listApplications()}>
                 <IconArrowLeft size={16} /><span>{t("apps.switch")}</span>
               </button>

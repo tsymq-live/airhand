@@ -190,6 +190,8 @@ export class RemoteSession implements GamepadTarget {
   readonly application: boolean;
   appState: ApplicationState | null = null;
   appWindows: AppWindow[] = [];
+  appShortcut: { title: string; hostKey: string } | null = null;
+  shortcutMiss = false;
   appWindow: AppWindow | null = null;
   appReady = false;
   appPopupBlocked = false;
@@ -899,6 +901,7 @@ export class RemoteSession implements GamepadTarget {
     if (!this.viewOnly && !this.application && this.hostMute === false && this.hostMuteWanted) this.setHostMute(true);
     this.syncMic();
     this.maybeSendAutoUnlock();
+    this.tryAppShortcut();
     this.emit();
     this.onConnected?.(this);
   }
@@ -2450,6 +2453,18 @@ export class RemoteSession implements GamepadTarget {
     this.clearApplication();
     this.appWindows = ev.windows;
     this.appState = ev.state;
+    this.tryAppShortcut();
+  }
+
+  // The first window list can arrive before connect resolves. Never reuse a
+  // window id across connections or guess between two identical titles.
+  private tryAppShortcut() {
+    const target = this.appShortcut;
+    if (!target || this.appState !== "choose" || this.sid === null || this.state !== "live") return;
+    this.appShortcut = null;
+    const matches = this.appWindows.filter(w => w.title === target.title);
+    this.shortcutMiss = this.hostKey !== target.hostKey || matches.length !== 1;
+    if (!this.shortcutMiss) this.selectApplication(matches[0].id, true);
   }
 
   /** 由用户点击触发，先开本地窗口以保留浏览器的用户激活；被拦截时继续在标签页里操作。 */
@@ -2458,6 +2473,8 @@ export class RemoteSession implements GamepadTarget {
     if (!this.application || !w || this.appWindow || this.sid === null || this.state !== "live") return;
     this.appWindows = [];
     this.appState = null;
+    this.shortcutMiss = false;
+    this.appShortcut = null;
     this.appSeparate = separate;
     this.setApplication(w);
     if (separate) this.appPopupBlocked = !this.popOut(0);

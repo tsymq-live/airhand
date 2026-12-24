@@ -1,6 +1,8 @@
 #[macro_use]
 mod i18n;
 mod account;
+#[cfg(windows)]
+mod app_shortcut;
 #[cfg(target_os = "macos")]
 mod awdl;
 mod client_settings;
@@ -1023,6 +1025,44 @@ async fn console_url(app: AppHandle, state: tauri::State<'_, AppState>) -> Resul
         .await
         .cloned()
         .map_err(Problem::failed)
+}
+
+#[tauri::command]
+async fn create_app_shortcut(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    code: String,
+    host_key: String,
+    title: String,
+) -> Result<(), Problem> {
+    state.ensure_unlocked()?;
+    #[cfg(windows)]
+    {
+        let desktop = app.path().desktop_dir().map_err(Problem::failed)?;
+        std::thread::spawn(move || app_shortcut::create(desktop, code, host_key, title))
+            .join()
+            .map_err(|_| Problem::failed("shortcut worker stopped"))?
+            .map_err(Problem::failed)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, code, host_key, title);
+        Err(Problem::failed("Windows only"))
+    }
+}
+
+fn activate_console(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        let mut opened = false;
+        for request in app_shortcut::pending() {
+            opened |= open_remote_session(app.clone(), app.state::<AppState>(), request).is_ok();
+        }
+        if opened {
+            return;
+        }
+    }
+    open_console(app);
 }
 
 #[tauri::command]
@@ -2766,6 +2806,10 @@ pub fn run() {
     if service_mode && background && !config::settings().autostart {
         return;
     }
+    #[cfg(windows)]
+    let from_shortcut = app_shortcut::enqueue();
+    #[cfg(not(windows))]
+    let from_shortcut = false;
     let Some(instance) = single_instance::acquire(!background) else {
         return;
     };
@@ -2831,6 +2875,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             console_url,
             open_remote_session,
+            create_app_shortcut,
             main_window_ready,
             remote_window_ready,
             focus_main_window,
@@ -2969,7 +3014,9 @@ pub fn run() {
             let show = !background;
             #[cfg(target_os = "macos")]
             let show = !background && first_run;
-            if dev_controller || show {
+            if from_shortcut {
+                activate_console(&handle);
+            } else if dev_controller || show {
                 open_console(&handle);
             }
             #[cfg(target_os = "macos")]
@@ -3102,7 +3149,7 @@ pub fn run() {
         let h = app.handle().clone();
         instance.on_activate(move || {
             let handle = h.clone();
-            let _ = h.run_on_main_thread(move || open_console(&handle));
+            let _ = h.run_on_main_thread(move || activate_console(&handle));
         });
     }
     let _instance = instance;

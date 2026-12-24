@@ -1119,10 +1119,12 @@ export interface RemoteOpenRequest {
     overrideQuality?: boolean;
     viewOnly?: boolean;
     application?: boolean;
+    shortcutTitle?: string;
   };
 }
 
 export interface RemoteWindowBridge {
+  createAppShortcut?(code: string, hostKey: string, title: string): Promise<void>;
   open(req: RemoteOpenRequest): Promise<void>;
   ready(): Promise<RemoteOpenRequest[]>;
   onOpen(cb: (req: RemoteOpenRequest) => void): () => void;
