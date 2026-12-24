@@ -9,7 +9,7 @@ import { isDesktop, showGrid, store, useSession, useSessionBadge, useSessionTitl
 import { AccountButton } from "./AccountMenu";
 import { ServerIndicator, SettingsButton } from "./AppMenu";
 import {
-  DeviceOsIcon, IconAppWindow, IconClose, IconEyeActive, IconGrid, IconLock, IconMonitor, IconMonitorPlus, IconPlus,
+  DeviceOsIcon, IconAppWindow, IconClose, IconEyeActive, IconGrid, IconLock, IconMonitor, IconMonitorPlus, IconPlus, IconPopOut, IconPopIn,
   IconRefresh, IconTerminal, IconWarn, IconWinClose, IconWinMaximize, IconWinMinimize, IconWinRestore,
 } from "./Icons";
 import remoteIcon from "../assets/remote-window.png";
@@ -206,12 +206,27 @@ function TabContextMenu({ x, y, session, hostDesktopCount, onClose }: {
   }, [onClose]);
 
   const desktop = isDesktop(session) ? session : null;
+  const target = desktop?.shown[0];
+  const detached = desktop && target !== undefined && desktop.isPopped(target);
   const atLimit = hostDesktopCount >= MAX_VIRTUAL_SESSIONS_PER_HOST;
   const unavailable = desktop?.virtualDisplayState === "unavailable";
   const newDisabled = atLimit || unavailable;
 
   return createPortal(
-    <div ref={ref} className="tab-ctx-menu" style={{ left: Math.max(8, Math.min(x, window.innerWidth - 236)), top: Math.max(8, Math.min(y, window.innerHeight - 160)) }} role="menu" onMouseDown={keepFocus}>
+    <div ref={ref} className="tab-ctx-menu" style={{ left: Math.max(8, Math.min(x, window.innerWidth - 236)), top: Math.max(8, Math.min(y, window.innerHeight - 202)) }} role="menu" onMouseDown={keepFocus}>
+      {desktop && desktop.state === "live" && target !== undefined && desktop.shown.length === 1 &&
+        (!desktop.application || desktop.appWindow) && (
+        <button className="dd-item" onClick={() => {
+          onClose();
+          if (detached) desktop.dockDisplay(target);
+          else desktop.popOut(target, true);
+        }}>
+          <span className="tab-ctx-label">
+            {detached ? <IconPopIn size={16} /> : <IconPopOut size={16} />}
+            {t(detached ? "session.popIn" : "tabs.popOut")}
+          </span>
+        </button>
+      )}
       {desktop && !desktop.viewOnly && !desktop.application && (
         <button className={`dd-item ${newDisabled ? "disabled" : ""}`} disabled={newDisabled} onClick={() => { onClose(); void openVirtualScreen(desktop); }}>
           <span className="tab-ctx-label">

@@ -2290,3 +2290,41 @@ test("权限切换必须等到新会话授权完成，拒绝和重复点击不�
   assert.equal(s.state, "live");
   assert.equal(s.switchingMode, false);
 });
+
+test("single desktop tab stays detached through layout refresh and pauses when hidden", () => {
+  const { session: s } = sessionHarness();
+  const p = fakePopout(800, 600);
+  s.popouts.set("A", { popout: p, wholeTab: true });
+  s.setShown([{ name: "A", index: 0, width: 1920, height: 1080 }], 0, [0]);
+  s.placeCanvases([0]);
+  assert.equal(s.canvasHome[0], p);
+  assert.equal(p.closed, false);
+  p.hidden = true;
+  s.syncVideo();
+  assert.equal(s.videoMode, "paused");
+  p.hidden = false;
+  s.syncVideo();
+  assert.equal(s.videoMode, "active");
+});
+
+test("local ink stays local if a host offers annotation mid-stroke", () => {
+  const { session: s, calls } = sessionHarness();
+  Object.assign(s, { state: "live", sid: 7, annotationGeneration: 0, input: { releaseAll() {} }, syncGamepads() {} });
+  s.setAnnotating(true);
+  assert.equal(s.localAnnotation, true);
+  s.annotationGeneration = 3;
+  s.annotate(3, { type: "undo" });
+  s.setAnnotating(false);
+  assert.deepEqual(calls, []);
+  s.setAnnotating(true);
+  s.annotate(3, { type: "undo" });
+  s.setAnnotating(false);
+  assert.deepEqual(calls, [["annotate", 7], ["annotate", 7]]);
+  s.privacyWanted = true;
+  s.setAnnotating(true);
+  assert.equal(s.localAnnotation, true);
+  s.setAnnotating(false);
+  assert.equal(calls.length, 2);
+  s.viewOnly = true;
+  assert.equal(s.canAnnotate, false);
+});

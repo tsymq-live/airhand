@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { Stroke, type Tool } from "../lib/annotation";
 import { useT } from "../lib/i18n";
@@ -15,9 +15,10 @@ type Props = { s: RemoteSession; screen: HTMLElement };
 export function AnnotationToggle({ s, screen }: Props) {
   const t = useT();
   if (!s.canAnnotate) return null;
+  const label = t(s.localAnnotation ? "annotation.local" : "annotation.title");
   return (
     <button type="button" className="tb-btn icon" aria-pressed={s.annotating}
-      title={t("annotation.title")} aria-label={t("annotation.title")}
+      title={label} aria-label={label}
       onClick={() => {
         s.setAnnotating(!s.annotating);
         screen.focus({ preventScroll: true });
@@ -65,7 +66,12 @@ export function AnnotationPanel({ s, screen }: Props) {
   const [thick, setThick] = useState(false);
   const [top, setTop] = useState(false);
   const bar = useToolbar();
-  const generation = s.annotationGeneration;
+  const generation = s.localAnnotation ? 0 : s.annotationGeneration;
+  const [lines, setLines] = useState<LocalLine[]>([]);
+  const edit = useCallback((type: "undo" | "clear") => {
+    if (generation) s.annotate(generation, { type });
+    else setLines(old => type === "clear" ? [] : old.slice(0, -1));
+  }, [s, generation]);
   const exit = () => {
     s.setAnnotating(false);
     screen.focus({ preventScroll: true });
@@ -76,10 +82,12 @@ export function AnnotationPanel({ s, screen }: Props) {
     <>
       {createPortal(
         <DrawingSurface key={generation} s={s} screen={screen} generation={generation}
-          tool={tool} color={COLORS[color]} thick={thick} />, screen,
+          tool={tool} color={COLORS[color]} thick={thick} lines={lines} edit={edit}
+          add={line => setLines(old => [...old.slice(-63), line])} />, screen,
       )}
       <div ref={bar} className={`annotation-tools ${top ? "top" : ""}`} role="toolbar"
         aria-label={t("annotation.title")} {...{ focusgroup: "toolbar wrap" }}>
+        {!generation && <span className="local-ink-label">{t("annotation.local")}</span>}
         <div role="group" aria-label={t("annotation.tool")}>
           {(Object.keys(TOOLS) as Tool[]).map((name) => {
             const Icon = TOOLS[name];
@@ -108,9 +116,9 @@ export function AnnotationPanel({ s, screen }: Props) {
         {separator}
         <div role="group" aria-label={t("annotation.edit")}>
           <button type="button" className="tb-btn icon" aria-label={t("annotation.undo")} title={t("annotation.undo")}
-            aria-keyshortcuts="Control+Z Meta+Z" onClick={() => s.annotate(generation, { type: "undo" })}><IconUndo /></button>
+            aria-keyshortcuts="Control+Z Meta+Z" onClick={() => edit("undo")}><IconUndo /></button>
           <button type="button" className="tb-btn icon" aria-label={t("annotation.clear")} title={t("annotation.clear")}
-            onClick={() => s.annotate(generation, { type: "clear" })}><IconTrash /></button>
+            onClick={() => edit("clear")}><IconTrash /></button>
           <button type="button" className="tb-btn icon" aria-label={move} title={move}
             onClick={() => setTop(!top)}><IconToolbar edge={top ? "bottom" : "top"} /></button>
           <button type="button" className="tb-btn" title={t("annotation.exitHint")} onClick={exit}>
@@ -122,8 +130,21 @@ export function AnnotationPanel({ s, screen }: Props) {
   );
 }
 
-/** 拖动只画本地预览，松开时提交一笔。之后看到的是真正从远端桌面采集回来的笔迹。 */
-function DrawingSurface({ s, screen, generation, tool, color, thick }: Props & {
+type LocalLine = { canvas: HTMLCanvasElement; display: Stroke["display"]; points: string; width: number; color: number };
+
+function ink({ canvas, display, points, width: pen, color }: LocalLine, key: number) {
+  const { left, top, width, height } = canvas.style;
+  return (
+    <svg key={key} style={{ left, top, width, height }} viewBox={`0 0 ${display.width} ${display.height}`}
+      preserveAspectRatio="none" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <polyline points={points} stroke="#242424" strokeWidth={pen + 2} />
+      <polyline points={points} stroke={`#${color.toString(16).padStart(6, "0")}`} strokeWidth={pen} />
+    </svg>
+  );
+}
+
+function DrawingSurface({ s, screen, generation, tool, color, thick, lines, edit, add }: Props & {
+  lines: LocalLine[]; edit: (type: "undo" | "clear") => void; add: (line: LocalLine) => void;
   generation: number; tool: Tool; color: number; thick: boolean;
 }) {
   const drag = useRef<{ id: number; canvas: HTMLCanvasElement; stroke: Stroke } | null>(null);
@@ -142,7 +163,7 @@ function DrawingSurface({ s, screen, generation, tool, color, thick }: Props & {
       e.stopPropagation();
       if (e.repeat && !undo) return;
       if (drag.current) cancel();
-      else if (undo) s.annotate(generation, { type: "undo" });
+      else if (undo) edit("undo");
       else s.setAnnotating(false);
     };
     doc.addEventListener("keydown", key);
@@ -151,7 +172,7 @@ function DrawingSurface({ s, screen, generation, tool, color, thick }: Props & {
       doc.removeEventListener("keydown", key);
       doc.defaultView?.removeEventListener("blur", cancel);
     };
-  }, [s, screen, generation]);
+  }, [s, screen, generation, edit]);
 
   const sample = (e: PointerEvent, finish = false) => {
     const d = drag.current;
@@ -160,20 +181,18 @@ function DrawingSurface({ s, screen, generation, tool, color, thick }: Props & {
     const rect = canvas.getBoundingClientRect();
     if (canvas.parentElement !== screen || rect.width <= 0 || rect.height <= 0) return cancel();
     stroke.add(e.clientX, e.clientY, rect);
-    if (finish) {
+    if (finish && generation) {
       const action = stroke.finish();
       if (action) s.annotate(generation, action);
       return cancel();
     }
-    const { left, top, width, height } = canvas.style;
     const points = stroke.path().map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
-    setPreview(
-      <svg style={{ left, top, width, height }} viewBox={`0 0 ${stroke.display.width} ${stroke.display.height}`}
-        preserveAspectRatio="none" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-        <polyline points={points} stroke="#242424" strokeWidth={stroke.width + 2} />
-        <polyline points={points} stroke={`#${stroke.color.toString(16)}`} strokeWidth={stroke.width} />
-      </svg>,
-    );
+    const line = { canvas, display: stroke.display, points, color: stroke.color, width: stroke.width };
+    if (finish) {
+      if (points) add(line);
+      return cancel();
+    }
+    setPreview(ink(line, -1));
   };
   return (
     <div className="annotation-surface"
@@ -191,6 +210,7 @@ function DrawingSurface({ s, screen, generation, tool, color, thick }: Props & {
       onPointerUp={(e) => sample(e, true)}
       onPointerCancel={(e) => { if (drag.current?.id === e.pointerId) cancel(); }}
       onLostPointerCapture={(e) => { if (drag.current?.id === e.pointerId) cancel(); }}>
+      {!generation && lines.map((line, i) => line.canvas.parentElement === screen && ink(line, i))}
       {preview}
     </div>
   );

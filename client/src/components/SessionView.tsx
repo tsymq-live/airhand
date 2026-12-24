@@ -83,7 +83,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
     if (wasAnnotating.current && !s.annotationGeneration && s.state === "live" && !s.viewOnly && !s.privacyWanted) {
       setToast(t("annotation.unavailable"));
     }
-    wasAnnotating.current = s.annotating;
+    wasAnnotating.current = s.annotating && !s.localAnnotation;
   }, [s, s.annotating, s.annotationGeneration]);
   const [toastHovered, setToastHovered] = useState(false);
   const [dropping, setDropping] = useState(false);

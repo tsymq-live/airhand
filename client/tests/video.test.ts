@@ -933,3 +933,28 @@ test("VideoPlayer.pushRaw 在浏览器拒绝 colorSpace 时回退不带 colorSpa
     (globalThis as any).VideoFrame = prevFrame;
   }
 });
+
+test("turning off enhancement releases GPU resources once and keeps the video player reusable", () => {
+  const player = new VideoPlayer({} as any);
+  let released = 0;
+  player.setLayout(null, "low");
+  (player as any).enhancer = { dispose() { released++; } };
+  player.setLayout(null, "off");
+  assert.equal(released, 1);
+  player.dispose();
+  assert.equal(released, 1);
+});
+
+test("channel reset drops retained video frames while decoder recovery keeps them for redraw", () => {
+  const player = new VideoPlayer({} as any);
+  let closed = 0;
+  Object.assign(player, { last: { close() { closed++; } }, lastKey: {}, lastCrop: {} });
+  player.reset();
+  assert.equal(closed, 0);
+  player.reset(true);
+  assert.equal(closed, 1);
+  assert.equal((player as any).lastKey, null);
+  assert.equal((player as any).lastCrop, null);
+  player.dispose();
+  assert.equal(closed, 1);
+});

@@ -1,3 +1,4 @@
+import { CopyDeviceCode } from "./CopyDeviceCode";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   cancelConnect, fmtCode, loadCloudDevices, loadDevices, openSession, openTerminal,
@@ -8,7 +9,6 @@ import { bestCodec } from "../lib/codec";
 import {
   buildUnifiedDevices, filterAndSortQuickDevices, rowSessionOpts, type UnifiedDevice,
 } from "../lib/device-list";
-import { relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { PAIRING_PROBLEMS, accountErrorText, problemText, sessionStateText } from "../lib/messages";
 import { IS_REMOTE_WINDOW } from "../lib/platform";
@@ -534,7 +534,6 @@ export function NewTabView() {
                     connectingApp={busy && draft.mode === "application" && code === row.code}
                     connectingTerminal={busy && draft.mode === "terminal" && code === row.code}
                     onlineServer={online}
-                    locale={locale}
                     onConnect={() => connectRow(row)}
                     onViewOnly={() => connectRowViewOnly(row)}
                     onApp={() => connectRowApp(row)}
@@ -559,7 +558,6 @@ function QuickDeviceRow({
   connectingViewOnly,
   connectingTerminal,
   onlineServer,
-  locale,
   onConnect,
   onApp,
   onViewOnly,
@@ -573,7 +571,6 @@ function QuickDeviceRow({
   connectingViewOnly: boolean;
   connectingTerminal: boolean;
   onlineServer: boolean;
-  locale: string;
   onConnect: () => void;
   onApp: () => void;
   onViewOnly: () => void;
@@ -614,12 +611,6 @@ function QuickDeviceRow({
       : row.online === false
         ? t("cloud.offline")
         : t("home.statusSaved");
-
-  const timeLabel = row.lastUsed
-    ? Date.now() - row.lastUsed < 60_000
-      ? t("home.justNow")
-      : relativeTime(row.lastUsed, Date.now(), locale)
-    : row.os || "";
 
   const rowHint = canConnect
     ? t(session ? "newTab.clickSwitch" : "newTab.clickConnect")
@@ -666,13 +657,13 @@ function QuickDeviceRow({
             <span>{statusLabel}</span>
           </span>
           {row.code && <span className="newtab-dev-code mono">{fmtCode(row.code)}</span>}
-          {timeLabel && <span className="newtab-dev-time muted small">{timeLabel}</span>}
         </div>
       </div>
 
       {showActions && (
         <div className="newtab-dev-actions">
           <div className="newtab-dev-tools">
+            <CopyDeviceCode code={row.code} />
             {tools.map(({ label, icon: Icon, pending, run }) => (
               <button
                 key={label}

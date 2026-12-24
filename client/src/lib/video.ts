@@ -150,7 +150,7 @@ export class VideoPlayer {
     this.decoded = 0;
   }
 
-  reset() {
+  reset(releaseFrames = false) {
     this.closeRiv();
     this.rivSoftware = false;
     clearTimeout(this.rivStartupTimer);
@@ -171,10 +171,7 @@ export class VideoPlayer {
     this.queue = [];
     this.queuedBytes = 0;
     this.clearRaw();
-  }
-
-  dispose() {
-    this.reset();
+    if (!releaseFrames) return;
     this.lastKey = null;
     this.resetHevcTrials();
     if (this.last && "close" in this.last) this.last.close();
@@ -182,6 +179,10 @@ export class VideoPlayer {
     this.lastCrop = null;
     this.enhancer?.dispose();
     this.enhancer = null;
+  }
+
+  dispose() {
+    this.reset(true);
   }
 
   private resetHevcTrials() {
@@ -283,6 +284,10 @@ export class VideoPlayer {
     if (this.level === level && this.area?.w === area?.w && this.area?.h === area?.h && this.area?.fixed === area?.fixed) return;
     this.area = area ? { ...area } : null;
     this.level = level;
+    if (level === "off" && !this.last && this.enhancer) {
+      this.enhancer.dispose();
+      this.enhancer = null;
+    }
     if (this.last) this.render(this.last, this.lastCrop);
   }
 
@@ -810,6 +815,11 @@ export class VideoPlayer {
           this.enhancer ??= new StreamEnhancer();
           enhanced = this.enhancer.render(image, plan.w, plan.h, this.level);
         }
+      }
+      // Downscaling also uses the GPU with sharpening off. Keep it until resampling stops.
+      if (!plan.enhance && this.enhancer) {
+        this.enhancer.dispose();
+        this.enhancer = null;
       }
       if (canvas.width !== plan.w || canvas.height !== plan.h) {
         canvas.width = plan.w;

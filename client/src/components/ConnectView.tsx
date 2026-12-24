@@ -1,3 +1,4 @@
+import { CopyDeviceCode } from "./CopyDeviceCode";
 import { useWallpaper } from "./Wallpaper";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Codec, DeviceGroup, HostSettingsAction, SavedDevice } from "../lib/api";
@@ -13,7 +14,7 @@ import { bestCodec } from "../lib/codec";
 import {
   buildUnifiedDevices, cloudSavedTitle, ownedTitle, padCode, rowSessionOpts, type UnifiedDevice,
 } from "../lib/device-list";
-import { UNLOCK_PIN_MAX_LEN, canQuickConnectFromRowEvent, deviceTitle, isValidUnlockPin, relativeTime } from "../lib/devices";
+import { UNLOCK_PIN_MAX_LEN, canQuickConnectFromRowEvent, deviceTitle, isValidUnlockPin } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { createTapTrigger } from "../lib/logs";
 import { PAIRING_PROBLEMS, accountErrorText, problemText, sanitizeServerAddress, sessionStateText } from "../lib/messages";
@@ -374,7 +375,6 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
                 </button>
               </div>
               <div className="dl-th dl-col-status" role="columnheader">{t("home.colStatus")}</div>
-              <div className="dl-th dl-col-time" role="columnheader">{t("home.colLastConnected")}</div>
               <div className="dl-th dl-col-act" role="columnheader">{t("home.colActions")}</div>
             </div>
             <div className="dl-tbody" role="rowgroup">
@@ -447,9 +447,6 @@ function DeviceTableRow({
   const statusLabel = session
     ? (session.state === "live" ? t("home.statusOpen") : sessionStateText(session))
     : (row.online === true ? t("cloud.online") : row.online === false ? t("cloud.offline") : t("home.statusSaved"));
-  const timeLabel = row.lastUsed
-    ? (Date.now() - row.lastUsed < 60_000 ? t("home.justNow") : relativeTime(row.lastUsed, Date.now(), getLang() === "zh" ? "zh-CN" : "en"))
-    : (row.os || (row.code ? fmtCode(row.code) : "—"));
 
   return (
     <div
@@ -494,9 +491,17 @@ function DeviceTableRow({
       <div className="dl-td dl-col-status" role="cell">
         <span className={`dl-status ${statusKind}`}><span className="dl-status-dot" /><span>{statusLabel}</span></span>
       </div>
-      <div className="dl-td dl-col-time" role="cell"><span className="dl-time-text">{timeLabel}</span></div>
 
       <div className="dl-td dl-col-act" role="cell">
+        <div className="dl-quick">
+          <CopyDeviceCode code={row.code} />
+          {isWindowsOrUnknownOs(row.os) && (
+            <button type="button" disabled={!canApp} title={t("apps.choose")} aria-label={t("apps.choose")} onClick={onApp}><IconAppWindow /></button>
+          )}
+          <button type="button" disabled={!canViewOnly} title={t("connect.viewOnly")} aria-label={t("connect.viewOnly")} onClick={onViewOnly}><IconEye /></button>
+          <button type="button" disabled={!canTerminal} title={t("devices.terminal")} aria-label={t("devices.terminal")} onClick={onTerminal}><IconTerminal /></button>
+          <button type="button" title={t("devices.rename")} aria-label={t("devices.rename")} onClick={onStartEdit}><IconPencil /></button>
+        </div>
         <button type="button" className="dl-connect-btn" disabled={!canConnect} onClick={onConnect}>
           <IconPlay size={11} /><span>{t(session ? "home.switch" : "home.connect")}</span>
         </button>

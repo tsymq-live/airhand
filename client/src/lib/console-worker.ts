@@ -134,7 +134,8 @@ class View {
 
   reset() {
     for (const s of this.screens.values()) {
-      s.video.reset();
+      // Channel boundaries never reuse the previous frame, keyframe or GPU textures.
+      s.video.reset(true);
       s.seen = false;
     }
     this.audio.reset();
@@ -431,7 +432,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     }
     case "canvas":
       view.addCanvas(m.stream, m.canvas, m.firstSeq);
-      if (m.firstSeq !== undefined) view.requestKeyframe(m.stream);
+      view.requestKeyframe(m.stream);
       return;
     case "dropCanvas":
       view.screens.get(m.stream)?.video.dispose();

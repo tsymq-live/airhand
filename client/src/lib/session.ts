@@ -298,6 +298,12 @@ export class RemoteSession implements GamepadTarget {
   );
   annotationGeneration = 0;
   annotating = false;
+  private localInk = false;
+
+  // A capability arriving mid-stroke must never turn local ink into remote input.
+  get localAnnotation() {
+    return this.annotating ? this.localInk : this.privacyWanted || !this.annotationGeneration;
+  }
   hostMute: boolean | null = null;
   hostMuteFailed = false;
   private hostMuteWanted = false;
@@ -1724,12 +1730,13 @@ export class RemoteSession implements GamepadTarget {
   }
 
   private setShown(displays: DisplayInfo[], current: number, shown: number[] | undefined) {
+    if (this.annotating && this.localAnnotation) this.setAnnotating(false);
     this.displays = displays;
     this.currentDisplay = current;
     this.shown = shown?.length ? shown : [current];
     if (this.wantName === null) this.wantName = displays[current]?.name ?? null;
     for (const name of [...this.popouts.keys()]) {
-      if (this.maxStreams < 2 || (displays.length > 0 && !displays.some((d) => d.name === name))) this.dropPopout(name);
+      if ((this.maxStreams < 2 && !this.popouts.get(name)?.wholeTab) || (displays.length > 0 && !displays.some((d) => d.name === name))) this.dropPopout(name);
     }
     this.placeCanvases(this.shown);
   }
@@ -1747,7 +1754,11 @@ export class RemoteSession implements GamepadTarget {
     if (this.application && this.appFirstSeq === undefined) return;
     const n = Math.min(displays.length, MAX_STREAMS);
     const first = this.displays[displays[0]];
-    if (!this.application && n > 0 && first && displays.slice(0, n).every((d) => this.homeOf(d))) this.dropPopout(first.name);
+    // Ordinary display popouts must leave a main canvas. Detached tabs own the entire view.
+    const detached = n === 1 && first && this.popouts.get(first.name)?.wholeTab;
+    if (!this.application && !detached && first && displays.slice(0, n).every(d => this.homeOf(d))) {
+      this.dropPopout(first.name);
+    }
     for (let i = 0; i < n; i++) {
       const home = this.homeOf(displays[i]);
       if (!replace && this.canvases[i] && this.canvasHome[i] === home) continue;
@@ -1865,7 +1876,7 @@ export class RemoteSession implements GamepadTarget {
   /** 每个会话单独判断：有任一弹窗可见就保持原画质。单窗口会话弹出后，主窗口里没有画面。 */
   private syncVideo() {
     if (this.disposed) return;
-    let mode: VideoMode = this.application && this.popouts.size ? "paused" : this.mainVideo;
+    let mode: VideoMode = this.popouts.size && (this.application || this.mainStreams.length === 0) ? "paused" : this.mainVideo;
     for (const { popout } of this.popouts.values()) {
       if (!popout.hidden) {
         mode = "active";
@@ -2324,13 +2335,13 @@ export class RemoteSession implements GamepadTarget {
   }
 
   get canAnnotate() {
-    return !this.application && !this.viewOnly && !this.appLocked && this.state === "live" && !this.disposed && this.sid !== null
-      && this.annotationGeneration > 0 && !this.privacyWanted;
+    return !this.application && !this.viewOnly && !this.appLocked && this.state === "live" && !this.disposed && this.sid !== null;
   }
 
   setAnnotating(on: boolean) {
     if (on === this.annotating || (on && !this.canAnnotate)) return;
     if (!on) this.annotate(this.annotationGeneration, { type: "clear" });
+    this.localInk = on && this.localAnnotation;
     this.annotating = on;
     if (on) {
       // 包括单独打开的显示器。退出指针锁定，释放之前按着的键，不改变保存的鼠标模式。
@@ -2359,7 +2370,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   annotate(generation: number, action: Annotation) {
-    if (!this.annotating || !this.canAnnotate || generation !== this.annotationGeneration || this.sid === null) return;
+    if (!this.annotating || this.localAnnotation || !generation || this.privacyWanted || !this.canAnnotate || generation !== this.annotationGeneration || this.sid === null) return;
     this.command({ cmd: "annotate", sid: this.sid, generation, action });
   }
 
@@ -2490,19 +2501,19 @@ export class RemoteSession implements GamepadTarget {
     popout.onReady = () => {
       if (this.opening.get(name) === popout) this.opening.delete(name);
       if (this.disposed || this.sid === null || this.state === "closed" || this.popouts.has(name) || !this.displays.some((d) => d.name === name)) popout.close();
-      else this.attachPopout(name, popout);
+      else this.attachPopout(name, popout, single);
     };
     this.emit();
     return true;
   }
 
-  private attachPopout(name: string, popout: Popout) {
+  private attachPopout(name: string, popout: Popout, wholeTab = false) {
     this.appPopupBlocked = false;
     if (this.application) popout.root.classList.add("application");
     const input = this.newInput(popout.screen, (x, y) => this.locatePopout(popout, x, y), popout.label);
     input.setMode(this.input.mode, false);
     input.setRemoteCursorHidden(!this.cursorVisible);
-    const d: Detached = { name, popout, input };
+    const d: Detached = { name, popout, input, wholeTab };
     this.popouts.set(name, d);
     const frames = api.popouts;
     if (this.application && this.appWindow && frames) {
@@ -2751,6 +2762,7 @@ export class RemoteSession implements GamepadTarget {
 }
 
 interface Detached {
+  wholeTab?: boolean;
   name: string;
   popout: Popout;
   input: RemoteInput;
