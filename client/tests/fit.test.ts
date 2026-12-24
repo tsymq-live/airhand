@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MIN_VIEW_SHORT, fitSize, stricter, targetSize, viewMaxShort } from "../src/lib/fit.ts";
+import { MIN_VIEW_SHORT, fullSize, fitSize, stricter, targetSize, viewMaxShort } from "../src/lib/fit.ts";
 
 test("targetSize 与被控端 encoder::target_size 一致", () => {
   assert.deepEqual(targetSize(1920, 1080, 0), [1920, 1080]);
@@ -82,4 +82,10 @@ test("默认远控窗口（1280×812 减去 44+48=92 顶栏）在各 DPI 下 16:
       assert.deepEqual({ w: fitted.w, h: fitted.h }, { w: vw, h: vh }, `dpr=${dpr} remote=${rw}x${rh}`);
     }
   }
+});
+
+test("cover crops symmetrically while stretch uses both viewport dimensions", () => {
+  assert.deepEqual(fullSize(1920, 1080, 1200, 900, "cover"), { w: 1600, h: 900 });
+  assert.deepEqual(fullSize(1200, 900, 1600, 900, "cover"), { w: 1600, h: 1200 });
+  assert.deepEqual(fullSize(1920, 1080, 1200, 900, "wide"), { w: 1200, h: 900 });
 });

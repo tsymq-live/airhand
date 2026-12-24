@@ -58,6 +58,10 @@ fn upgrade_delay(step: usize, degraded: bool) -> Duration {
     }
 }
 
+fn manual_request(a: &DirectOffer) -> bool {
+    a.round == 0 && a.addrs.is_empty() && a.cert == [0; 32]
+}
+
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
 const RETRY_AFTER_FAILURE: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 const TOPOLOGY_CHECK_EVERY: Duration = Duration::from_secs(20);
@@ -675,8 +679,10 @@ pub(crate) async fn run(mut s: Session) {
         loop {
             tokio::select! {
                 ans = s.answers.recv() => {
-                    if ans.is_none() {
-                        return;
+                    let Some(ans) = ans else { return; };
+                    if manual_request(&ans) {
+                        failures = 0;
+                        break;
                     }
                 }
                 () = tokio::time::sleep(TOPOLOGY_CHECK_EVERY) => {}
@@ -1668,6 +1674,8 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
     tokio::pin!(dual_deadline);
     let mut dual_window_open = arrived.is_some() || !pending_conns.is_empty();
 
+    let mut manual = false;
+    let mut last_request: Option<Instant> = None;
     let mut upgrade_step = 0usize;
     let initially_slow = (primary_kind == PathKind::System && s.link.hub.alt_endpoint().is_some())
         || best_direct_score(&sel, primary_slot.as_ref(), alt_slot.as_ref())
@@ -1839,7 +1847,13 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                 let Some(ans) = ans else {
                     break;
                 };
-                if let Some(ref tx) = upgrade_ans_tx {
+                if manual_request(&ans) {
+                    if upgrade_rx.is_none() && last_request.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)) {
+                        last_request = Some(Instant::now());
+                        manual = true;
+                        upgrade_timer.as_mut().reset(Instant::now());
+                    }
+                } else if let Some(ref tx) = upgrade_ans_tx {
                     let _ = tx.try_send(ans);
                 }
                 None
@@ -1851,7 +1865,7 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                     && !matches!((&primary_slot, &alt_slot), (Some(p), Some(a)) if p.kind != a.kind);
                 let best_score = best_direct_score(&sel, primary_slot.as_ref(), alt_slot.as_ref());
                 let degraded = best_score.is_none_or(|cost| cost >= UPGRADE_HIGH_RTT_MS);
-                if missing_pair || degraded {
+                if std::mem::take(&mut manual) || missing_pair || degraded {
                     debug!(session_id = s.session_id, missing_pair, ?best_score, "retrying direct path exploration");
                     *round += 1;
                     let up_round = *round;

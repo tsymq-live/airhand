@@ -218,6 +218,8 @@ fn scale_mode(s: &str) -> Option<&'static str> {
     match s.trim() {
         "fit" => Some("fit"),
         "localFit" => Some("localFit"),
+        "cover" => Some("cover"),
+        "wide" => Some("wide"),
         "native" => Some("native"),
         _ => None,
     }

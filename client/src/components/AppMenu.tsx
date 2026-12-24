@@ -24,7 +24,7 @@ export function SettingsButton() {
   const title = update ? `${t("menu.title")} · ${t("update.badge", { version: update })}` : t("menu.title");
   return (
     <div className="menu-anchor">
-      <button className={`title-btn ${open ? "on" : ""}`} title={title} aria-label={title} aria-expanded={open} onClick={toggle}>
+      <button className={`title-btn title-settings ${open ? "on" : ""}`} title={title} aria-label={title} aria-expanded={open} onClick={toggle}>
         <IconSettings size={16} /><span>{t("menu.title")}</span>{update && <span className="title-dot" />}
       </button>
       {open && <AppMenu onClose={close} />}
@@ -313,7 +313,7 @@ export function ServerIndicator() {
   const { open, close, toggle } = useMenu();
   const label = t(`server.${server.state}`);
   return (
-    <div className="menu-anchor">
+    <div className="menu-anchor title-server">
       <button className={`server-ind ${status} ${server.state === "connecting" ? "trying" : ""} ${open ? "on" : ""}`} title={`${t("server.title")} · ${label}`} aria-expanded={open} onClick={toggle}>
         <span className="dot" /><span className="server-ind-text">{t(`server.short.${status}`)}</span>
       </button>

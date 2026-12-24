@@ -245,6 +245,7 @@ pub enum SessionEvent {
         height: u16,
         frames: u64,
         direct: bool,
+        route: Option<RouteStats>,
     },
     Notice { notice: NoticeView },
     Clipboard { text: String },
@@ -353,6 +354,36 @@ impl From<Notice> for NoticeView {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteStats {
+    family: &'static str,
+    kind: &'static str,
+    standby: Option<&'static str>,
+    lost_pct: Option<f64>,
+    transport_ms: f64,
+}
+
+fn family(conn: &quinn::Connection) -> &'static str {
+    if conn.remote_address().ip().to_canonical().is_ipv6() { "IPv6" } else { "IPv4" }
+}
+
+impl RouteStats {
+    fn read(paths: &Paths, direct: bool) -> Option<Self> {
+        let (conn, kind, standby) = if direct {
+            (paths.direct()?, paths.active_direct_kind()?.label(), paths.alt_direct().map(|(c, _)| family(&c)))
+        } else {
+            (paths.relay().clone(), "relay", paths.direct().as_ref().map(family))
+        };
+        let path = conn.stats().path;
+        Some(Self {
+            family: family(&conn), kind, standby,
+            lost_pct: (path.sent_packets > 0).then(|| 100.0 * path.lost_packets as f64 / path.sent_packets as f64),
+            transport_ms: conn.rtt().as_secs_f64() * 1000.0,
+        })
+    }
+}
+
 pub(super) struct Stats {
     frames: [u32; MAX_STREAMS as usize],
     bytes: usize,
@@ -430,7 +461,7 @@ impl Stats {
         self.skipped = 0;
     }
 
-    fn event(&mut self, direct: bool) -> SessionEvent {
+    fn event(&mut self, direct: bool, route: Option<RouteStats>) -> SessionEvent {
         self.direct = direct;
         SessionEvent::Stats {
             fps: self.last_fps,
@@ -441,6 +472,7 @@ impl Stats {
             width: self.w,
             height: self.h,
             frames: self.total,
+            route,
             direct,
         }
     }
@@ -603,6 +635,7 @@ pub(super) async fn run(
     let camera_tx = camera.clone();
     let camera_writer = camera_tx.send(session_id, paths.clone(), camera_sealer);
     let mic_paths = paths.clone();
+    let route_paths = paths.clone();
     let (media_tx, mut media_rx) = watch::channel(false);
     let mic_media_rx = media_tx.subscribe();
     info!(sid, "session started");
@@ -1104,7 +1137,7 @@ pub(super) async fn run(
                         s.finish_interval(now.duration_since(prev));
                     }
                 }
-                s.event(direct)
+                s.event(direct, RouteStats::read(&route_paths, direct))
             };
             out.event(event).map_err(|_| ui_closed())?;
             if periodic {
@@ -1347,7 +1380,7 @@ mod tests {
                 kbps,
                 direct: path,
                 ..
-            } = stats.event(direct)
+            } = stats.event(direct, None)
             else {
                 unreachable!()
             };
@@ -1628,6 +1661,7 @@ mod tests {
             width: 1,
             height: 1,
             frames: 2,
+            route: None,
             direct: true,
         };
         let sv = serde_json::to_value(&s).unwrap();

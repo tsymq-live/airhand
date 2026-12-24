@@ -54,3 +54,10 @@ export function fitSize(fw: number, fh: number, vw: number, vh: number): { w: nu
     exact: false,
   };
 }
+
+// Physical pixels. Keep the canvas and input hit-test rectangle identical.
+export function fullSize(fw: number, fh: number, vw: number, vh: number, mode: "cover" | "wide") {
+  const scale = Math.max(vw / Math.max(1, fw), vh / Math.max(1, fh));
+  return mode === "wide" ? { w: vw, h: vh } :
+    { w: Math.max(vw, Math.round(fw * scale)), h: Math.max(vh, Math.round(fh * scale)) };
+}

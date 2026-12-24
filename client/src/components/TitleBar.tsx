@@ -9,7 +9,7 @@ import { isDesktop, showGrid, store, useSession, useSessionBadge, useSessionTitl
 import { AccountButton } from "./AccountMenu";
 import { ServerIndicator, SettingsButton } from "./AppMenu";
 import {
-  IconAppWindow, IconClose, IconEyeActive, IconGrid, IconLock, IconMonitor, IconMonitorPlus, IconPlus,
+  DeviceOsIcon, IconAppWindow, IconClose, IconEyeActive, IconGrid, IconLock, IconMonitor, IconMonitorPlus, IconPlus,
   IconRefresh, IconTerminal, IconWarn, IconWinClose, IconWinMaximize, IconWinMinimize, IconWinRestore,
 } from "./Icons";
 import remoteIcon from "../assets/remote-window.png";
@@ -136,7 +136,14 @@ function TabStrip() {
       el.classList.remove("dragging");
       if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
     };
-    const up = () => cleanup();
+    const up = (event: PointerEvent) => {
+      const s = sessions.find(item => item.id === id);
+      const detach = event.clientY > el.getBoundingClientRect().bottom + 48;
+      cleanup();
+      if (detach && s && isDesktop(s) && !s.application && s.shown.length === 1) {
+        s.popOut(s.shown[0], true);
+      }
+    };
     dragCleanupRef.current = cleanup;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -261,6 +268,7 @@ function SessionTab({ s, active, onPress, onContextMenu }: {
           : terminal ? <IconTerminal size={15} className={`tab-term ${s.state}`} />
           : app ? <IconAppWindow size={16} className={`tab-term ${s.state}`} />
           : viewOnly ? <IconEyeActive size={15} className={`tab-term ${s.state}`} />
+          : s.kind === "desktop" && s.hostPlatform ? <DeviceOsIcon os={s.hostPlatform === "mac" ? "macOS" : s.hostPlatform} name={name} size={18} />
           : <span className={`avatar tiny ${s.state}`}>{name.slice(0, 1).toUpperCase()}</span>}
       </span>
       <span className="tab-title">{tabName}</span>

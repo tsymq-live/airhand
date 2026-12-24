@@ -12,13 +12,13 @@ import { LocalFiles } from "../lib/files";
 import { gamepads } from "../lib/gamepad";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { errorText, gamepadHint, noticeText, sessionStateText } from "../lib/messages";
-import { CODEC_LABEL } from "../lib/presets";
+import { ConnectionInfo } from "./ConnectionInfo";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { VIRTUAL_SCALES } from "../lib/device-prefs";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import {
-  IconAppWindow, IconArrowLeft, IconChevron, IconChevronRight, IconPlug, IconClipboard, IconClose, IconController, IconCpu, IconEye, IconEyeActive,
+  IconAppWindow, IconArrowLeft, IconChevron, IconChevronRight, IconPlug, IconClipboard, IconClose, IconController, IconToolbar, IconEye, IconEyeActive,
   IconFit, IconGamepad, IconKeyboard, IconCamera, IconMic, IconMicOff, IconMonitor,
   IconMonitorPlus, IconMouse, IconPointer, IconPopIn, IconPopOut,
   IconShield, IconShieldOff, IconSliders, IconVirtualScreen,
@@ -26,7 +26,7 @@ import {
 } from "./Icons";
 import { ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
 import { Popover } from "./Popover";
-import { QualityPanel, fmtKbps } from "./QualityPanel";
+import { QualityPanel } from "./QualityPanel";
 import { CanvasHost, SessionStatusOverlay } from "./SessionShared";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { ShortcutPicker, SystemShortcuts } from "./SystemShortcuts";
@@ -55,7 +55,7 @@ const combosFor = (platform: Platform | null, os: string) =>
   platform === "mac" ? MAC_COMBOS : platform === "linux" ? LINUX_COMBOS : platform === "windows" ? WINDOWS_COMBOS
     : (os === "" || /windows/i.test(os) ? WINDOWS_COMBOS : /^macos/i.test(os) ? MAC_COMBOS : LINUX_COMBOS);
 
-type Menu = null | "peripherals" | "quality" | "scale" | "keys" | "display" | "clipboard" | "audio" | "privacy" | "notices" | "sessions";
+type Menu = null | "network" | "peripherals" | "quality" | "scale" | "keys" | "display" | "clipboard" | "audio" | "privacy" | "notices" | "sessions";
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
 
 function MenuToggle({ label, checked, disabled, onChange }: {
@@ -144,23 +144,22 @@ export function SessionView({ s }: { s: RemoteSession }) {
     s.focus();
   };
 
-  const st = s.stats;
+  const [compact, setCompact] = useState(() => localStorage.getItem("airhand.compact") === "1");
+  const detached = !s.application && s.shown.length === 1 && s.isPopped(s.shown[0]);
   const live = s.state === "live";
   const detachedApp = s.application && s.isPopped(0);
   useEffect(() => {
     if (s.appPopupBlocked) setToast(t("apps.blocked"));
   }, [s.appPopupBlocked]);
   const showingAll = s.allDisplays && s.shown.length > 1;
-  const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
-  const rttClass = rtt == null ? "" : rtt < 60 ? "good" : rtt < 150 ? "ok" : "bad";
   const audioPlaybackWarn = s.audioEnabled && (s.audioError !== null || s.noOpus);
   const audioWarn = audioPlaybackWarn || s.hostMuteFailed;
   const hostLabel = s.application ? `${s.appWindow?.title ?? t("connect.application")} · ${title}` : title;
 
   return (
     <div className={`session-view ${immersive ? "immersive" : ""}`}>
-      <SessionToolbar fullscreen={immersive}>
-        <div className="addr">
+      <SessionToolbar fullscreen={immersive} compact={compact && live}>
+        <div className="addr session-info">
           {immersive && multi ? (
             <div className="menu-anchor addr-switch">
               <button className={`addr-title switcher ${menu === "sessions" ? "on" : ""}`} title={t("session.switchSession")} onClick={() => toggleMenu("sessions")}>
@@ -168,27 +167,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
               </button>
               {menu === "sessions" && <SessionSwitcher current={s} onClose={closeMenu} />}
             </div>
-          ) : (
-            <div className="addr-title"><span className={`dot ${s.state}`} /><span className="host" title={hostLabel}>{hostLabel}</span></div>
-          )}
-          <span className="addr-code" title={s.safety ? `${t("session.safety", { code: s.safety })} · ${t("session.safetyHint")}` : undefined}>{fmtCode(s.code)}</span>
-          <div className="addr-stats">
-            {live && s.application && !s.appWindow ? null : live ? (
-              <>
-                <span>{Math.round(st.fps)} fps</span>
-                <span>{fmtKbps(st.kbps)}</span>
-                <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt} ms` : "— ms"}</span>
-                {st.direct !== null && <span className="muted" title={t("session.pathTitle")}>{st.direct ? t("session.direct") : t("session.relayed")}</span>}
-                {s.syncActive && s.syncStats.videoDelayMs >= 5 && <span className="muted" title={t("session.syncTitle")}>{t("session.sync", { ms: Math.round(s.syncStats.videoDelayMs) })}</span>}
-                {st.width > 0 && <span className="muted stat-res">{st.width}×{st.height}</span>}
-              </>
-            ) : <span className="muted">{sessionStateText(s)}</span>}
-          </div>
-          {s.encoder && live && (!s.application || s.appWindow) && (
-            <span className={`tag ${s.encoder.hardware ? "hw" : ""}`} title={s.encoder.name}>
-              <IconCpu size={13} /><span className="tag-text">{CODEC_LABEL[s.encoder.codec]} · {s.encoder.hardware ? t("session.hwEncoding") : t("session.swEncoding")}</span>
-            </span>
-          )}
+          ) : null}
+          {live ? <ConnectionInfo s={s} title={hostLabel} open={menu === "network"}
+            toggle={() => toggleMenu("network")} close={closeMenu} />
+            : <span className="muted">{sessionStateText(s)}</span>}
           {s.guestThrottled && live && (
             <span className="tag warn" title={t("session.guestThrottledHint")}><span className="tag-text">{t("session.guestThrottled")}</span></span>
           )}
@@ -344,7 +326,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
           {!s.viewOnly && !s.application && (
             <div className="menu-anchor">
-              <button className={`tb-btn ${menu === "clipboard" ? "on" : ""}`} title={t("session.clipboard")} onClick={() => toggleMenu("clipboard")}>
+              <button className={`tb-btn ${menu === "clipboard" || s.clipboardSync ? "on" : ""}`} title={t("session.clipboard")} onClick={() => toggleMenu("clipboard")}>
                 <IconClipboard size={16} /><span>{t("session.clipboard")}</span>{s.clipboardSync && <span className="tb-dot" />}
               </button>
               {menu === "clipboard" && (
@@ -423,6 +405,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </div>
           )}
 
+          {!immersive && live && <button className={`tb-btn icon ${compact ? "on" : ""}`} aria-pressed={compact}
+            title={t(compact ? "toolbar.pin" : "toolbar.compact")} aria-label={t(compact ? "toolbar.pin" : "toolbar.compact")}
+            onClick={() => {
+              setCompact(!compact);
+              localStorage.setItem("airhand.compact", compact ? "0" : "1");
+              closeMenu();
+            }}><IconToolbar edge="top" size={16}/></button>}
           <FullscreenControls fullscreen={immersive} target={s} onToggle={fullscreen} />
         </div>
       </SessionToolbar>
@@ -444,6 +433,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
         }}
       >
+        {detached && <div className="detached-dock">
+          <button onClick={() => s.focusPopout(s.shown[0])}>{t("session.inWindow")}</button>
+          <button onClick={() => s.dockDisplay(s.shown[0])}><IconPopIn size={16}/>{t("session.popIn")}</button>
+        </div>}
         {s.switchingMode && (
           <div className="mode-progress" role="status">
             <span className="spinner" />{t(s.viewOnly ? "session.requestingControl" : "session.enteringView")}
@@ -642,7 +635,7 @@ function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const zoomed = s.scaleMode === "native" && s.zoom !== 1;
   return (
     <Dropdown onClose={onClose} className="scale-menu">
-      {SCALE_MODES.map((m) => (
+      {SCALE_MODES.filter(m => (!s.application && s.shown.length <= 1) || (m !== "wide" && m !== "cover")).map((m) => (
         <button key={m} className={`dd-item ${s.scaleMode === m && s.zoom === 1 ? "active" : ""}`} aria-pressed={s.scaleMode === m && s.zoom === 1} onClick={() => { s.setScaleMode(m); onClose(); }}>
           {t(`scale.${m}`)}
         </button>

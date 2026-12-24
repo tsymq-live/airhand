@@ -294,3 +294,9 @@ test("虚拟屏幕与自定义分辨率校验、存储转换与云端清空同�
     updatedAt: 200,
   });
 });
+
+test("single desktop crop and stretch preferences survive sanitizing", () => {
+  for (const scaleMode of ["cover", "wide"]) {
+    assert.equal(sanitizeDevicePrefs({ scaleMode }).scaleMode, scaleMode);
+  }
+});

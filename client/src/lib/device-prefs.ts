@@ -2,7 +2,7 @@ import type { Codec, MouseMode, QualitySettings, SavedDevice } from "./api";
 
 export const VIRTUAL_SCALES = [0, 100, 125, 150, 175, 200];
 
-export type ScaleModePref = "fit" | "localFit" | "native";
+export type ScaleModePref = "fit" | "localFit" | "native" | "cover" | "wide";
 
 export const MUTABLE_NOTICE_KINDS = [
   "audioFailed",
@@ -75,7 +75,7 @@ export const DEVICE_PREFS_STORAGE_KEY = "airhand.devicePrefs";
 
 const VALID_CODECS = new Set<Codec>(["h264", "h265", "av1", "av1High", "riv"]);
 const VALID_MOUSE = new Set<MouseMode>(["auto", "desktop", "game"]);
-const VALID_SCALE = new Set<ScaleModePref>(["fit", "localFit", "native"]);
+const VALID_SCALE = new Set<ScaleModePref>(["fit", "localFit", "native", "cover", "wide"]);
 const VALID_CODE = /^[1-9]\d{5}$/;
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {

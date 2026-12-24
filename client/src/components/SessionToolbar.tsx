@@ -6,12 +6,13 @@ import { IconExpand, IconShrink, IconToolbar } from "./Icons";
 import { Popover } from "./Popover";
 
 /** 桌面、终端和单独窗口共用。 */
-export function SessionToolbar({ fullscreen, popout = false, children }: {
+export function SessionToolbar({ fullscreen, popout = false, compact = false, children }: {
   fullscreen: boolean;
   popout?: boolean;
+  compact?: boolean;
   children: ReactNode;
 }) {
-  const edge = useStore((st) => (fullscreen ? st.toolbarEdge : undefined));
+  const edge = useStore((st) => (fullscreen ? st.toolbarEdge : compact ? "top" as const : undefined));
   const bar = useRef<HTMLElement>(null);
   // 在全屏中切换连接时鼠标还在工具栏上，先显示新工具栏。
   const [revealed, setRevealed] = useState(!!edge);
@@ -20,9 +21,26 @@ export function SessionToolbar({ fullscreen, popout = false, children }: {
       setRevealed(false);
       return;
     }
-    return watchToolbarEdge(bar.current!, edge, setRevealed);
-  }, [edge]);
+    const el = bar.current!;
+    if (compact && !fullscreen) {
+      let timer: number;
+      const reveal = () => {
+        clearTimeout(timer);
+        setRevealed(true);
+        timer = window.setTimeout(() => setRevealed(false), 2000);
+      };
+      const move = (e: PointerEvent) => {
+        const top = el.parentElement!.getBoundingClientRect().top;
+        if (el.contains(e.target as Node) || (!e.buttons && e.clientY >= top && e.clientY < top + 7)) reveal();
+      };
+      reveal();
+      window.addEventListener("pointermove", move);
+      return () => { clearTimeout(timer); window.removeEventListener("pointermove", move); };
+    }
+    return watchToolbarEdge(el, edge, setRevealed);
+  }, [edge, compact, fullscreen]);
   const classes = [popout ? "popout-bar" : "toolbar"];
+  if (compact && !fullscreen) classes.push("compact-bar");
   if (edge) classes.push("floating-bar");
   if (edge === "left" || edge === "right") classes.push("side-bar");
   if (revealed) classes.push("revealed");

@@ -312,6 +312,7 @@ export type SessionEvent =
   | { type: "applications"; state: ApplicationState; windows: AppWindow[]; firstSeq: number }
   | {
       type: "stats";
+      route?: RouteStats | null;
       fps: number;
       kbps: number;
       rttMs: number | null;
@@ -417,6 +418,7 @@ export type Command =
   | { cmd: "terminalAck"; sid: number; term: number; offset: number }
   | { cmd: "terminalClose"; sid: number; term: number }
   | { cmd: "nativeDecode"; sid: number; codecs: Codec[] }
+  | { cmd: "reprobe"; sid: number }
   | { cmd: "telemetry"; sid: number; telemetry: FrontendTelemetry };
 
 export type AppWindowAction =
@@ -1149,4 +1151,13 @@ export const api: Backend = isTauri() ? tauriBackend() : webBackend();
 export function toProblem(e: unknown): Problem {
   if (typeof e === "object" && e !== null && typeof (e as { kind?: unknown }).kind === "string") return e as Problem;
   return { kind: "failed", detail: e instanceof Error ? e.message : String(e) };
+}
+
+
+export interface RouteStats {
+  family: "IPv4" | "IPv6";
+  kind: "physical_bypass" | "system" | "relay";
+  standby: "IPv4" | "IPv6" | null;
+  lostPct: number | null;
+  transportMs: number;
 }

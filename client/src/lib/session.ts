@@ -61,7 +61,7 @@ import type { MediaView, ViewDebugStats, NativeVideoStatus, VideoRect } from "./
 import { RECOVERS, type SessionNotice } from "./messages";
 import { CODEC_LABEL } from "./presets";
 import { store } from "./store";
-import { fitSize, viewMaxShort } from "./fit";
+import { fitSize, fullSize, viewMaxShort } from "./fit";
 import { renderPlan, type Area } from "./enhance";
 import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
 import { Popout } from "./popout";
@@ -72,7 +72,7 @@ export type SessionState = "connecting" | "live" | "reconnecting" | "waiting" | 
 const NATIVE_RETRY_MS = [500, 2000, 5000];
 const NATIVE_STABLE_MS = 30_000;
 type VideoMode = "active" | "background" | "paused";
-export const SCALE_MODES = ["fit", "localFit", "native"] as const;
+export const SCALE_MODES = ["fit", "localFit", "native", "cover", "wide"] as const;
 export type ScaleMode = (typeof SCALE_MODES)[number];
 export const ZOOM_LEVELS = [0.5, 0.75, 1.5, 2, 2.5, 3, 3.5, 4] as const;
 const MAX_ZOOM = ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
@@ -93,6 +93,9 @@ export interface Stats {
   decodeMs: number;
   /** 当前媒体选路；本次连接还没收到统计时不显示 */
   direct: boolean | null;
+  route?: import("./api").RouteStats | null;
+  jitterMs?: number | null;
+  stallPct?: number;
 }
 
 function initialStats(): Stats {
@@ -254,6 +257,8 @@ export class RemoteSession implements GamepadTarget {
   hostActions: SystemAction[] = [];
   encoder: EncoderState | null = null;
   stats = initialStats();
+  latencyHistory: { at: number; ms: number }[] = [];
+  probeAfter = 0;
   blockingNotice: SessionNotice | null = null;
   toastNotice: ToastNotice | null = null;
   toolbarNoticeSeq = 0;
@@ -478,7 +483,7 @@ export class RemoteSession implements GamepadTarget {
     this.savedGamepadEnabled = p?.gamepad ?? true;
     this.gamepadEnabled = !locked && this.savedGamepadEnabled;
     this.savedMouseMode = p?.mouse ?? saved?.mouse ?? "auto";
-    this.scaleMode = p?.scaleMode === "native" || p?.scaleMode === "localFit" ? p.scaleMode : "fit";
+    this.scaleMode = p?.scaleMode === "cover" || p?.scaleMode === "wide" || p?.scaleMode === "native" || p?.scaleMode === "localFit" ? p.scaleMode : "fit";
     this.zoom =
       this.scaleMode === "native" && typeof p?.zoom === "number" && Number.isFinite(p.zoom)
         ? Math.max(ZOOM_LEVELS[0], Math.min(MAX_ZOOM, p.zoom))
@@ -787,6 +792,8 @@ export class RemoteSession implements GamepadTarget {
     this.hostPlatform = null;
     if (this.application) this.clearApplication();
     this.stats = initialStats();
+    this.latencyHistory = [];
+    this.probeAfter = 0;
     this.unlockSentSid = null;
     this.cursorSlots.clear();
     this.blockingNotice = null;
@@ -1059,7 +1066,15 @@ export class RemoteSession implements GamepadTarget {
         this.onApplications(ev);
         break;
       case "stats":
+        if (ev.rttMs != null && Number.isFinite(ev.rttMs)) {
+          const at = Date.now();
+          this.latencyHistory = this.latencyHistory.filter(p => at - p.at < 60000).slice(-119);
+          this.latencyHistory.push({ at, ms: ev.rttMs });
+        }
         this.stats = {
+          route: ev.route,
+          jitterMs: ev.jitterMs,
+          stallPct: ev.stallPct,
           fps: ev.fps,
           kbps: ev.kbps,
           rttMs: ev.rttMs,
@@ -1493,7 +1508,7 @@ export class RemoteSession implements GamepadTarget {
     if (!nativeDecoders.length) return;
     this.nativeAvailable = false;
     if (this.disposed || this.nativeFailures > NATIVE_RETRY_MS.length || this.state !== "live" || this.sid === null ||
-        this.appLocked || this.mainVideo !== "active" || !this.interactive || !this.hostEl || this.application ||
+        this.scaleMode === "wide" || this.appLocked || this.mainVideo !== "active" || !this.interactive || !this.hostEl || this.application ||
         this.syncOn || this.screenEnabled || this.popouts.size || this.streamCount !== 1 ||
         this.canvasHome[0] || enhance !== "off") return this.stopNative();
     const r = this.canvases[0].getBoundingClientRect();
@@ -1599,10 +1614,12 @@ export class RemoteSession implements GamepadTarget {
     if (main.length === 1) {
       const m = main[0];
       const { w: fw, h: fh } = this.frameSize(m);
-      const size = area ? fitSize(fw, fh, area.w, area.h) : { w: Math.round(fw * zoom), h: Math.round(fh * zoom), exact: zoom === 1 };
+      const fill = this.interactive && !this.application && (this.scaleMode === "cover" || this.scaleMode === "wide") ? this.scaleMode : null;
+      const size = !area ? { w: Math.round(fw * zoom), h: Math.round(fh * zoom) }
+        : fill ? fullSize(fw, fh, area.w, area.h, fill) : fitSize(fw, fh, area.w, area.h);
       tiles = [{ x: 0, y: 0, w: size.w, h: size.h }];
       box = size;
-      snap = this.sendLayout(m, zoom < 1 ? { w: size.w, h: size.h, fixed: true } : area, size);
+      snap = this.sendLayout(m, fill || zoom < 1 ? { w: size.w, h: size.h, fixed: true } : area, size);
     } else if (main.length > 1) {
       const placed = layoutTiles(placeDisplays(main.map((i) => this.displays[this.shown[i]])), area, zoom);
       tiles = placed.tiles;
@@ -2455,8 +2472,10 @@ export class RemoteSession implements GamepadTarget {
     return want.length + pending.length < Math.min(this.maxStreams, MAX_STREAMS);
   }
 
-  popOut(index: number): boolean {
-    if (!this.canPopOut(index)) return false;
+  popOut(index: number, detachTab = false): boolean {
+    const single = detachTab && !this.application && this.state === "live" && this.shown.length === 1
+      && this.shown[0] === index && !!this.displays[index] && !this.isPopped(index);
+    if (!single && !this.canPopOut(index)) return false;
     const name = this.displays[index].name;
     const popout = Popout.open(this.appWindow?.title || this.hostName || this.code, this.appWindow ?? undefined);
     if (!popout) return false;

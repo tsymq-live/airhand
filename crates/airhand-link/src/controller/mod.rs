@@ -223,6 +223,7 @@ pub enum Command {
         sid: u32,
         term: u32,
     },
+    Reprobe { sid: u32 },
     Telemetry {
         sid: u32,
         #[serde(default)]
@@ -359,6 +360,7 @@ impl std::fmt::Debug for Command {
                 .field("sid", sid)
                 .field("term", term)
                 .finish(),
+            Self::Reprobe { sid } => f.debug_struct("Reprobe").field("sid", sid).finish(),
             Self::Telemetry { sid, .. } => f
                 .debug_struct("Telemetry")
                 .field("sid", sid)
@@ -403,6 +405,7 @@ impl Command {
             | Command::TerminalResize { sid, .. }
             | Command::TerminalAck { sid, .. }
             | Command::TerminalClose { sid, .. }
+            | Command::Reprobe { sid }
             | Command::Telemetry { sid, .. } => *sid,
         }
     }
@@ -1230,6 +1233,10 @@ impl ControllerService {
                 offset,
             } => (sid, terminal(TermRequest::Ack { id, offset })),
             Command::TerminalClose { sid, term: id } => (sid, terminal(TermRequest::Close { id })),
+            // Round zero is never negotiated. Older hosts ignore it as a stale answer.
+            Command::Reprobe { sid } => (sid, ControllerMsg::Direct(airhand_proto::session::DirectOffer {
+                round: 0, addrs: Vec::new(), cert: [0; 32], nat: Default::default(),
+            })),
             Command::Telemetry { sid, telemetry } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 if let Some(s) = sessions.get(&sid) {
