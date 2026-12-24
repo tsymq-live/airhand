@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish a Windows-only GitHub release for manual download"
+        description: "Publish Windows only (X.Y.Z-rc.N for in-app preview, X.Y.Z for manual download)"
         type: boolean
         default: false
       server:
@@ -16,7 +16,7 @@ on:
         required: false
         default: ""
       version:
-        description: "Optional version override (e.g. 0.4.1, empty = tauri.conf.json version)"
+        description: "Optional version override (e.g. 0.6.25-rc.1, empty = tauri.conf.json version)"
         required: false
         default: ""
   pull_request:
@@ -174,8 +174,17 @@ jobs:
           [[ "${#installers[@]}" == 1 && -f "${installers[0]}" ]]
           version="${installers[0]#AirhandPlus_}"
           version="${version%_windows-x64-setup.exe}"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          gh release create "windows-$version" "${installers[0]}" SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --latest=false \
-            --title "Airhand Plus $version for Windows" \
-            --notes "Windows x64 installer for manual updates. See the release commit for changes."
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.(0|[1-9][0-9]*)$ ]]; then
+            # The desktop preview channel requires a v-prefixed SemVer tag.
+            # Use GITHUB_TOKEN so creating this tag does not trigger release.yml.
+            gh release create "v$version" "${installers[0]}" SHA256SUMS.txt \
+              --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Airhand Plus v$version Windows Preview" \
+              --notes "Windows x64 预览版。通过托盘的更新菜单选择预发布版即可检查更新。此版本仅包含 Windows 客户端，正式通道不受影响。"
+          else
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            gh release create "windows-$version" "${installers[0]}" SHA256SUMS.txt \
+              --target "$GITHUB_SHA" --latest=false \
+              --title "Airhand Plus $version for Windows" \
+              --notes "Windows x64 installer for manual updates. See the release commit for changes."
+          fi

@@ -1,3 +1,5 @@
+#[cfg(any(windows, test))]
+mod v6;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -423,6 +425,11 @@ pub(crate) async fn run(s: Session) {
         )
         .await;
 
+        let token = derive_token(&offer.cert, &cert.fingerprint, offer.round);
+        #[cfg(windows)]
+        let mut ours = ours;
+        #[cfg(windows)]
+        let race = v6::Race::prepare(&hub, &punch, initial_alt, &offer, &mut ours, token);
         let alt_kind = initial_alt.map(|a| a.kind);
         let effective_nat = select_effective_nat(primary_kind, &primary_nat, alt_kind, alt_nat.as_ref());
         let display_observed = select_display_observed(primary_kind, &primary_nat, alt_kind, alt_nat.as_ref());
@@ -445,7 +452,6 @@ pub(crate) async fn run(s: Session) {
             d.alt_direct_kind = None;
         }
 
-        let token = derive_token(&offer.cert, &cert.fingerprint, offer.round);
         let (punch_rx, _punch_guard) = punch.register(token);
         let (alt_punch_rx, _alt_punch_guard) = match initial_alt {
             Some(a) => {
@@ -490,6 +496,8 @@ pub(crate) async fn run(s: Session) {
                 &offer,
                 effective_nat,
                 &ours,
+                #[cfg(windows)]
+                race,
                 token,
                 punch_rx,
                 alt_punch_rx,
@@ -1094,6 +1102,11 @@ pub(crate) async fn run(s: Session) {
                             up_offer.round,
                         )
                         .await;
+                        let token = derive_token(&up_offer.cert, &cert.fingerprint, up_offer.round);
+                        #[cfg(windows)]
+                        let mut up_ours = up_ours;
+                        #[cfg(windows)]
+                        let race = v6::Race::prepare(&hub, &punch, alt, &up_offer, &mut up_ours, token);
                         let alt_kind = alt.map(|a| a.kind);
                         let eff_nat = select_effective_nat(primary_kind, &p_nat, alt_kind, a_nat.as_ref());
                         let disp_obs = select_display_observed(primary_kind, &p_nat, alt_kind, a_nat.as_ref());
@@ -1115,8 +1128,6 @@ pub(crate) async fn run(s: Session) {
                                 .collect();
                         }
 
-                        let token =
-                            derive_token(&up_offer.cert, &cert.fingerprint, up_offer.round);
                         let (punch_rx, _punch_guard) = punch.register(token);
                         let (alt_punch_rx, _alt_punch_guard) = match alt {
                             Some(a) => {
@@ -1149,6 +1160,8 @@ pub(crate) async fn run(s: Session) {
                             &up_offer,
                             eff_nat,
                             &up_ours,
+                            #[cfg(windows)]
+                            race,
                             token,
                             punch_rx,
                             alt_punch_rx,
@@ -1217,13 +1230,22 @@ pub(crate) async fn run(s: Session) {
                     }
                 };
 
+                // The host can still be measuring the first replacement when
+                // a second winner arrives. Keep one working lane for the round.
+                let protected = paths.media_via();
+                let had_live = primary_slot.is_some() || secondary_slot.is_some();
                 let mut attached_primary_now = false;
                 let mut upgraded_any = false;
                 for (idx, cand) in std::iter::once(cand1).chain(cand2).enumerate() {
+                    if upgraded_any && had_live {
+                        close_dial_win(cand, b"standby retained");
+                        continue;
+                    }
                     if idx == 1 && attached_primary_now && primary_slot.is_some() && secondary_slot.is_none() {
                         tokio::time::sleep(SECONDARY_ATTACH_DELAY).await;
                     }
                     let Some(target_via) = pick_upgrade_slot(
+                        protected,
                         &cand,
                         primary_slot.as_ref(),
                         secondary_slot.as_ref(),
@@ -1579,16 +1601,26 @@ fn pick_upgrade_slot_view(
     }
 }
 
+fn protect_media(
+    proposed: Via, media: Via, cand: SlotView, primary: Option<SlotView>, secondary: Option<SlotView>,
+) -> Option<Via> {
+    let (Some(p), Some(a)) = (primary, secondary) else { return Some(proposed); };
+    if proposed != media { return Some(proposed); }
+    let (other, standby) = if media == Via::Direct { (Via::DirectAlt, a) } else { (Via::Direct, p) };
+    (cand.score_ms + super::select::back_margin(cand.score_ms) < standby.score_ms).then_some(other)
+}
+
 fn pick_upgrade_slot(
+    media: Via,
     cand: &DialWin,
     primary: Option<&ActiveSlot>,
     secondary: Option<&ActiveSlot>,
 ) -> Option<Via> {
-    pick_upgrade_slot_view(
-        SlotView::from_dial(cand),
-        primary.map(SlotView::from_active),
-        secondary.map(SlotView::from_active),
-    )
+    let cand = SlotView::from_dial(cand);
+    let p = primary.map(SlotView::from_active);
+    let a = secondary.map(SlotView::from_active);
+    let proposed = pick_upgrade_slot_view(cand, p, a)?;
+    protect_media(proposed, media, cand, p, a)
 }
 
 async fn recv_newer_offer(offers: &mut mpsc::Receiver<DirectOffer>, min_round: u32) -> Option<DirectOffer> {
@@ -1704,6 +1736,7 @@ async fn connect_round(
     offer: &DirectOffer,
     ctrl_nat: &NatProfile,
     ours: &[SocketAddr],
+    #[cfg(windows)] race: v6::Race,
     token: [u8; 16],
     mut punch_rx: mpsc::Receiver<super::socket::PunchEvent>,
     mut alt_punch_rx: Option<mpsc::Receiver<super::socket::PunchEvent>>,
@@ -1963,6 +1996,12 @@ async fn connect_round(
                 }
                 () = &mut wan_grace, if !wan_done => {
                     wan_done = true;
+                    #[cfg(windows)]
+                    for (ep, _) in &race.lanes {
+                        for &addr in &race.peers {
+                            start_handshake(&report, ep, PathKind::PhysicalBypass, &config, addr, &mut attempts);
+                        }
+                    }
                     for &addr in &punch_targets {
                         spawn_dial(
                             &report,
@@ -2000,6 +2039,12 @@ async fn connect_round(
                         send_punch_to(punch, primary_kind, addr, &pkt);
                         if let Some(alt_tr) = alt {
                             send_punch_to(&alt_tr.punch, alt_tr.kind, addr, &pkt);
+                        }
+                    }
+                    #[cfg(windows)]
+                    for (_, sender) in &race.lanes {
+                        for &addr in &race.peers {
+                            sender.send_punch(addr, &PunchPacket::ping(token, rand::random()));
                         }
                     }
                     punch_iter += 1;
@@ -2386,8 +2431,11 @@ fn select_secondary_pos(
     let diverse = |k: PathKind, addr: SocketAddr| {
         k != primary_kind || !same_network_endpoint(canonical(addr).ip(), primary_remote.ip())
     };
+    // A different local interface may still terminate at the same proxy IP.
+    // Prefer an independent peer network, preserving score order within it.
     rest.iter()
-        .position(|&(k, addr)| diverse(k, addr) && canonical(addr) != primary_remote)
+        .position(|&(_, addr)| !same_network_endpoint(canonical(addr).ip(), primary_remote.ip()))
+        .or_else(|| rest.iter().position(|&(k, addr)| diverse(k, addr) && canonical(addr) != primary_remote))
         .or_else(|| rest.iter().position(|&(k, addr)| diverse(k, addr)))
 }
 
@@ -2434,7 +2482,16 @@ fn spawn_dial(
         dialed_counts[slot_idx] += 1;
     }
 
+    start_handshake(report, endpoint, kind, config, addr, attempts);
+}
+
+fn start_handshake(
+    report: &Arc<super::recovery::DialReport>, endpoint: &Endpoint, kind: PathKind,
+    config: &quinn::ClientConfig, addr: SocketAddr,
+    attempts: &mut JoinSet<Result<(PathKind, Connection)>>,
+) {
     let attempt = report.attempt(kind, addr);
+    let bound = endpoint.local_addr().ok();
     match endpoint.connect_with(config.clone(), addr, SERVER_NAME) {
         Ok(connecting) => {
             attempts.spawn(async move {
@@ -2442,7 +2499,7 @@ fn spawn_dial(
                     Ok(Ok(conn)) => {
                         if let Some(a) = attempt { a.finish(Ok(())); }
                         if kind == PathKind::PhysicalBypass {
-                            tracing::info!(%addr, local = ?conn.local_ip(), rtt_ms = conn.rtt().as_secs_f64() * 1000.0,
+                            tracing::info!(%addr, ?bound, local = ?conn.local_ip(), rtt_ms = conn.rtt().as_secs_f64() * 1000.0,
                                 "controller physical QUIC handshake completed");
                         }
                         Ok((kind, conn))
@@ -2589,6 +2646,25 @@ mod tests {
             pick_upgrade_slot_view(redundant_slow_bypass, Some(sys_slot), Some(fast_bypass)),
             None
         );
+    }
+
+    #[test]
+    fn preserve_live_media_when_both_slots_are_full() {
+        let p = SlotView { kind: PathKind::PhysicalBypass, score_ms: 230.0, rx_bytes: 900,
+            peer: "192.0.2.1:4433".parse().unwrap() };
+        let a = SlotView { kind: PathKind::System, score_ms: 220.0, ..p };
+        let fast = SlotView { score_ms: 5.0, ..p };
+        assert_eq!(protect_media(Via::Direct, Via::Direct, fast, Some(p), Some(a)), Some(Via::DirectAlt));
+        assert_eq!(protect_media(Via::Direct, Via::Direct, a, Some(p), Some(fast)), None);
+        assert_eq!(protect_media(Via::DirectAlt, Via::DirectAlt, fast, Some(a), Some(p)), Some(Via::Direct));
+    }
+
+    #[test]
+    fn standby_prefers_another_exit_over_another_port() {
+        let peer = "192.0.2.1:4433".parse().unwrap();
+        let others = [(PathKind::System, "192.0.2.1:4434".parse().unwrap()),
+                      (PathKind::PhysicalBypass, "[240e::1]:4433".parse().unwrap())];
+        assert_eq!(select_secondary_pos(PathKind::PhysicalBypass, peer, &others), Some(1));
     }
 
     #[test]

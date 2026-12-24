@@ -249,6 +249,16 @@ pub fn birthday_ports_for_peer(
         }
     }
 
+    // Two distinct nearby public mappings suggest a bounded NAT allocation
+    // pool. Spend part of the existing budget there, keeping broad coverage.
+    if let (Some(&lo), Some(&hi)) = (hints.iter().min(), hints.iter().max())
+        && lo != hi && hi - lo <= 4096
+    {
+        let mid = lo + (hi - lo) / 2;
+        sample_band(mid.saturating_sub(3072).max(1024), mid.saturating_add(3072),
+                    count / 2, &mut out, &mut seen);
+    }
+
     let low_hints = hints.iter().filter(|&&p| p <= 32767).count();
     let high_hints = hints.iter().filter(|&&p| p >= 32768).count();
     let rem = count.saturating_sub(out.len());
@@ -407,6 +417,7 @@ mod tests {
 
         let low_count = low_hinted.iter().filter(|&&p| p <= 32767).count();
         assert!(low_count >= 160, "low_count={low_count}");
+        assert!(unique.iter().filter(|&&p| (8105..=14249).contains(&p)).count() >= 128);
         assert!(unique.contains(&11857));
         assert!(unique.contains(&11860));
         assert!(unique.contains(&11861));

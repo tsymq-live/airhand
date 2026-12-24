@@ -52,7 +52,7 @@ const MAX_SEQ_TARGETS: usize = 16;
 fn upgrade_delay(step: usize, degraded: bool) -> Duration {
     let normal = UPGRADE_BACKOFF[step];
     if degraded {
-        normal.min(Duration::from_secs([1, 2, 5, 30][step]))
+        normal.min(Duration::from_secs([1, 2, 5, 12][step]))
     } else {
         normal
     }
@@ -2471,7 +2471,7 @@ mod tests {
         assert_eq!(upgrade_delay(0, true), Duration::from_secs(1));
         assert_eq!(upgrade_delay(1, true), Duration::from_secs(2));
         assert_eq!(upgrade_delay(2, true), Duration::from_secs(5));
-        assert!(upgrade_delay(3, true) > upgrade_delay(2, true));
+        assert_eq!(upgrade_delay(3, true), Duration::from_secs(12));
     }
 
     #[test]

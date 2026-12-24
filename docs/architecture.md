@@ -30,6 +30,10 @@ flowchart LR
 
 #### Windows physical interface probes
 
+When the peer advertises public IPv6 addresses, the Windows controller keeps the shared socket and can advertise up to four extra source-bound sockets within the 16-address offer limit. Each races up to four distinct peer IPv6 addresses. The log entry `independent IPv6 direct candidates` identifies the local port and peers. A physical label describes the local interface only. Standby selection prefers a separate remote network after ranking the primary by measured cost.
+
+A host recovering a degraded path waits 1, 2, 5 and then 12 seconds between rounds, excluding the time spent probing. The host version determines this schedule.
+
 The client keeps both IPv4 and IPv6 answers per relay and filters reserved addresses such as `2001:2::/48`. If your relay has public IPv6 connectivity but DNS returns no usable AAAA record, set `AIRHAND_IPV6_REFLECTORS` before starting the client or service. Use comma-separated `[IPv6]:port` addresses of trusted Airhand UDP servers that support `ReflexPacket`. Existing relay addresses have priority, with at most two IPv6 targets per round. Peers can still exchange global IPv6 candidates directly without a reflector.
 
 After a failed first round, the next two attempts wait 1 and 3 seconds respectively, excluding probe time. Windows logs `physical punch socket totals` cumulatively per local address and port. Compare successive entries on the same socket for successful sends, valid receives and send errors. A successful send only confirms acceptance by the local OS.

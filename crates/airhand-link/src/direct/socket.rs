@@ -444,6 +444,17 @@ pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
     Ok((wrapped, punch, runtime))
 }
 
+#[cfg(windows)]
+pub(super) fn bind_v6_source(up: &crate::bypass::PhysicalUplink) -> io::Result<Bound> {
+    let runtime = quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime"))?;
+    let pool = split::bind_v6_source(up)?;
+    let (wrapped, punch) = wrap_inner(pool.clone(), Some(up.clone()))?;
+    if let Some(sock) = &punch.socket {
+        sock.mux.lock().unwrap().physical = Some(pool);
+    }
+    Ok((wrapped, punch, runtime))
+}
+
 pub(crate) fn bind_bypass(
     peer: SocketAddr,
     uplink: &crate::bypass::PhysicalUplink,

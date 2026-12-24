@@ -46,6 +46,13 @@ pub(super) fn bind(peer: SocketAddr, up: &crate::bypass::PhysicalUplink) -> io::
     Ok(Arc::new(Split::new(paths)?))
 }
 
+#[cfg(windows)]
+pub(super) fn bind_v6_source(up: &crate::bypass::PhysicalUplink) -> io::Result<Arc<Split>> {
+    let index = up.v6_if_index.ok_or(io::ErrorKind::AddrNotAvailable)?;
+    let sock = crate::udp::bind_source(true, up, 0)?;
+    Ok(Arc::new(Split::new(vec![Path::new(sock, index)?])?))
+}
+
 #[derive(Debug)]
 struct Path {
     ip: IpAddr,
