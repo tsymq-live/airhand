@@ -544,7 +544,15 @@ export class RemoteInput {
     });
     on("pointerdown", e => {
       if (!this._interactive) return;
-      e.preventDefault(); this.focus();
+      e.preventDefault();
+      // Anchor the local IME in the screen's CSS space, including in a scaled popout.
+      if (this.ime && e.button === 0 && !this.locked && !this.gamePaused) {
+        const rect = c.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          this.ime.position((e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height);
+        }
+      }
+      this.focus();
       if (this.gamePaused) {
         try { c.setPointerCapture(e.pointerId); } catch {}
         this.swallowing = true;

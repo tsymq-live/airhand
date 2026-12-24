@@ -820,3 +820,17 @@ test("onCaptureChange 跟随 focus/blur、interactive、reset 与窗口 focus/bl
 
   input.dispose();
 });
+
+test("remote application IME anchors before focus in scaled screen coordinates and ignores hover", () => {
+  const { input, canvas, fire } = mkInput({ interactive: true });
+  canvas.getBoundingClientRect = () => ({ left: 180, top: 40, width: 800, height: 500 });
+  const events: unknown[] = [];
+  (input as any).ime = {
+    position: (x: number, y: number) => events.push([x, y]),
+    field: { focus: () => events.push("focus") },
+  };
+  fire("pointerdown", ptr(0, 1, 380, 490));
+  fire("pointerup", ptr(0, 0, 380, 490));
+  fire("pointermove", ptr(-1, 0, 700, 220));
+  assert.deepEqual(events, [[0.25, 0.9], "focus"]);
+});

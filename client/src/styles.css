@@ -5636,7 +5636,14 @@ input[type="range"].settings-range {
 .local-term-output { overflow: auto; max-height: 68vh; margin-top: 14px; padding: 10px; background: #000; border-radius: 8px; }
 .local-term-output .xterm { width: max-content; }
 
-.remote-ime { position: absolute; width: 1px; height: 1px; opacity: .01; resize: none; overflow: hidden; z-index: 3; }
+.remote-ime {
+  position: absolute;
+  left: clamp(0px, var(--ime-x, 50%), 100% - 2px);
+  top: clamp(0px, var(--ime-y, 50%) - 8px, 100% - 18px);
+  width: 2px; height: 18px; margin: 0; border: 0; padding: 0;
+  font: 14px/18px sans-serif; opacity: .01; resize: none; overflow: hidden;
+  pointer-events: none; z-index: 3;
+}
 
 .session-tools .mode-toggle {
   display: inline-flex;
