@@ -65,7 +65,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   let resolve: (value: any) => void = () => {};
   const calls: any[] = [];
   const timers: (() => void)[] = [];
-  const storeState: any = { enhance: "off", systemCursor: false, decoders: ["h264"] };
+  const storeState: any = { sessions: [], enhance: "off", systemCursor: false, decoders: ["h264"] };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: dpr,
     isMutableNoticeKind, VIRTUAL_SCALES, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
@@ -2327,4 +2327,37 @@ test("local ink stays local if a host offers annotation mid-stroke", () => {
   assert.equal(calls.length, 2);
   s.viewOnly = true;
   assert.equal(s.canAnnotate, false);
+});
+
+
+test("同一被控端并开应用时仅对已含指针的桌面去重，最后一个窗口退出后恢复偏好", () => {
+  const { session: desktop, store } = sessionHarness();
+  const style: any = {};
+  Object.assign(desktop, {
+    kind: "desktop", hostKey: "host-A", code: "123456", cursorVisible: true, cursorInFrame: true,
+    input: { mode: "desktop", relative: false, cursor: new LocalCursor({ style } as HTMLElement) },
+  });
+  const app = (hostKey: string) => Object.assign(Object.create(Object.getPrototypeOf(desktop)), {
+    kind: "desktop", application: true, state: "live", code: desktop.code, hostKey, appWindow: { id: 1 },
+  });
+  const a = app("host-A"), b = app("host-A"), other = app("host-B");
+  store.localCursor = true;
+  store.sessions = [desktop, a, b, other];
+  desktop.refreshCursor();
+  other.syncSharedPointer();
+  assert.equal(style.cursor, "default");
+  a.syncSharedPointer();
+  assert.equal(style.cursor, "none");
+  desktop.cursorInFrame = false;
+  desktop.refreshCursor();
+  assert.equal(style.cursor, "default");
+  desktop.cursorInFrame = true;
+  b.syncSharedPointer();
+  a.appWindow = null;
+  a.syncSharedPointer();
+  assert.equal(style.cursor, "none");
+  b.disposed = true;
+  b.syncSharedPointer();
+  assert.equal(style.cursor, "default");
+  assert.equal(store.localCursor, true);
 });

@@ -368,7 +368,7 @@ const en: Record<MsgKey, Msg> = {
   "mouse.game": "Game",
   "mouse.game.hint": "Locks pointer and renders the remote cursor; ideal for games",
   "mouse.localCursor": "Show local cursor when stream includes one",
-  "mouse.localCursor.hint": "Keep local pointer responsive during drags, or hide to avoid double cursors",
+  "mouse.localCursor.hint": "Keep a responsive local pointer. When a remote app is open on the same host, the desktop hides the local pointer if the video already includes one.",
   "mouse.localCursor.game": "Only the remote cursor is shown in game mode",
   "mouse.softwareCursor": "Software cursor",
   "mouse.softwareCursor.hint": "If the pointer freezes in fullscreen, turn off the system cursor and enable this in Auto or Desktop mode.",

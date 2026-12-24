@@ -432,6 +432,7 @@ export class RemoteSession implements GamepadTarget {
   private cursorSlots = new Map<number, CursorImage>();
   private cursorVisible = true;
   private cursorInFrame = false;
+  private sharingDesktopPointer = false;
 
 
   constructor(
@@ -784,6 +785,7 @@ export class RemoteSession implements GamepadTarget {
   getVersion = () => this.version;
 
   private emit() {
+    if (this.application) this.syncSharedPointer();
     const live = !this.annotating && !this.viewOnly && this.state === "live" && !this.disposed && !this.appLocked && (!this.application || this.appInteractive);
     for (const d of this.popouts.values()) if (d.input.interactive !== live) d.input.interactive = live;
     this.version++;
@@ -1396,6 +1398,25 @@ export class RemoteSession implements GamepadTarget {
     this.applyCursor();
   }
 
+  private sameHost(other: RemoteSession) {
+    return this.hostKey && other.hostKey
+      ? this.hostKey === other.hostKey
+      : !!this.code && this.code === other.code;
+  }
+
+  // Opening or closing a window need not change the DXGI cursor flags. Refresh
+  // sibling desktops on this transition even if the mouse has not moved.
+  private syncSharedPointer() {
+    const shared = !!this.appWindow && this.state === "live" && !this.disposed;
+    if (this.sharingDesktopPointer === shared) return;
+    this.sharingDesktopPointer = shared;
+    for (const peer of store.get().sessions) {
+      if (peer.kind === "desktop" && !peer.application && !peer.disposed && this.sameHost(peer)) {
+        peer.refreshCursor();
+      }
+    }
+  }
+
   private applyCursor() {
     const { softwareCursor, systemCursor } = store.get();
     const software = softwareCursor && !systemCursor && !this.viewOnly;
@@ -1410,7 +1431,12 @@ export class RemoteSession implements GamepadTarget {
     if (this.viewOnly) return "default";
     if (input.mode === "game") return input.relative ? "none" : "default";
     if (!this.cursorVisible || input.relative) return input.relative ? "none" : "default";
-    if (this.cursorInFrame && !store.get().localCursor) return "none";
+    if (this.cursorInFrame) {
+      const { localCursor, sessions } = store.get();
+      if (!localCursor || (!this.application && sessions.some(peer =>
+        peer.kind === "desktop" && peer.sharingDesktopPointer && this.sameHost(peer)
+      ))) return "none";
+    }
     if (store.get().systemCursor) return "default";
     const c = this.cursorRaw;
     if (!c) return "default";
