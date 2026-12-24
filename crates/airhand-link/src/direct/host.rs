@@ -59,7 +59,7 @@ fn upgrade_delay(step: usize, degraded: bool) -> Duration {
 }
 
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
-const RETRY_AFTER_FAILURE: [Duration; 2] = [Duration::from_secs(4), Duration::from_secs(12)];
+const RETRY_AFTER_FAILURE: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 const TOPOLOGY_CHECK_EVERY: Duration = Duration::from_secs(20);
 const TOPOLOGY_RETRY_AFTER: Duration = Duration::from_secs(120);
 use super::recovery::HIGH_COST_MS as UPGRADE_HIGH_RTT_MS;
@@ -1669,8 +1669,9 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
     let mut dual_window_open = arrived.is_some() || !pending_conns.is_empty();
 
     let mut upgrade_step = 0usize;
-    let initially_slow = best_direct_score(&sel, primary_slot.as_ref(), alt_slot.as_ref())
-        .is_none_or(|cost| cost >= UPGRADE_HIGH_RTT_MS);
+    let initially_slow = (primary_kind == PathKind::System && s.link.hub.alt_endpoint().is_some())
+        || best_direct_score(&sel, primary_slot.as_ref(), alt_slot.as_ref())
+            .is_none_or(|cost| cost >= UPGRADE_HIGH_RTT_MS);
     let upgrade_timer = tokio::time::sleep(upgrade_delay(0, initially_slow));
     tokio::pin!(upgrade_timer);
     let mut upgrade_ans_tx: Option<mpsc::Sender<DirectOffer>> = None;
@@ -2113,12 +2114,17 @@ async fn serve(s: &mut Session, round: &mut u32, mut est: EstablishedDirect) -> 
                 }
                 let slow = best_direct_score(&sel, primary_slot.as_ref(), alt_slot.as_ref())
                     .is_none_or(|cost| cost >= UPGRADE_HIGH_RTT_MS);
-                let delay = upgrade_delay(upgrade_step, slow);
+                // A single system path can sit just below the 150 ms threshold.
+                // Keep trying the missing transport promptly, then back off.
+                let missing_physical = s.link.hub.alt_endpoint().is_some()
+                    && primary_slot.iter().chain(alt_slot.iter()).all(|slot| slot.kind == PathKind::System);
+                let delay = upgrade_delay(upgrade_step, slow || missing_physical);
                 info!(
                     session_id = s.session_id,
                     round = *round,
                     attached,
                     degraded = slow,
+                    missing_physical,
                     retry_delay_ms = delay.as_millis() as u64,
                     "direct recovery round finished"
                 );
@@ -2457,6 +2463,7 @@ mod tests {
 
     #[test]
     fn degraded_retries_accelerate_then_back_off() {
+        assert_eq!(RETRY_AFTER_FAILURE, [Duration::from_secs(1), Duration::from_secs(3)]);
         for (step, normal) in UPGRADE_BACKOFF.into_iter().enumerate() {
             assert_eq!(upgrade_delay(step, false), normal);
             assert!(upgrade_delay(step, true) <= normal);

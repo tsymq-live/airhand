@@ -28,6 +28,12 @@ flowchart LR
 2. **打洞、升级策略与认证**：两端复用连中转的 UDP socket 保活映射，持续按节奏互发带会话派生命牌的 `PunchPacket`（`Ping`/`Pong`/`AuxPing`/`Ready`），动态发现并反打 peer-reflexive（`prflx`）地址，对 `symmetric_seq` 做端口步长预测；第 2 轮起若一端为锥形/直通、另一端为对称 NAT，则升级协同多 socket Birthday 喷洒探测（`spray_ports` + `host_probe`/`controller_probe`）。控制端对同局域网候选 0 ms 立即建连、广域网候选在 180 ms 宽限或收到对端 `Ping`/`Pong`/`Ready` 后建连 `ALPN airhand-direct/2`（双向 TLS 严格校验双方临时指纹），首条连通者开启控制通道并关闭其余冗余连接；失败后监听网卡/映射拓扑变化并按 120 秒周期重试。
 3. **选路**：控制消息与数据报双发并在 `crates/airhand-link/src/merge.rs` 按序号去重；大块流走中转。被控端每 250 ms 发探测（`HostDatagram::Probe`/`Echo`），直连 ≤ 中转 + 2 ms 即切换直连；仅当中转持续快 5 ms 或 10% 达 3 秒、或直连失联 >1 秒（触发 `Acks::path_changed` + 关键帧）时回切中转。被控端在接上直连与每次换路时都会经加密控制通道发送 `HostMsg::MediaPath`，让控制端的路径标签与麦克风在静止画面下也能实时同步且不被迟到帧改回。
 
+#### Windows 物理网卡探测
+
+客户端为每个中继节点分别保留 IPv4 和 IPv6 地址，过滤 `2001:2::/48` 等保留地址。若自建中继有公网 IPv6 但 DNS 没有返回可用的 AAAA 记录，可在启动客户端或服务前设置环境变量 `AIRHAND_IPV6_REFLECTORS`，用逗号分隔多个 `[IPv6]:端口`。仅填写可信、支持 Airhand `ReflexPacket` 的 UDP 节点。每轮优先使用已有节点，合计最多探测两个 IPv6 目标。即使没有 IPv6 反射节点，双方仍可交换网卡上的公网 IPv6 地址直连。
+
+首轮直连未成功时，接下来两轮分别等待 1 秒和 3 秒，不含探测本身的时间。Windows 日志中的 `physical punch socket totals` 按本地地址和端口累计统计。对比同一套接字的两条记录可查看期间的发送成功数、有效收包数和发送失败数。发送成功仅表示操作系统接受了数据报。
+
 ### 帧流与参考帧失效
 
 - **每帧一流**：每帧独立短 QUIC 流（每端每会话上限 `MAX_FRAME_STREAMS = 256`）并用固定 28 字节 `VideoHeader` 内联 `reference` 字段（`crates/airhand-proto/src/media.rs`），消除跨帧队头阻塞。

@@ -197,6 +197,18 @@ pub(crate) async fn resolve_reflectors(
     resolve_reflectors_with_uplink(base, nodes, None).await
 }
 
+// Keep one address per family for each relay, even when DNS returns A first.
+fn reflector_pair(addrs: impl IntoIterator<Item = SocketAddr>) -> [Option<SocketAddr>; 2] {
+    let mut pair = [None, None];
+    for raw in addrs {
+        let addr = SocketAddr::new(raw.ip().to_canonical(), raw.port());
+        if usable_probe_addr(addr) && !bypass::is_fake_or_tun_ip(addr.ip()) && !addr.ip().is_loopback() {
+            pair[addr.is_ipv6() as usize].get_or_insert(addr);
+        }
+    }
+    pair
+}
+
 pub(crate) async fn resolve_reflectors_with_uplink(
     base: &[SocketAddr],
     nodes: &[RelayNodeSummary],
@@ -206,7 +218,7 @@ pub(crate) async fn resolve_reflectors_with_uplink(
     for &raw in base {
         let addr = SocketAddr::new(raw.ip().to_canonical(), raw.port());
         if usable_probe_addr(addr)
-            && (uplink.is_none() || !bypass::is_fake_or_tun_ip(addr.ip()))
+            && !bypass::is_fake_or_tun_ip(addr.ip())
             && !out.contains(&addr)
         {
             out.push(addr);
@@ -221,30 +233,24 @@ pub(crate) async fn resolve_reflectors_with_uplink(
         let up = uplink.cloned();
         set.spawn(async move {
             if let Some(ref u) = up {
-                bypass::resolve_via_uplink(&addr_str, u)
-                    .await
-                    .ok()?
-                    .into_iter()
-                    .map(|raw| SocketAddr::new(raw.ip().to_canonical(), raw.port()))
-                    .find(|&addr| usable_probe_addr(addr) && !bypass::is_fake_or_tun_ip(addr.ip()))
+                let addresses = bypass::resolve_via_uplink(&addr_str, u).await.ok()?;
+                Some(reflector_pair(addresses))
             } else {
-                let iter = timeout(
+                let addresses = timeout(
                     Duration::from_millis(1500),
                     tokio::net::lookup_host(addr_str),
-                )
-                .await
-                .ok()?
-                .ok()?;
-                iter.map(|raw| SocketAddr::new(raw.ip().to_canonical(), raw.port()))
-                    .find(|&addr| usable_probe_addr(addr))
+                ).await.ok()?.ok()?;
+                Some(reflector_pair(addresses))
             }
         });
     }
     while let Some(res) = set.join_next().await {
-        if let Ok(Some(addr)) = res
-            && !out.contains(&addr)
-        {
-            out.push(addr);
+        if let Ok(Some(pair)) = res {
+            for addr in pair.into_iter().flatten() {
+                if !out.contains(&addr) {
+                    out.push(addr);
+                }
+            }
         }
     }
     out
@@ -253,6 +259,16 @@ pub(crate) async fn resolve_reflectors_with_uplink(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dual_stack_reflectors_ignore_synthetic_answers_in_either_order() {
+        let v4 = "192.0.2.4:4433".parse().unwrap();
+        let v6 = "[240e::10]:4433".parse().unwrap();
+        let fake = "[2001:2::6]:4433".parse().unwrap();
+        for addresses in [[fake, v4, v6], [v6, fake, v4]] {
+            assert_eq!(reflector_pair(addresses), [Some(v4), Some(v6)]);
+        }
+    }
 
     async fn spawn_echo_server(delay: Duration) -> (String, tokio::task::JoinHandle<()>) {
         let sock = UdpSocket::bind(SocketAddr::from(([127, 0, 0, 1], 0)))

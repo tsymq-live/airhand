@@ -213,7 +213,8 @@ pub(crate) fn is_global_unicast_ipv6(ip: IpAddr) -> bool {
     let IpAddr::V6(v6) = ip else {
         return false;
     };
-    !(v6.is_unspecified()
+    !(crate::bypass::is_tun_v6(v6)
+        || v6.is_unspecified()
         || v6.is_loopback()
         || v6.is_multicast()
         || v6.is_unicast_link_local()

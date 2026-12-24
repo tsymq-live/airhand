@@ -194,7 +194,13 @@ pub(crate) struct PunchGuard {
 impl Drop for PunchGuard {
     fn drop(&mut self) {
         if let Some(sock) = &self.sock {
-            sock.mux.lock().unwrap().tokens.remove(&self.token);
+            let mut mux = sock.mux.lock().unwrap();
+            mux.tokens.remove(&self.token);
+            #[cfg(any(windows, test))]
+            if let Some(pool) = mux.physical.clone() {
+                drop(mux);
+                pool.log_punch_totals();
+            }
         }
     }
 }

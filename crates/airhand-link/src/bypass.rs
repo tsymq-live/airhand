@@ -78,7 +78,8 @@ pub fn is_fake_ip_v4(ip: Ipv4Addr) -> bool {
 
 pub fn is_tun_v6(ip: Ipv6Addr) -> bool {
     let seg = ip.segments();
-    seg[0] == 0xfdfe && seg[1] == 0xdcba && seg[2] == 0x9876
+    // RFC 5180 benchmarking prefix, also used for synthetic DNS answers.
+    matches!(&seg[..3], [0x2001, 0x0002, 0] | [0xfdfe, 0xdcba, 0x9876])
 }
 
 pub fn is_fake_or_tun_ip(ip: IpAddr) -> bool {
@@ -1242,6 +1243,10 @@ mod tests {
 
         assert!(is_tun_iface_name("utun4"));
         assert!(is_tun_iface_name("Mihomo"));
+        assert!(is_tun_v6("2001:2::6".parse().unwrap()));
+        assert!(is_tun_v6("2001:2:0:ffff::1".parse().unwrap()));
+        assert!(!is_tun_v6("2001:2:1::6".parse().unwrap()));
+        assert!(!is_tun_v6("2001:db8::6".parse().unwrap()));
         assert!(is_tun_iface_name("Clash"));
         assert!(is_tun_iface_name("Meta"));
         assert!(is_tun_iface_name("Wintun Userspace Tunnel"));
@@ -1391,6 +1396,9 @@ mod tests {
             ]
         );
         assert!(parse_dns_response(&resp, 0x9999).is_empty());
+        let start = resp.len() - 16;
+        resp[start..].copy_from_slice(&"2001:2::6".parse::<Ipv6Addr>().unwrap().octets());
+        assert_eq!(parse_dns_response(&resp, txid), vec!["128.14.226.227".parse::<IpAddr>().unwrap()]);
     }
 
     #[tokio::test]

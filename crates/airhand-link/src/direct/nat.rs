@@ -138,7 +138,8 @@ pub(super) async fn probe_socket(
     let v6_targets = if local.is_some_and(|a| a.is_ipv4()) {
         Vec::new()
     } else {
-        select_reflectors(reflectors, false, MAX_V6_REFLECTORS)
+        let configured = std::env::var("AIRHAND_IPV6_REFLECTORS").unwrap_or_default();
+        ipv6_reflectors(reflectors, &configured)
     };
 
     let sources = punch.sources();
@@ -249,6 +250,17 @@ pub(super) async fn probe_socket(
         port_mapped,
         primary_observed,
     }
+}
+
+// Explicit Airhand UDP reflectors only. Generic STUN and DNS endpoints
+// do not implement ReflexPacket. Keep the existing per-family probe limit.
+fn ipv6_reflectors(base: &[SocketAddr], configured: &str) -> Vec<SocketAddr> {
+    let mut targets = base.to_vec();
+    targets.extend(configured.split(',').filter_map(|s| {
+        let addr = s.trim().parse::<SocketAddr>().ok()?;
+        super::is_global_unicast_ipv6(addr.ip()).then_some(addr)
+    }));
+    select_reflectors(&targets, false, MAX_V6_REFLECTORS)
 }
 
 fn select_reflectors(reflectors: &[SocketAddr], want_v4: bool, limit: usize) -> Vec<SocketAddr> {
@@ -591,6 +603,15 @@ mod tests {
         let profile = probe_nat(&unknown_punch, fallback, &[], None, 1).await;
         assert_eq!(profile.kind, NatKind::Unknown);
         assert_eq!(profile.primary_observed, fallback);
+    }
+
+    #[test]
+    fn explicit_v6_reflectors_replace_benchmark_targets_and_respect_limit() {
+        let fake = "[2001:2::6]:4433".parse().unwrap();
+        let valid: SocketAddr = "[240e::1]:4433".parse().unwrap();
+        assert!(ipv6_reflectors(&[fake], "").is_empty());
+        assert_eq!(ipv6_reflectors(&[fake], "bad,[::1]:42,[2001:2::6]:1234, [240e::1]:4433"), [valid]);
+        assert_eq!(ipv6_reflectors(&[valid], "[240e::1]:4433,[240e::2]:4433,[240e::3]:4433").len(), MAX_V6_REFLECTORS);
     }
 
     #[test]

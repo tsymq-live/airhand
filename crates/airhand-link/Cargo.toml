@@ -1,7 +1,7 @@
 [package]
 name = "airhand-link"
 description = "Airhand client side of the relay link: QUIC with certificate pinning and reconnects, session streams, UI-independent controller sessions and the host's server connection"
-version = "0.6.23"
+version = "0.6.24"
 edition = "2024"
 license = "MIT"
 
@@ -84,6 +84,7 @@ windows-sys = { version = "0.61", optional = true, features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
+    "Win32_System_IO",
 ] }
 
 [dev-dependencies]

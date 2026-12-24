@@ -6,6 +6,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 use tokio::io::Interest;
 
+#[cfg(windows)]
+mod win_send;
+
 const PATH_IDLE: Duration = Duration::from_secs(30);
 
 #[cfg(windows)]
@@ -52,6 +55,9 @@ struct Path {
     state: quinn::udp::UdpSocketState,
     pktinfo: AtomicBool,
     errors: AtomicUsize,
+    punch_tx: AtomicUsize,
+    punch_rx: AtomicUsize,
+    punch_failed: AtomicUsize,
 }
 
 impl Path {
@@ -64,21 +70,32 @@ impl Path {
             io: tokio::net::UdpSocket::from_std(sock)?,
             pktinfo: AtomicBool::new(true),
             errors: AtomicUsize::new(0),
+            punch_tx: AtomicUsize::new(0),
+            punch_rx: AtomicUsize::new(0),
+            punch_failed: AtomicUsize::new(0),
         })
     }
 
+    fn send_packet(&self, packet: &Transmit) -> io::Result<()> {
+        #[cfg(windows)]
+        if let Some(IpAddr::V6(ip)) = packet.src_ip {
+            return win_send::send(self, ip, packet);
+        }
+        self.state.try_send((&self.io).into(), packet)
+    }
+
     fn send(&self, tx: &Transmit) -> io::Result<()> {
-        // Quinn encodes src_ip as IP_PKTINFO/IPV6_PKTINFO on Windows. The
-        // interface is also pinned by IP_UNICAST_IF/IPV6_UNICAST_IF at bind.
+        // A provider that rejects per-packet metadata still has the source
+        // address and IP_UNICAST_IF/IPV6_UNICAST_IF pinned at bind time.
         let mut packet = Transmit {
             src_ip: self.pktinfo.load(Ordering::Relaxed).then_some(self.ip),
             ..*tx
         };
-        let mut result = self.state.try_send((&self.io).into(), &packet);
+        let mut result = self.send_packet(&packet);
         if packet.src_ip.is_some()
             && result
                 .as_ref()
-                .is_err_and(|e| matches!(e.raw_os_error(), Some(10022 | 10042)))
+                .is_err_and(|e| matches!(e.raw_os_error(), Some(10022 | 10042 | 10045)))
         {
             packet.src_ip = None;
             result = self.state.try_send((&self.io).into(), &packet);
@@ -176,11 +193,33 @@ impl Split {
                 ecn: None,
                 segment_size: None,
             };
-            if let Err(e) = path.send(&tx)
+            let result = path.send(&tx);
+            if contents.starts_with(&PUNCH_MAGIC) {
+                let counter = if result.is_ok() {
+                    &path.punch_tx
+                } else {
+                    &path.punch_failed
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Err(e) = result
                 && e.kind() == io::ErrorKind::WouldBlock
             {
                 tracing::debug!(%destination,src=%path.ip,"physical probe would block");
             }
+        }
+    }
+
+    // Cumulative per bound source, because simultaneous offers may share a socket.
+    pub(super) fn log_punch_totals(&self) {
+        for path in &self.paths {
+            let family = if path.ip.is_ipv6() { "IPv6" } else { "IPv4" };
+            tracing::info!(family, src=%path.ip, port=self.local.port(),
+                sent=path.punch_tx.load(Ordering::Relaxed),
+                received=path.punch_rx.load(Ordering::Relaxed),
+                send_failed=path.punch_failed.load(Ordering::Relaxed),
+                pktinfo=path.pktinfo.load(Ordering::Relaxed),
+                "physical punch socket totals");
         }
     }
 
@@ -189,6 +228,7 @@ impl Split {
         let Some(i) = self.paths.iter().position(|p| p.ip == src) else {
             return;
         };
+        self.paths[i].punch_rx.fetch_add(1, Ordering::Relaxed);
         let mut replies = self.replies.lock().unwrap();
         if replies.len() >= 256 {
             replies.retain(|_, (t, _)| t.elapsed() < PATH_IDLE);
@@ -470,6 +510,10 @@ async fn multiple_sources_probe_separately_and_select_by_valid_reply() -> io::Re
         assert_eq!(pool.choose(target, Some(primary.ip())), Some(0));
         pool.probe(target, b"reflect", Some(primary.ip()));
         assert_eq!(peer.recv_from(&mut buf).await?.1, primary);
+        assert_eq!(pool.paths[0].punch_tx.load(Ordering::Relaxed), 1);
+        assert_eq!(pool.paths[1].punch_tx.load(Ordering::Relaxed), 1);
+        assert_eq!(pool.paths[0].punch_rx.load(Ordering::Relaxed), 0);
+        assert_eq!(pool.paths[1].punch_rx.load(Ordering::Relaxed), 1);
         pool.paths[1].io.writable().await?;
         socket.try_send(&Transmit {
             destination: target,
