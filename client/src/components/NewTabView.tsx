@@ -1,3 +1,4 @@
+import { DeviceActions } from "./DeviceActions";
 import { CopyDeviceCode } from "./CopyDeviceCode";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -584,12 +585,6 @@ function QuickDeviceRow({
   const showActions = row.online !== false || session || connectingDesktop
     || connectingViewOnly || connectingApp || connectingTerminal;
   const supportsApp = row.os.trim() === "" || /windows|win10|win11/i.test(row.os);
-  const tools = [
-    ...(supportsApp ? [{ label: t("apps.choose"), icon: IconAppWindow, pending: connectingApp, run: onApp }] : []),
-    { label: t("connect.viewOnly"), icon: IconEye, pending: connectingViewOnly, run: onViewOnly },
-    { label: t("devices.terminal"), icon: IconTerminal, pending: connectingTerminal, run: onTerminal },
-  ];
-
   const statusKind = session
     ? session.state === "live"
       ? "online"
@@ -657,30 +652,15 @@ function QuickDeviceRow({
             <span>{statusLabel}</span>
           </span>
           {row.code && <span className="newtab-dev-code mono">{fmtCode(row.code)}</span>}
+          <CopyDeviceCode code={row.code} />
         </div>
       </div>
 
       {showActions && (
         <div className="newtab-dev-actions">
-          <div className="newtab-dev-tools">
-            <CopyDeviceCode code={row.code} />
-            {tools.map(({ label, icon: Icon, pending, run }) => (
-              <button
-                key={label}
-                type="button"
-                className="newtab-tool-btn"
-                disabled={!canStart}
-                title={label}
-                aria-label={label}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  run();
-                }}
-              >
-                {pending ? <span className="spinner tiny" /> : <Icon size={16} />}
-              </button>
-            ))}
-          </div>
+          <DeviceActions disabled={!canStart} onApp={supportsApp ? onApp : undefined}
+            onViewOnly={onViewOnly} onTerminal={onTerminal} connectingApp={connectingApp}
+            connectingViewOnly={connectingViewOnly} connectingTerminal={connectingTerminal} />
           <button
             type="button"
             className={`newtab-connect-btn${session ? " is-switch" : ""}`}

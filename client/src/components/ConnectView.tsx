@@ -1,3 +1,4 @@
+import { DeviceActions } from "./DeviceActions";
 import { CopyDeviceCode } from "./CopyDeviceCode";
 import { useWallpaper } from "./Wallpaper";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -436,9 +437,7 @@ function DeviceTableRow({
   useSession(session);
   const validCode = /^[1-9]\d{5}$/.test(row.code);
   const canConnect = session ? true : !disabled && validCode && row.online !== false;
-  const canApp = !disabled && validCode && row.online !== false;
-  const canViewOnly = !disabled && validCode && row.online !== false;
-  const canTerminal = !disabled && validCode && row.online !== false;
+  const canStart = !disabled && validCode && row.online !== false;
   const rowConnectHint = canConnect && !editing ? t(session ? "home.doubleClickSwitch" : "home.doubleClickConnect") : undefined;
 
   const statusKind = session
@@ -493,15 +492,8 @@ function DeviceTableRow({
       </div>
 
       <div className="dl-td dl-col-act" role="cell">
-        <div className="dl-quick">
-          <CopyDeviceCode code={row.code} />
-          {isWindowsOrUnknownOs(row.os) && (
-            <button type="button" disabled={!canApp} title={t("apps.choose")} aria-label={t("apps.choose")} onClick={onApp}><IconAppWindow /></button>
-          )}
-          <button type="button" disabled={!canViewOnly} title={t("connect.viewOnly")} aria-label={t("connect.viewOnly")} onClick={onViewOnly}><IconEye /></button>
-          <button type="button" disabled={!canTerminal} title={t("devices.terminal")} aria-label={t("devices.terminal")} onClick={onTerminal}><IconTerminal /></button>
-          <button type="button" title={t("devices.rename")} aria-label={t("devices.rename")} onClick={onStartEdit}><IconPencil /></button>
-        </div>
+        <DeviceActions disabled={!canStart} onApp={isWindowsOrUnknownOs(row.os) ? onApp : undefined}
+          onViewOnly={onViewOnly} onTerminal={onTerminal} />
         <button type="button" className="dl-connect-btn" disabled={!canConnect} onClick={onConnect}>
           <IconPlay size={11} /><span>{t(session ? "home.switch" : "home.connect")}</span>
         </button>
@@ -512,10 +504,11 @@ function DeviceTableRow({
           {menuOpen && (
             <Popover className="dropdown dl-row-menu" onClose={onCloseMenu}>
               {isWindowsOrUnknownOs(row.os) && (
-                <button type="button" className="dd-item" disabled={!canApp} onClick={onApp}><span className="dd-main"><IconAppWindow size={15} /><span>{t("connect.application")}</span></span></button>
+                <button type="button" className="dd-item" disabled={!canStart} onClick={onApp}><span className="dd-main"><IconAppWindow size={15} /><span>{t("connect.application")}</span></span></button>
               )}
-              <button type="button" className="dd-item" disabled={!canViewOnly} onClick={onViewOnly}><span className="dd-main"><IconEye size={15} /><span>{t("connect.viewOnly")}</span></span></button>
-              <button type="button" className="dd-item" disabled={!canTerminal} onClick={onTerminal}><span className="dd-main"><IconTerminal size={15} /><span>{t("devices.terminal")}</span></span></button>
+              <button type="button" className="dd-item" disabled={!canStart} onClick={onViewOnly}><span className="dd-main"><IconEye size={15} /><span>{t("connect.viewOnly")}</span></span></button>
+              <button type="button" className="dd-item" disabled={!canStart} onClick={onTerminal}><span className="dd-main"><IconTerminal size={15} /><span>{t("devices.terminal")}</span></span></button>
+              <CopyDeviceCode code={row.code} menu />
               <button type="button" className="dd-item" onClick={onStartEdit}><span className="dd-main"><IconPencil size={14} /><span>{t("devices.rename")}</span></span></button>
               {row.code.length === 6 && isWindowsOrUnknownOs(row.os) && (
                 <button type="button" className="dd-item" onClick={onConfigurePin}>

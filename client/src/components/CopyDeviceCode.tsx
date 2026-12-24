@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useT } from "../lib/i18n";
 import { IconCheck, IconCopy } from "./Icons";
 
-export function CopyDeviceCode({ code }: { code: string }) {
+export function CopyDeviceCode({ code, menu = false }: { code: string; menu?: boolean }) {
   const t = useT();
   const [copied, setCopied] = useState("");
   useEffect(() => {
@@ -14,12 +14,12 @@ export function CopyDeviceCode({ code }: { code: string }) {
   const done = copied === code;
   const label = t(done ? "menu.copied" : "devices.copyCode");
   return (
-    <button type="button" className="newtab-tool-btn" title={label} aria-label={label}
+    <button type="button" className={menu ? "dd-item" : "device-copy"} title={label} aria-label={label}
       onClick={(e) => {
         e.stopPropagation();
         void navigator.clipboard.writeText(code).then(() => setCopied(code), () => {});
       }}>
-      {done ? <IconCheck /> : <IconCopy />}
+      <span className="dd-main">{done ? <IconCheck size={15} /> : <IconCopy size={15} />}{menu && <span>{label}</span>}</span>
     </button>
   );
 }

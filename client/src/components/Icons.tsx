@@ -12,6 +12,9 @@ const win = (ch: ReactNode) => <svg width={10} height={10} viewBox="0 0 10 10" f
 
 export const IconPlug = mk(<><path d="M8.5 3v5m7-5v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3M4.5 8h15" /></>);
 export const IconPlus = mk(<path d="M12 5v14M5 12h14" />);
+export const IconFileTransfer = mk(<path d="M9 19H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 2h9a2 2 0 0 1 2 2v3M3 9h7M13 15h9l-2.5-2.5M22 19h-9l2.5 2.5" />);
+export const IconWatch = mk(<><rect x="2.5" y="4.5" width="19" height="15" rx="3" /><path d="m10 9 5 3-5 3z" /></>);
+export const IconPortMapping = mk(<><rect x="2" y="4" width="7" height="16" rx="3" /><rect x="15" y="4" width="7" height="16" rx="3" /><path d="M9 12h6M5.5 8v1M18.5 15v1" /></>);
 export const IconAppWindow = mk(<><rect x="3" y="4" width="18" height="16" rx="2.5" /><path d="M3 9h18M6 6.5h.5M9 6.5h.5" /></>);
 export const IconArrowLeft = mk(<path d="M19 12H5M11 6l-6 6 6 6" />);
 export const IconArrowRight = mk(<path d="M5 12h14M13 6l6 6-6 6" />);
