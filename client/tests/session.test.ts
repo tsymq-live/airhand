@@ -70,7 +70,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const calls: any[] = [];
   const timers: (() => void)[] = [];
   const storeState: any = { sessions: [], enhance: "off", systemCursor: false, decoders: ["h264"] };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
+  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, OS: "win",
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: dpr,
     isMutableNoticeKind, VIRTUAL_SCALES, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
     codecUsable: () => true, bestCodec: () => "h264", hevcProbeStatus: () => "supported:test",
@@ -146,8 +146,25 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
       onConnected() { calls.push("connected"); },
     });
     return created;
-  }, calls, timers, store: storeState, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
+  }, calls, timers, store: storeState, sandbox, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
 }
+
+test("Ctrl / Command 互换只在 Mac 控制 Mac 或 Windows 桌面时可用", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  s.hostPlatform = "windows";
+  assert.equal(s.canSwapCtrlCommand, false);
+  h.sandbox.OS = "mac";
+  assert.equal(s.canSwapCtrlCommand, true);
+  s.setSwapCtrlCommand(true);
+  assert.equal(s.swapCtrlCommand, true);
+  s.application = true;
+  assert.equal(s.canSwapCtrlCommand, false);
+  s.setSwapCtrlCommand(false);
+  assert.equal(s.swapCtrlCommand, true);
+  s.hostPlatform = "mac";
+  assert.equal(s.canSwapCtrlCommand, true);
+});
 
 test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8", () => {
   const { session } = sessionHarness();

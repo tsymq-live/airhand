@@ -79,6 +79,7 @@ function MenuToggle({ label, checked, disabled, onChange }: {
 }
 
 export function SessionView({ s }: { s: RemoteSession }) {
+  const swapId = useId();
   useT();
   useSession(s);
   const immersive = useStore((st) => st.immersive);
@@ -354,8 +355,17 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     ? s.hostActions.map((a) => <button key={a} className="dd-item" onClick={() => { s.sendSystem(a); closeMenu(); s.focus(); }}>{t(`action.${a}` as const)}</button>)
                     : combosFor(s.hostPlatform, s.hostOs).map((c) => <button key={c.label} className="dd-item" onClick={() => { s.sendCombo(c.keys); closeMenu(); s.focus(); }}>{t(c.label)}</button>)}
                   <ShortcutPicker s={s} />
-                  {s.hostPlatform === "mac" && (
-                    <><div className="dd-sep" /><MenuToggle label={t("session.swapCtrlCommand")} checked={s.swapCtrlCommand} onChange={(v) => { s.setSwapCtrlCommand(v); closeMenu(); s.focus(); }} /></>
+                  {s.canSwapCtrlCommand && (
+                    <>
+                      <div className="dd-sep" />
+                      <label className="dd-item toggle" htmlFor={swapId}>
+                        <span>{t("session.swapCtrlCommand")}</span>
+                        <input id={swapId} aria-describedby={s.hostPlatform === "windows" ? `${swapId}-hint` : undefined}
+                          type="checkbox" className="switch" checked={s.swapCtrlCommand}
+                          onChange={(e) => { s.setSwapCtrlCommand(e.target.checked); closeMenu(); s.focus(); }} />
+                      </label>
+                      {s.hostPlatform === "windows" && <div id={`${swapId}-hint`} className="dd-foot muted small">{t("session.swapCtrlCommandWindowsHint")}</div>}
+                    </>
                   )}
                 </Dropdown>
               )}

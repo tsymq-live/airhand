@@ -740,7 +740,7 @@ export class RemoteSession implements GamepadTarget {
       this.applyCursor();
       this.emit();
     };
-    input.shouldSwapCtrlCommand = () => this.hostPlatform === "mac" && this.swapCtrlCommand;
+    input.shouldSwapCtrlCommand = () => this.canSwapCtrlCommand && this.swapCtrlCommand;
     input.shouldSyncCapsLock = () => this.hostPlatform === "windows" && !this.application;
     input.resolveKeyMap = () =>
       buildModifierMap({
@@ -2744,8 +2744,12 @@ export class RemoteSession implements GamepadTarget {
     if (piece) this.enqueue([{ type: "text", text: piece }], true);
   }
 
+  get canSwapCtrlCommand() {
+    return this.hostPlatform === "mac" || (OS === "mac" && this.hostPlatform === "windows" && !this.application);
+  }
+
   setSwapCtrlCommand(enabled: boolean) {
-    if (this.viewOnly || this.hostPlatform !== "mac" || this.swapCtrlCommand === enabled) return;
+    if (this.viewOnly || !this.canSwapCtrlCommand || this.swapCtrlCommand === enabled) return;
     this.swapCtrlCommand = enabled;
     this.onInputSettingsChange?.(this);
     this.markPrefsChanged();
