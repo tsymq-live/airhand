@@ -21,7 +21,7 @@ import { OS } from "./platform";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import type { RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
-import { TOOLBAR_EDGES, type ToolbarEdge } from "./toolbar";
+import { TOOLBAR_EDGES, type ToolbarPreferences } from "./toolbar";
 
 export type Session = RemoteSession | TerminalSession;
 

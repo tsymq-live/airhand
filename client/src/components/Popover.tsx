@@ -26,7 +26,7 @@ export function Popover({ className, onClose, children }: { className: string; o
     const anchor = el?.parentElement;
     if (!el || !anchor) return;
     const win = el.ownerDocument.defaultView!;
-    const bar = anchor.closest<HTMLElement>("header");
+    const bar = anchor.closest<HTMLElement>("header, .floating-bar");
     const fit = () => {
       const edge = bar?.dataset.edge;
       const bounds = bar?.parentElement?.getBoundingClientRect();

@@ -40,7 +40,7 @@ export function TerminalView({ s }: { s: TerminalSession }) {
   const live = s.state === "live";
 
   return (
-    <div className={`session-view terminal-view ${immersive ? "immersive" : ""}`}>
+    <div className="session-view terminal-view">
       <SessionToolbar fullscreen={immersive}>
         <div className="addr">
           <div className="addr-title"><span className={`dot ${s.state}`} /><IconTerminal size={15} className="addr-kind" /><span className="host" title={title}>{title}</span></div>

@@ -2323,7 +2323,7 @@ kbd {
 .tag.hw { color: var(--md-on-primary-container); background: var(--md-primary-container); border-color: transparent; }
 .tag.warn { color: var(--md-on-warn-container); background: var(--md-warn-container); border-color: transparent; }
 .tb-right,
-.fullscreen-controls {
+.toolbar-controls {
   flex: none;
   display: flex;
   align-items: center;
@@ -2581,7 +2581,7 @@ body:has(.remote-window .metal-ready),
 .files-bar {
   position: absolute;
   left: 50%;
-  bottom: 70px;
+  bottom: calc(70px + var(--pinned-bottom, 0px));
   transform: translateX(-50%);
   max-width: min(720px, calc(100% - 40px));
   display: flex;
@@ -2637,7 +2637,7 @@ body:has(.remote-window .metal-ready),
 .lock-hint {
   position: absolute;
   left: 50%;
-  bottom: 22px;
+  bottom: calc(22px + var(--pinned-bottom, 0px));
   transform: translateX(-50%);
   padding: 8px 16px;
   border-radius: var(--radius-pill);
@@ -2699,24 +2699,37 @@ body:has(.remote-window .metal-ready),
 }
 /* ───────── 全屏悬浮条（SessionToolbar）：只挡住所选边缘的热区，避免点到远端 ───────── */
 .hot-edge {
+  --length: min(112px, 50%);
+  --depth: 8px;
+  --notch: 0px;
   position: absolute;
-  z-index: 6;
+  z-index: 4;
+  margin: auto;
+  touch-action: none;
+  cursor: pointer;
 }
-.hot-edge[data-edge="top"]    { inset: 0 0 auto; height: 6px; }
-.hot-edge[data-edge="bottom"] { inset: auto 0 0; height: 6px; }
-.hot-edge[data-edge="left"]   { inset: 0 auto 0 0; width: 6px; }
-.hot-edge[data-edge="right"]  { inset: 0 0 0 auto; width: 6px; }
-/* 全屏收起时只在原有热区中间留一条细线，长边随停靠方向变化。 */
-.immersive .hot-edge::after {
+@media (any-pointer: coarse) {
+  .hot-edge { --depth: 24px; }
+}
+.app.immersive .hot-edge[data-edge="top"] { --notch: var(--fullscreen-top, 0px); }
+.hot-edge[data-edge="top"] {
+  inset: calc(-1 * var(--notch)) 0 auto;
+  width: var(--length);
+  height: calc(var(--depth) + var(--notch));
+}
+.hot-edge[data-edge="bottom"] { inset: auto 0 0; width: var(--length); height: var(--depth); }
+.hot-edge[data-edge="left"]   { inset: 0 auto 0 0; width: var(--depth); height: var(--length); }
+.hot-edge[data-edge="right"]  { inset: 0 0 0 auto; width: var(--depth); height: var(--length); }
+.hot-edge::after {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: var(--notch) 0 0;
   margin: auto;
-  width: min(64px, 50%);
-  height: min(64px, 50%);
+  width: min(64px, 75%);
+  height: 4px;
   border-radius: 3px;
-  background: rgb(255 255 255 / 0.6);
-  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.3);
+  background: rgb(255 255 255 / 0.8);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.4), 0 1px 4px rgb(0 0 0 / 0.2);
   pointer-events: none;
   transition: opacity 0.15s var(--ease-std);
 }
@@ -2725,6 +2738,14 @@ body:has(.remote-window .metal-ready),
 }
 .floating-bar {
   position: absolute;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 5px 2px;
+  padding: 5px 8px;
+  min-height: 46px;
   margin: auto;
   width: min(1280px, calc(100% - 32px));
   border: 1px solid #e4e8eb;
@@ -2759,12 +2780,14 @@ body:has(.remote-window .metal-ready),
 .floating-bar:not(.revealed, :has(.popover, :focus-visible)) {
   transform: var(--hide-bar);
   opacity: 0;
+  pointer-events: none;
 }
 
 /* 左右停靠时文字保持正向；矮屏只滚动按钮区，不挤掉切换连接的入口。 */
 .floating-bar.side-bar,
 .popout-bar.floating-bar.side-bar {
   flex-flow: column nowrap;
+  justify-content: flex-start;
   width: 108px;
   height: max-content;
   max-height: calc(100% - 24px);
@@ -2806,7 +2829,6 @@ body:has(.remote-window .metal-ready),
   min-height: 0;
   width: 100%;
   flex-wrap: wrap;
-  justify-content: center;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -2843,9 +2865,7 @@ body:has(.remote-window .metal-ready),
   padding-block: 4px;
 }
 .side-bar .tb-sep {
-  flex-basis: 100%;
-  height: 1px;
-  margin: 4px;
+  display: none;
 }
 .side-bar .popout-stats {
   flex: none;

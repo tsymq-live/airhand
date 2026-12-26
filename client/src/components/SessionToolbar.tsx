@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useT } from "../lib/i18n";
 import { store, useStore } from "../lib/store";
 import { TOOLBAR_EDGES, watchToolbarEdge } from "../lib/toolbar";
-import { IconExpand, IconShrink, IconToolbar } from "./Icons";
+import { IconExpand, IconPin, IconShrink, IconToolbar } from "./Icons";
 import { Popover } from "./Popover";
+import { useToolbar } from "./useToolbar";
 
 /** 桌面、终端和单独窗口共用。 */
 export function SessionToolbar({ fullscreen, popout = false, compact = false, children }: {
@@ -46,18 +47,20 @@ export function SessionToolbar({ fullscreen, popout = false, compact = false, ch
   if (revealed) classes.push("revealed");
   return (
     <>
-      {edge && <div className="hot-edge" data-edge={edge} />}
-      <header ref={bar} className={classes.join(" ")} data-edge={edge}>
+      <div ref={handle} className="hot-edge" data-edge={edge} hidden={pinned} aria-hidden />
+      <div ref={bar} className={classes.join(" ")} data-edge={edge}
+        role="toolbar" aria-label={t("toolbar.title")} aria-orientation={side ? "vertical" : "horizontal"}
+        {...{ focusgroup: side ? "toolbar wrap block" : "toolbar wrap" }}>
         {children}
-      </header>
+      </div>
     </>
   );
 }
 
-/** 设置页和全屏中的快捷菜单都改本机的同一份偏好。 */
+/** 设置页和悬浮条中的快捷菜单都改本机的同一份偏好。 */
 export function ToolbarPositionPicker({ onPick }: { onPick?: () => void }) {
   const t = useT();
-  const current = useStore((st) => st.toolbarEdge);
+  const current = useStore((st) => st.toolbar.edge);
   return (
     <div className="segmented" role="group" aria-label={t("toolbar.position")}>
       {TOOLBAR_EDGES.map((edge) => (
@@ -67,7 +70,7 @@ export function ToolbarPositionPicker({ onPick }: { onPick?: () => void }) {
           className={current === edge ? "active" : ""}
           aria-pressed={current === edge}
           onClick={() => {
-            store.setToolbarEdge(edge);
+            void store.setToolbar({ edge });
             onPick?.();
           }}
         >
@@ -78,17 +81,32 @@ export function ToolbarPositionPicker({ onPick }: { onPick?: () => void }) {
   );
 }
 
-/** 全屏时，位置选择和退出全屏始终排在一起。选完位置后把焦点还给原来的画面或终端。 */
-export function FullscreenControls({ fullscreen, target, onToggle }: {
+/** 固定、停靠位置和全屏始终排在一起。操作后把焦点还给原来的画面或终端。 */
+export function ToolbarControls({ fullscreen, target, onToggle, children }: {
   fullscreen: boolean;
   target: { focus(): void };
   onToggle: () => void;
+  children: ReactNode;
 }) {
   const t = useT();
+  const pinned = useStore((st) => st.toolbar.pinned);
   const label = t(fullscreen ? "session.exitFullscreen" : "session.fullscreen");
   return (
-    <div className="fullscreen-controls">
-      {fullscreen && <ToolbarPositionButton target={target} />}
+    <div className="toolbar-controls" role="group" aria-label={t("toolbar.view")}>
+      <button
+        type="button"
+        className="tb-btn icon pin"
+        title={t(pinned ? "toolbar.unpin" : "toolbar.pin")}
+        aria-label={t("toolbar.pin")}
+        aria-pressed={pinned}
+        onClick={() => {
+          void store.setToolbar({ pinned: !pinned });
+          target.focus();
+        }}
+      >
+        <IconPin size={17} />
+      </button>
+      <ToolbarPositionButton target={target} />
       <button
         type="button"
         className={`tb-btn ${fullscreen ? "on" : ""}`}
@@ -99,13 +117,14 @@ export function FullscreenControls({ fullscreen, target, onToggle }: {
         {fullscreen ? <IconShrink size={16} /> : <IconExpand size={16} />}
         <span>{t("session.fullscreen")}</span>
       </button>
+      {children}
     </div>
   );
 }
 
 function ToolbarPositionButton({ target }: { target: { focus(): void } }) {
   const t = useT();
-  const edge = useStore((st) => st.toolbarEdge);
+  const edge = useStore((st) => st.toolbar.edge);
   const [open, setOpen] = useState(false);
   const close = useCallback(() => {
     setOpen(false);
