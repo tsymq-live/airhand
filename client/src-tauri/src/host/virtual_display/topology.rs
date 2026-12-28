@@ -87,6 +87,26 @@ fn source_name(adapter: LUID, id: u32) -> Option<String> {
     (r == 0).then(|| wide_str(&name.viewGdiDeviceName))
 }
 
+/// GDI names (for example `\\.\DISPLAY5`) belonging to Airhand virtual displays.
+/// DXGI reports the hardware cursor as visible on some MttVDD versions even though the
+/// cursor is already composited into the virtual display image.
+pub(super) fn virtual_gdi_names() -> Vec<String> {
+    let Ok(cfg) = query(QDC_ONLY_ACTIVE_PATHS) else {
+        return Vec::new();
+    };
+    let mut displays = Displays::new();
+    let mut names = Vec::new();
+    for p in cfg.paths.iter().filter(|p| active(p)) {
+        if displays.is_virtual(p)
+            && let Some(name) = source_name(p.sourceInfo.adapterId, p.sourceInfo.id)
+            && !names.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&name))
+        {
+            names.push(name);
+        }
+    }
+    names
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Monitor {
     Airhand,

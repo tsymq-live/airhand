@@ -995,6 +995,14 @@ pub fn pixels(id: u32) -> Option<(u32, u32)> {
     mac::pixels(id)
 }
 
+/// Whether a GDI device name belongs to an active Airhand virtual display.
+#[cfg(windows)]
+pub fn is_virtual_gdi(device_name: &str) -> bool {
+    topology::virtual_gdi_names()
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(device_name))
+}
+
 #[cfg(target_os = "macos")]
 pub fn mode_generation() -> u64 {
     mac::mode_generation()

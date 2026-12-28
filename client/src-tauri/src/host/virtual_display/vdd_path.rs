@@ -209,9 +209,13 @@ pub(super) fn settings_xml(
         out.push_str("        </resolution>\n");
     }
     out.push_str(&format!(
-        "    </resolutions>\n    <options>\n        <CustomEdid>{custom_edid}</CustomEdid>\n\
+        "    </resolutions>\n    <cursor>\n        <HardwareCursor>true</HardwareCursor>\n\
+         \x20       <CursorMaxX>128</CursorMaxX>\n        <CursorMaxY>128</CursorMaxY>\n\
+         \x20       <AlphaCursorSupport>true</AlphaCursorSupport>\n\
+         \x20       <XorCursorSupportLevel>2</XorCursorSupportLevel>\n    </cursor>\n\
+         \x20   <options>\n        <CustomEdid>{custom_edid}</CustomEdid>\n\
          \x20       <PreventSpoof>false</PreventSpoof>\n        <EdidCeaOverride>false</EdidCeaOverride>\n\
-         \x20       <HardwareCursor>true</HardwareCursor>\n        <SDR10bit>false</SDR10bit>\n\
+         \x20       <SDR10bit>false</SDR10bit>\n\
          \x20       <HDRPlus>false</HDRPlus>\n        <logging>false</logging>\n\
          \x20       <debuglogging>false</debuglogging>\n    </options>\n</vdd_settings>\n"
     ));
@@ -420,6 +424,15 @@ mod tests {
         assert!(!xml.contains("g_refresh_rate"));
         assert!(xml.contains("<count>3</count>"));
         assert!(xml.contains("<CustomEdid>true</CustomEdid>"));
+        for setting in [
+            "<HardwareCursor>true</HardwareCursor>",
+            "<CursorMaxX>128</CursorMaxX>",
+            "<CursorMaxY>128</CursorMaxY>",
+            "<AlphaCursorSupport>true</AlphaCursorSupport>",
+            "<XorCursorSupportLevel>2</XorCursorSupportLevel>",
+        ] {
+            assert!(xml.contains(setting), "missing cursor setting {setting}");
+        }
         assert!(xml.contains("<friendlyname>default</friendlyname>"));
         assert!(!xml.replace("<!--", "").replace("-->", "").contains("--"));
         let plain = settings_xml(

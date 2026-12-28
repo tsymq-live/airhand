@@ -477,6 +477,8 @@ pub struct DxgiCapturer {
     first: bool,
     shape_buf: Vec<u8>,
     hw_cursor: bool,
+    virtual_screen: bool,
+    cursor_visibility: CursorVisibility,
     desktop: RECT,
     rotation: Rotation,
     pointer: Pointer,
@@ -560,6 +562,10 @@ impl DxgiCapturer {
             if rotation != Rotation::None {
                 tracing::info!(index, ?rotation, "the display is rotated");
             }
+            let device_name = String::from_utf16_lossy(&o.desc.DeviceName)
+                .trim_end_matches(char::from(0))
+                .to_string();
+            let virtual_screen = crate::host::virtual_display::is_virtual_gdi(&device_name);
             Ok(Self {
                 device,
                 ctx,
@@ -570,6 +576,8 @@ impl DxgiCapturer {
                 first: true,
                 shape_buf: Vec::new(),
                 hw_cursor: true,
+                virtual_screen,
+                cursor_visibility: CursorVisibility::Shown,
                 desktop: o.desc.DesktopCoordinates,
                 rotation,
                 pointer: Pointer::default(),
@@ -659,25 +667,36 @@ impl Capturer for DxgiCapturer {
         let mut update = CaptureUpdate::default();
 
         let mut pointer_changed = false;
-        if info.LastMouseUpdateTime != 0 {
-            self.hw_cursor = info.PointerPosition.Visible.as_bool();
-            let pos = (
-                info.PointerPosition.Position.x,
-                info.PointerPosition.Position.y,
-            );
-            pointer_changed = self.hw_cursor != self.pointer.visible
-                || (self.hw_cursor && pos != self.pointer.pos);
-            self.pointer.visible = self.hw_cursor;
-            self.pointer.pos = pos;
-        }
-        if info.LastMouseUpdateTime != 0 || !self.hw_cursor {
-            let visibility = if self.hw_cursor {
-                CursorVisibility::Shown
-            } else {
-                software_cursor(&self.desktop)
-            };
+        if self.virtual_screen {
+            let visibility = software_cursor(&self.desktop);
+            pointer_changed = self.pointer.visible || visibility != self.cursor_visibility;
+            self.hw_cursor = false;
+            self.pointer.visible = false;
+            self.cursor_visibility = visibility;
             update.cursor_visibility = Some(visibility);
-            update.cursor_here = Some(self.hw_cursor || visibility != CursorVisibility::Shown);
+            update.cursor_here = Some(visibility != CursorVisibility::Shown);
+        } else {
+            if info.LastMouseUpdateTime != 0 {
+                self.hw_cursor = info.PointerPosition.Visible.as_bool();
+                let pos = (
+                    info.PointerPosition.Position.x,
+                    info.PointerPosition.Position.y,
+                );
+                pointer_changed = self.hw_cursor != self.pointer.visible
+                    || (self.hw_cursor && pos != self.pointer.pos);
+                self.pointer.visible = self.hw_cursor;
+                self.pointer.pos = pos;
+            }
+            if info.LastMouseUpdateTime != 0 || !self.hw_cursor {
+                let visibility = if self.hw_cursor {
+                    CursorVisibility::Shown
+                } else {
+                    software_cursor(&self.desktop)
+                };
+                self.cursor_visibility = visibility;
+                update.cursor_visibility = Some(visibility);
+                update.cursor_here = Some(self.hw_cursor || visibility != CursorVisibility::Shown);
+            }
         }
         if info.PointerShapeBufferSize > 0 {
             update.cursor_shape = self.pointer_shape(info.PointerShapeBufferSize);
