@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use airhand_proto::media::Kind;
+use airhand_proto::media::{self, AudioHeader, Kind};
 use airhand_proto::session::Codec;
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JByteBuffer, JClass, JIntArray, JString};
