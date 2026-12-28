@@ -716,7 +716,7 @@ impl Desktop {
         if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
             return;
         }
-        let clip = ClipSync::new();
+        let clip = ClipSync::new_syncing_current();
         self.clip_changes = Some(clip.changes());
         self.clip = Some(clip);
     }

@@ -551,6 +551,20 @@ impl ClipSync {
         }
     }
 
+    /// Treat the host clipboard that exists when a session starts as the first update.
+    pub fn new_syncing_current() -> Self {
+        #[cfg(windows)]
+        win_watch::start();
+        let echo = Arc::new(AtomicU64::new(0));
+        register_echo(&echo);
+        Self {
+            last_seq: 0,
+            synced: Arc::new(AtomicU64::new(0)),
+            echo,
+            applied: Mutex::new(None),
+        }
+    }
+
     #[cfg(test)]
     fn with_seq(seq: u32) -> Self {
         Self {
