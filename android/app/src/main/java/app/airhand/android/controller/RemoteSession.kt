@@ -997,7 +997,7 @@ class RemoteSession(
         command { Commands.settings(it, s) }
     }
 
-    private fun command(make: (sid: Int) -> JSONObject) {
+    private fun command(make: (sid: Int) -> JSONObject): Boolean {
         val h = handle
         val s = sid
         if (h == 0L || s < 0 || closed) return false

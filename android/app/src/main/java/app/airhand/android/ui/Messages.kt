@@ -16,7 +16,7 @@ import app.airhand.android.core.UpdateState
 import app.airhand.android.core.Updater
 
 object Messages {
-    fun micHint(ctx: Context, mic: RemoteMic.Status): String {
+    internal fun micHint(ctx: Context, mic: RemoteMic.Status): String {
         val res = when (mic.failure) {
             RemoteMic.Failure.DENIED -> R.string.mic_denied
             RemoteMic.Failure.NO_ENCODER -> R.string.mic_no_encoder

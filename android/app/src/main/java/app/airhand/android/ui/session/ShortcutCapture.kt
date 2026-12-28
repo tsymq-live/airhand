@@ -19,7 +19,6 @@ import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.ShortcutService
 import app.airhand.android.data.ShortcutDefaults
-import app.airhand.android.ui.ToggleRow
 import app.airhand.android.ui.phone.AccessibilityGuide
 
 // Android 16 的 36.0 和 36.1 有相同的 SDK_INT；更早的系统连 SDK_INT_FULL 都没有。
