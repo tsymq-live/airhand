@@ -36,6 +36,7 @@ export class LocalCursor {
 
   /** 画面和工具栏是同级节点。窗口模式也记住全屏按钮上的位置，进入全屏前就能接手。 */
   attach(root: HTMLElement) {
+    if (this.root === root) return;
     this.detach();
     this.root = root;
     const doc = root.ownerDocument;

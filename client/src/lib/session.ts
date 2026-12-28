@@ -1429,9 +1429,14 @@ export class RemoteSession implements GamepadTarget {
   private applyCursor() {
     const { softwareCursor, systemCursor } = store.get();
     const software = softwareCursor && !systemCursor && !this.viewOnly;
+    const root = this.hostEl?.closest<HTMLElement>(".session-view");
+    if (software && root) this.input.cursor.attach(root);
+    else this.input.cursor.detach();
     this.input.cursor.set(this.cursorFor(this.input, () => this.streamScale(this.mainStreams[0] ?? 0)), software && this.input.mode !== "game");
     for (const d of this.popouts.values()) {
       const i = this.canvasHome.indexOf(d.popout);
+      if (software) d.input.cursor.attach(d.popout.root);
+      else d.input.cursor.detach();
       d.input.cursor.set(this.cursorFor(d.input, () => this.streamScale(Math.max(0, i))), software && d.input.mode !== "game");
     }
   }
@@ -1481,6 +1486,8 @@ export class RemoteSession implements GamepadTarget {
     this.detach();
     this.hostEl = host;
     host.appendChild(this.screen);
+    const root = host.closest<HTMLElement>(".session-view");
+    if (root && store.get().softwareCursor && !store.get().systemCursor) this.input.cursor.attach(root);
     host.classList?.toggle("native", this.nativeScale);
     this.scroller.attach(host);
     this.resizeObs = new ResizeObserver(() => this.layout());
@@ -2561,6 +2568,7 @@ export class RemoteSession implements GamepadTarget {
     this.appPopupBlocked = false;
     if (this.application) popout.root.classList.add("application");
     const input = this.newInput(popout.screen, (x, y) => this.locatePopout(popout, x, y), popout.label);
+    if (store.get().softwareCursor && !store.get().systemCursor) input.cursor.attach(popout.root);
     input.setMode(this.input.mode, false);
     input.setRemoteCursorHidden(!this.cursorVisible);
     const d: Detached = { name, popout, input, wholeTab };

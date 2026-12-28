@@ -41,6 +41,7 @@ export const IconShield = mk(<><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.
 export const IconShieldOff = mk(<><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6zM9 12h6" /></>);
 export const IconExpand = mk(<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />);
 export const IconShrink = mk(<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />);
+export const IconPin = mk(<><path d="M8 4h8l-1 5 3 3v2H6v-2l3-3zM12 14v7" /></>);
 export const IconToolbar = ({ edge, ...p }: P & { edge: ToolbarEdge }) =>
   base(p, <>
     <rect x="3" y="4" width="18" height="16" rx="2.5" />

@@ -17,11 +17,10 @@ import {
 } from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
-import { OS } from "./platform";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import type { RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
-import { TOOLBAR_EDGES, type ToolbarPreferences } from "./toolbar";
+import { TOOLBAR_EDGES, type ToolbarEdge, type ToolbarPreferences } from "./toolbar";
 
 export type Session = RemoteSession | TerminalSession;
 
@@ -82,7 +81,8 @@ interface State {
   gpu: GpuStatus | null;
   decoders: Codec[];
   immersive: boolean;
-  toolbarEdge: ToolbarEdge;
+  toolbar: ToolbarPreferences;
+  toolbarSaveFailed: boolean;
   enhance: EnhanceLevel;
   localCursor: boolean;
   systemCursor: boolean;
@@ -108,6 +108,7 @@ const SOFTWARE_CURSOR_KEY = "airhand.softwareCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const LOCK_ON_OPEN_KEY = "airhand.lockOnOpen";
 const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
+const TOOLBAR_PINNED_KEY = "airhand.toolbarPinned";
 
 function loadToolbarEdge(): ToolbarEdge {
   try {
@@ -116,6 +117,15 @@ function loadToolbarEdge(): ToolbarEdge {
   } catch {
     return "top";
   }
+}
+
+function loadToolbar(): ToolbarPreferences {
+  return {
+    edge: loadToolbarEdge(),
+    pinned: (() => {
+      try { return globalThis.localStorage?.getItem(TOOLBAR_PINNED_KEY) === "1"; } catch { return false; }
+    })(),
+  };
 }
 
 export function loadEnhance(): EnhanceLevel {
@@ -209,7 +219,8 @@ let state: State = {
   gpu: null,
   decoders: ["h264"],
   immersive: false,
-  toolbarEdge: loadToolbarEdge(),
+  toolbar: loadToolbar(),
+  toolbarSaveFailed: false,
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   systemCursor: loadSystemCursor(),
@@ -329,10 +340,12 @@ export const store = {
     set({ view, immersive: view === "new" || view === "grid" ? false : state.immersive });
   },
   setImmersive: (immersive: boolean) => set({ immersive }),
-  setToolbarEdge: (toolbarEdge: ToolbarEdge) => {
-    if (toolbarEdge === state.toolbarEdge) return;
-    saveLocal(TOOLBAR_EDGE_KEY, toolbarEdge);
-    set({ toolbarEdge });
+  setToolbar: async (change: Partial<ToolbarPreferences>) => {
+    const toolbar = { ...state.toolbar, ...change };
+    if (toolbar.edge === state.toolbar.edge && toolbar.pinned === state.toolbar.pinned) return;
+    saveLocal(TOOLBAR_EDGE_KEY, toolbar.edge);
+    saveLocal(TOOLBAR_PINNED_KEY, toolbar.pinned ? "1" : "0");
+    set({ toolbar, toolbarSaveFailed: false });
   },
   setEnhance: (enhance: EnhanceLevel) => {
     if (enhance !== state.enhance) updateDisplay({ enhance }, ENHANCE_KEY, enhance, "refreshLayout");
