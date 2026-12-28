@@ -50,6 +50,7 @@ pub struct Inbox {
     pub video: Vec<LaneStreams>,
     pub bulk: LaneStreams,
     pub files: LaneStreams,
+    pub port_forward: LaneStreams,
     pub audio: mpsc::Receiver<Bytes>,
     pub datagrams: mpsc::Receiver<(Via, Bytes)>,
     pub feed: Feed,
@@ -67,6 +68,7 @@ impl Inbox {
         let control = take(SessionLane::Control);
         let bulk = take(SessionLane::Bulk);
         let files = take(SessionLane::File);
+        let port_forward = take(SessionLane::PortForward);
         let video = (0..airhand_proto::MAX_STREAMS)
             .map(|s| take(SessionLane::Video(s)))
             .collect();
@@ -77,6 +79,7 @@ impl Inbox {
             video,
             bulk,
             files,
+            port_forward,
             audio,
             datagrams,
             feed: Feed {

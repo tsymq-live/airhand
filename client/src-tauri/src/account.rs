@@ -850,11 +850,12 @@ impl AccountManager {
         Ok((self.state(), server, entries))
     }
 
-    pub fn open_portal(&self) -> Result<(), AccountError> {
+    pub fn open_portal(&self, upgrade: bool) -> Result<(), AccountError> {
         let g = self.inner.lock().unwrap();
         let url = resolve_api_url(g.advertised_api_url.as_deref(), &g.server)?;
         drop(g);
-        update::open_external_url(&format!("{}/manage", url.trim_end_matches('/')))
+        let route = if upgrade { "/manage/account/upgrade" } else { "/manage" };
+        update::open_external_url(&format!("{}{route}", url.trim_end_matches('/')))
             .map_err(|e| AccountError::new("open_browser_failed", format!("{e:#}")))
     }
 

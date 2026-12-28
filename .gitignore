@@ -19,3 +19,5 @@ web/.env
 /web/data/
 client/src-tauri/windows/conpty/conpty.dll
 client/src-tauri/windows/conpty/*/OpenConsole.exe
+/.alipay-sandbox.json
+/.alipay-sandbox.*

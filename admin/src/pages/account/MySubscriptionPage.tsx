@@ -114,6 +114,7 @@ export function MySubscriptionPage() {
   return (
     <div>
       <PageHeader title={t.mySubscription.title} desc={t.mySubscription.desc}>
+        <a className="btn btn-primary btn-sm" href="/manage/account/upgrade">{t.upgrade.openPage}</a>
         <button type="button" className="btn btn-secondary btn-sm" onClick={() => void load()}>
           <IconRefresh /><span>{t.common.refresh}</span>
         </button>

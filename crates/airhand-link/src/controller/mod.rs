@@ -44,6 +44,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, info, warn};
 
 use crate::net::{self, LinkConfig, Reconnect, Report};
+use crate::port_forward::{PortForwardController, PortRule};
 use crate::{Problem, ServerState};
 pub use link::{Established, establish, establish_with_relays, establish_with_relays_uplink};
 pub use receiver::{FromHost, HostReceiver};
@@ -229,6 +230,9 @@ pub enum Command {
         #[serde(default)]
         telemetry: Box<ControllerFrontendDebug>,
     },
+    PortMappingAdd { sid: u32, rule: PortRule },
+    PortMappingRemove { sid: u32, id: String },
+    PortMappingClear { sid: u32 },
 }
 
 impl std::fmt::Debug for Command {
@@ -365,6 +369,9 @@ impl std::fmt::Debug for Command {
                 .debug_struct("Telemetry")
                 .field("sid", sid)
                 .finish(),
+            Self::PortMappingAdd { sid, rule } => f.debug_struct("PortMappingAdd").field("sid", sid).field("rule", rule).finish(),
+            Self::PortMappingRemove { sid, id } => f.debug_struct("PortMappingRemove").field("sid", sid).field("id", id).finish(),
+            Self::PortMappingClear { sid } => f.debug_struct("PortMappingClear").field("sid", sid).finish(),
         }
     }
 }
@@ -406,7 +413,10 @@ impl Command {
             | Command::TerminalAck { sid, .. }
             | Command::TerminalClose { sid, .. }
             | Command::Reprobe { sid }
-            | Command::Telemetry { sid, .. } => *sid,
+            | Command::Telemetry { sid, .. }
+            | Command::PortMappingAdd { sid, .. }
+            | Command::PortMappingRemove { sid, .. }
+            | Command::PortMappingClear { sid } => *sid,
         }
     }
 }
@@ -587,6 +597,7 @@ struct SessionHandle {
     held: Arc<Mutex<Option<VecDeque<ControllerMsg>>>>,
     remote: Arc<Mutex<Option<RemoteOffer>>>,
     debug: Arc<ControllerDebugCollector>,
+    port_forward: Option<Arc<PortForwardController>>,
 }
 
 struct Mic {
@@ -904,6 +915,11 @@ impl ControllerService {
             on: AtomicBool::new(false),
         };
         let (file_keys, file_streams) = link.files;
+        let port_forward = if !camera_allowed {
+            None
+        } else {
+            Some(PortForwardController::start(grant.session_id, link.paths.clone(), link.port_forward, link.port_forward_keys))
+        };
         let (files, files_task) = Files::start(
             grant.session_id,
             link.paths.clone(),
@@ -1041,6 +1057,7 @@ impl ControllerService {
                 held: Arc::default(),
                 remote,
                 debug,
+                port_forward,
             },
         );
         info!(sid, code, host = %grant.host_name, %safety, guest_throttled = grant.guest_throttled, "session established");
@@ -1242,6 +1259,25 @@ impl ControllerService {
                 if let Some(s) = sessions.get(&sid) {
                     *s.debug.frontend.lock().unwrap() = Some((*telemetry, Instant::now()));
                 }
+                return Ok(());
+            }
+            Command::PortMappingAdd { sid, rule } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                s.port_forward.as_ref().ok_or_else(|| Problem::failed("port mapping is not available in this session"))?
+                    .add(rule).map_err(Problem::failed)?;
+                return Ok(());
+            }
+            Command::PortMappingRemove { sid, id } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if let Some(port_forward) = &s.port_forward { port_forward.remove(&id); }
+                return Ok(());
+            }
+            Command::PortMappingClear { sid } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if let Some(port_forward) = &s.port_forward { port_forward.close_all(); }
                 return Ok(());
             }
         };

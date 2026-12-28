@@ -308,11 +308,11 @@ struct RightQuickRail: View {
     let compactOnly: Bool
     let keyboardOpen: Bool
     let activeTab: Int
-    let canRotate: Bool
+    let supportsDesktopShortcuts: Bool
     let onMenu: () -> Void
     let onKeyboard: () -> Void
-    let onShortcuts: () -> Void
-    let onSecondary: () -> Void
+    let onShowDesktop: () -> Void
+    let onShowWindows: () -> Void
 
     @State private var swiped = false
 
@@ -320,40 +320,29 @@ struct RightQuickRail: View {
         VStack(spacing: 2) {
             railButton(
                 icon: compactOnly ? "chevron.left" : "line.3.horizontal",
-                label: L.t("menu_more"),
+                label: L.t("remote_controls_operations"),
                 active: false,
                 action: onMenu
             )
             if !compactOnly {
                 if !viewOnly {
-                    hairline
                     railButton(
                         icon: "keyboard",
                         label: L.t("menu_keyboard"),
                         active: keyboardOpen && activeTab != KeyboardTab.shortcuts.rawValue,
                         action: onKeyboard
                     )
-                    hairline
-                    railButton(
-                        icon: "command",
-                        label: L.t("menu_shortcuts"),
-                        active: keyboardOpen && activeTab == KeyboardTab.shortcuts.rawValue,
-                        action: onShortcuts
-                    )
                 }
-                hairline
-                railButton(
-                    icon: canRotate ? "rotate.right" : "arrow.down.right.and.arrow.up.left",
-                    label: L.t(canRotate ? "menu_rotate" : "menu_fit"),
-                    active: false,
-                    action: onSecondary
-                )
+                if !viewOnly && supportsDesktopShortcuts {
+                    railButton(icon: "display", label: L.t("remote_controls_show_desktop"), active: false, action: onShowDesktop)
+                    railButton(icon: "square.grid.2x2", label: L.t("remote_controls_all_windows"), active: false, action: onShowWindows)
+                }
             }
         }
-        .frame(width: 42)
-        .padding(.vertical, 4)
+        .frame(width: 78)
+        .padding(.vertical, 8)
         .background(
-            Color(red: 0.07, green: 0.09, blue: 0.13, opacity: 0.76),
+            Color(red: 0.07, green: 0.07, blue: 0.08, opacity: 0.92),
             in: UnevenRoundedRectangle(
                 topLeadingRadius: 18,
                 bottomLeadingRadius: 18,
@@ -384,24 +373,26 @@ struct RightQuickRail: View {
         .preferredColorScheme(.dark)
     }
 
-    private var hairline: some View {
-        Rectangle()
-            .fill(Color.white.opacity(0.14))
-            .frame(width: 22, height: 1)
-    }
-
     private func railButton(icon: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.7)
             action()
         } label: {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
+            VStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text(label)
+                    .font(.system(size: 11, weight: active ? .semibold : .regular))
+                    .foregroundStyle(.white.opacity(0.88))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.8)
+            }
+                .frame(width: 70, height: 68)
                 .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(active ? Theme.accent.opacity(0.8) : Color.clear)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(active ? Theme.accent.opacity(0.85) : Color.clear)
                 )
                 .contentShape(Rectangle())
         }

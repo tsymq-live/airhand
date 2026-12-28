@@ -384,6 +384,15 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
                   key={row.key} row={row} session={row.code ? openSessions.get(row.code) : undefined}
                   groups={groups} disabled={busy || !onlineServer} editing={editingRowKey === row.key} menuOpen={menuRowKey === row.key}
                   onConnect={() => row.code && void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), rowSessionOpts(row))}
+                  onFiles={() => { setMenuRowKey(null); if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), rowSessionOpts(row)); }}
+                  onPorts={api.kind === "desktop" ? () => {
+                    setMenuRowKey(null);
+                    if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), rowSessionOpts(row))
+                      .then(() => {
+                        const session = store.get().sessions.find((item) => isDesktop(item) && item.code === row.code);
+                        if (session && isDesktop(session) && !session.application) session.showPortMapping();
+                      });
+                  } : undefined}
                   onViewOnly={() => { setMenuRowKey(null); if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), viewOnly: true }); }}
                   onApp={() => { setMenuRowKey(null); if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), application: true }); }}
                   onTerminal={() => { setMenuRowKey(null); if (row.code) void openTerminal(row.code, rowSessionOpts(row)); }}
@@ -424,12 +433,12 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
 }
 
 function DeviceTableRow({
-  row, session, groups, disabled, editing, menuOpen, onConnect, onViewOnly, onApp, onTerminal,
+  row, session, groups, disabled, editing, menuOpen, onConnect, onFiles, onPorts, onViewOnly, onApp, onTerminal,
   onStartEdit, onConfigurePin, onCommitEdit, onCancelEdit, onToggleMenu, onCloseMenu, onMoveGroup, onRemove,
 }: {
   row: UnifiedDevice; session: RemoteSession | undefined; groups: DeviceGroup[];
   disabled: boolean; editing: boolean; menuOpen: boolean;
-  onConnect: () => void; onViewOnly: () => void; onApp: () => void; onTerminal: () => void; onStartEdit: () => void; onConfigurePin: () => void;
+  onConnect: () => void; onFiles: () => void; onPorts?: () => void; onViewOnly: () => void; onApp: () => void; onTerminal: () => void; onStartEdit: () => void; onConfigurePin: () => void;
   onCommitEdit: (value: string) => void; onCancelEdit: () => void; onToggleMenu: () => void;
   onCloseMenu: () => void; onMoveGroup: (groupId: string | null) => void; onRemove: () => void;
 }) {
@@ -492,7 +501,7 @@ function DeviceTableRow({
       </div>
 
       <div className="dl-td dl-col-act" role="cell">
-        <DeviceActions disabled={!canStart} onApp={isWindowsOrUnknownOs(row.os) ? onApp : undefined}
+        <DeviceActions disabled={!canStart} onFiles={onFiles} onPorts={onPorts} onApp={isWindowsOrUnknownOs(row.os) ? onApp : undefined}
           onViewOnly={onViewOnly} onTerminal={onTerminal} />
         <button type="button" className="dl-connect-btn" disabled={!canConnect} onClick={onConnect}>
           <IconPlay size={11} /><span>{t(session ? "home.switch" : "home.connect")}</span>

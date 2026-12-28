@@ -8,7 +8,7 @@ import type {
   CreateMyTicketPayload, CreateNodePayload, CreateNodeResponse, CreatePlanPayload, DeviceGroupRecord,
   DevicesResponse, EmailLogsResponse, HealthInfo, InviteCodeView, LatestReleaseInfo, LoginResponse,
   MaskedSettings, NodeDetailResponse, NodesListResponse, OAuthIdentityView, OAuthProviderName,
-  OnlineHostSnapshot, OwnedDeviceView, PurgeLogsResult, ReplyMyTicketPayload, SavedDeviceRecord,
+  OnlineHostSnapshot, OwnedDeviceView, PaymentOrderRecord, PurgeLogsResult, ReplyMyTicketPayload, SavedDeviceRecord,
   SendEmailCodeResponse, SessionDebugResponse, SettingsUpdate, SmtpConfigUpdate, StorageStats,
   SubscriptionPlanRecord, TestSmtpResponse, TicketDetail, TicketListResponse, TicketReplyResponse,
   TicketStats, TicketSummary, TicketUnreadSummary, UpdateNodePayload, UpdatePlanPayload, UserRecord,
@@ -198,6 +198,12 @@ export const api = {
     request<{ logs: ConnectionLogEntry[] }>("GET", `/api/account/connections?limit=${limit}&offset=${offset}`, undefined, signal),
   accountSubscription: (signal?: AbortSignal) =>
     request<{ subscription: UserSubscriptionDetail }>("GET", "/api/account/subscription", undefined, signal),
+  accountPaidPlans: (signal?: AbortSignal) =>
+    request<{ plans: SubscriptionPlanRecord[] }>("GET", "/api/account/payment-plans", undefined, signal),
+  createPaymentCheckout: (planId: string) =>
+    request<{ qrCode: string; order: PaymentOrderRecord }>("POST", "/api/account/payments/checkout", { planId }),
+  accountPaymentOrder: (outTradeNo: string, signal?: AbortSignal) =>
+    request<{ order: PaymentOrderRecord }>("GET", `/api/account/payments/order${q({ outTradeNo })}`, undefined, signal),
 
   listDevices: (signal?: AbortSignal) => request<DevicesResponse>("GET", "/api/devices", undefined, signal),
   updateOwnedDevice: (id: string, d: { alias?: string; groupId?: string | null; prefs?: Record<string, unknown> }) =>

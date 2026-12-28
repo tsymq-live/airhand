@@ -898,6 +898,10 @@ private fun AccountSettingsPanel(
             if (webUrl != null) {
                 SettingsDivider()
                 Item(Icons.Outlined.Dns, stringResource(R.string.account_open_dashboard)) { openExternal(webUrl) }
+                SettingsDivider()
+                Item(Icons.Outlined.NewReleases, stringResource(R.string.account_upgrade_plan)) {
+                    openExternal("${webUrl.trimEnd('/')}/account/upgrade")
+                }
             }
             SettingsDivider()
             Item(Icons.Outlined.DeleteSweep, stringResource(R.string.account_sign_out), sess.user.label, warn = true, onClick = onSignOut)

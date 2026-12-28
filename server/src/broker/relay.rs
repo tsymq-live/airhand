@@ -956,7 +956,7 @@ impl Broker {
         match lane {
             SessionLane::Video(_) | SessionLane::File => self.frame_done(session_id, side, file),
             SessionLane::Control => self.end_session(session_id),
-            SessionLane::Bulk => {}
+            SessionLane::Bulk | SessionLane::PortForward => {}
         }
         piped
     }

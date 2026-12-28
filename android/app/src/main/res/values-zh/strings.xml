@@ -376,6 +376,9 @@
     <string name="decoder_fallback">%1$s 解码失败，本次连接已切换到 %2$s。</string>
     <string name="decoder_failed">%1$s 解码失败，请尝试在「画质」里降低分辨率。</string>
     <string name="menu_keyboard">键盘</string>
+    <string name="remote_controls_operations">操作</string>
+    <string name="remote_controls_show_desktop">显示桌面</string>
+    <string name="remote_controls_all_windows">显示所有窗口</string>
     <string name="menu_shortcuts">快捷键</string>
     <string name="capture_shortcuts">捕获系统快捷键</string>
     <string name="capture_shortcuts_desc">将外接键盘的 Win、Alt+Tab 等发给电脑。仅本次连接有效，打开菜单或切出画面时交还本机。部分按键仍由系统保留。</string>
@@ -709,6 +712,7 @@
     <string name="account_sync_now">立即同步设备</string>
     <string name="account_synced">设备列表已同步</string>
     <string name="account_open_dashboard">打开 Web 控制台 / 个人中心</string>
+    <string name="account_upgrade_plan">升级套餐</string>
     <string name="account_sign_out">退出登录</string>
     <string name="account_sign_out_title">退出登录？</string>
     <string name="account_sign_out_text">退出登录将隐藏云端设备并解除本机绑定，重新登录后会自动恢复。</string>

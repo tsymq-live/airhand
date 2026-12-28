@@ -42,7 +42,7 @@ impl Place {
     fn of(msg: &HostMsg) -> Self {
         let lane = match msg.lane() {
             SessionLane::Bulk => BULK,
-            SessionLane::Control | SessionLane::Video(_) | SessionLane::File => CONTROL,
+            SessionLane::Control | SessionLane::Video(_) | SessionLane::File | SessionLane::PortForward => CONTROL,
         };
         let queued = |before| Place::Queued { lane, before };
         match msg {

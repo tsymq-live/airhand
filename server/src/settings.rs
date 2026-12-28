@@ -27,6 +27,7 @@ pub const KEY_EMAIL_VERIFY_REGISTER: &str = "email_verify_register";
 pub const KEY_EMAIL_VERIFY_LOGIN: &str = "email_verify_login";
 pub const KEY_SMTP_CONFIG: &str = "smtp_config";
 pub const KEY_EMAIL_LOG_RETENTION_DAYS: &str = "email_log_retention_days";
+pub const KEY_ALIPAY_CONFIG: &str = "alipay_config";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -252,6 +253,96 @@ impl OAuthProviderConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlipaySettings {
+    pub enabled: bool,
+    pub app_id: String,
+    pub app_private_key: String,
+    pub alipay_public_key: String,
+    pub seller_id: String,
+    pub seller_email: String,
+    pub notify_url: String,
+}
+
+impl AlipaySettings {
+    pub fn masked(&self) -> MaskedAlipaySettings {
+        MaskedAlipaySettings {
+            enabled: self.enabled,
+            app_id: self.app_id.clone(),
+            has_app_private_key: !self.app_private_key.is_empty(),
+            app_private_key_hint: secret_hint(&self.app_private_key),
+            has_alipay_public_key: !self.alipay_public_key.is_empty(),
+            alipay_public_key_hint: secret_hint(&self.alipay_public_key),
+            seller_id: self.seller_id.clone(),
+            seller_email: self.seller_email.clone(),
+            notify_url: self.notify_url.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaskedAlipaySettings {
+    pub enabled: bool,
+    pub app_id: String,
+    pub has_app_private_key: bool,
+    pub app_private_key_hint: String,
+    pub has_alipay_public_key: bool,
+    pub alipay_public_key_hint: String,
+    pub seller_id: String,
+    pub seller_email: String,
+    pub notify_url: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlipaySettingsUpdate {
+    pub enabled: bool,
+    #[serde(default)]
+    pub app_id: String,
+    #[serde(default)]
+    pub app_private_key: Option<String>,
+    #[serde(default)]
+    pub alipay_public_key: Option<String>,
+    #[serde(default)]
+    pub seller_id: String,
+    #[serde(default)]
+    pub seller_email: String,
+    #[serde(default)]
+    pub notify_url: String,
+}
+
+fn merge_alipay(cur: &AlipaySettings, upd: AlipaySettingsUpdate) -> Result<AlipaySettings, &'static str> {
+    let app_id = upd.app_id.trim().to_string();
+    let seller_id = upd.seller_id.trim().to_string();
+    let seller_email = upd.seller_email.trim().to_string();
+    let notify_url = upd.notify_url.trim().trim_end_matches('/').to_string();
+    let secret = |new: Option<String>, old: &str| match new.as_deref() {
+        None | Some("********") => old.to_string(),
+        Some(value) => value.trim().to_string(),
+    };
+    let app_private_key = secret(upd.app_private_key, &cur.app_private_key);
+    let alipay_public_key = secret(upd.alipay_public_key, &cur.alipay_public_key);
+    let contains_control = |value: &str| value.chars().any(char::is_control);
+    if [&app_id, &seller_id, &seller_email, &notify_url, &app_private_key, &alipay_public_key].iter().any(|v| contains_control(v)) {
+        return Err("Alipay settings must not contain control characters");
+    }
+    if !seller_email.is_empty() && crate::auth::validate_email(&seller_email).is_err() {
+        return Err("invalid Alipay seller email address");
+    }
+    if !notify_url.is_empty() {
+        let url = url::Url::parse(&notify_url).map_err(|_| "invalid Alipay notify URL")?;
+        if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
+            return Err("Alipay notify URL must be a public HTTPS URL");
+        }
+    }
+    if upd.enabled && (app_id.is_empty() || app_private_key.is_empty() || alipay_public_key.is_empty() || (seller_id.is_empty() && seller_email.is_empty()) || notify_url.is_empty()) {
+        return Err("enabled Alipay payments require app ID, both RSA2 keys, a seller ID or email, and an HTTPS notify URL");
+    }
+    Ok(AlipaySettings { enabled: upd.enabled, app_id, app_private_key, alipay_public_key, seller_id, seller_email, notify_url })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MaskedOAuthProviderConfig {
@@ -319,6 +410,7 @@ pub struct Settings {
     pub email_verify_register: bool,
     pub email_verify_login: bool,
     pub smtp: SmtpConfig,
+    pub alipay: AlipaySettings,
 }
 
 impl Settings {
@@ -340,6 +432,7 @@ impl Settings {
             email_verify_register: d.email_verify_register,
             email_verify_login: d.email_verify_login,
             smtp: SmtpConfig::default(),
+            alipay: AlipaySettings::default(),
         }
     }
 
@@ -406,6 +499,11 @@ impl Settings {
         {
             self.smtp = cfg;
         }
+        if let Some(v) = rows.get(KEY_ALIPAY_CONFIG)
+            && let Ok(cfg) = serde_json::from_str::<AlipaySettings>(v)
+        {
+            self.alipay = cfg;
+        }
     }
 
     pub fn to_db_pairs(&self) -> anyhow::Result<Vec<(&'static str, String)>> {
@@ -461,6 +559,7 @@ impl Settings {
                 .to_string(),
             ),
             (KEY_SMTP_CONFIG, serde_json::to_string(&self.smtp)?),
+            (KEY_ALIPAY_CONFIG, serde_json::to_string(&self.alipay)?),
         ])
     }
 
@@ -480,6 +579,7 @@ impl Settings {
             email_verify_register: self.email_verify_register,
             email_verify_login: self.email_verify_login,
             smtp: self.smtp.masked(),
+            alipay: self.alipay.masked(),
         }
     }
 
@@ -534,6 +634,9 @@ impl Settings {
         }
         if let Some(smtp_upd) = upd.smtp {
             self.smtp = merge_smtp(&self.smtp, smtp_upd)?;
+        }
+        if let Some(alipay_upd) = upd.alipay {
+            self.alipay = merge_alipay(&self.alipay, alipay_upd)?;
         }
         if let Some(v) = upd.email_verify_register {
             self.email_verify_register = v;
@@ -648,6 +751,7 @@ pub struct MaskedSettings {
     pub email_verify_register: bool,
     pub email_verify_login: bool,
     pub smtp: MaskedSmtpConfig,
+    pub alipay: MaskedAlipaySettings,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -670,6 +774,7 @@ pub struct SettingsUpdate {
     pub email_verify_register: Option<bool>,
     pub email_verify_login: Option<bool>,
     pub smtp: Option<SmtpConfigUpdate>,
+    pub alipay: Option<AlipaySettingsUpdate>,
 }
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>

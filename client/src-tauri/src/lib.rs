@@ -1813,9 +1813,12 @@ async fn account_logout(
 }
 
 #[tauri::command]
-fn account_open_portal(state: tauri::State<'_, AppState>) -> Result<(), account::AccountError> {
+fn account_open_portal(
+    state: tauri::State<'_, AppState>,
+    upgrade: Option<bool>,
+) -> Result<(), account::AccountError> {
     state.ensure_unlocked_account()?;
-    state.account.open_portal()
+    state.account.open_portal(upgrade.unwrap_or(false))
 }
 
 #[tauri::command]

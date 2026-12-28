@@ -480,7 +480,7 @@ fun PhoneSession(
                         compactOnly = inputBar,
                         keyboardOpen = keyboardOpen.value,
                         activeTab = keyboardTab,
-                        landscape = landscape,
+                        supportsDesktopShortcuts = os !in setOf(OsKind.ANDROID, OsKind.IOS, OsKind.UNKNOWN),
                         onMenu = ::openDrawer,
                         onKeyboard = {
                             if (keyboardOpen.value && keyboardTab != KeyboardTab.SHORTCUTS) {
@@ -490,15 +490,10 @@ fun PhoneSession(
                                 keyboardOpen.value = true
                             }
                         },
-                        onShortcuts = {
-                            if (keyboardOpen.value && keyboardTab == KeyboardTab.SHORTCUTS) {
-                                keyboardOpen.value = false
-                            } else {
-                                keyboardTab = KeyboardTab.SHORTCUTS
-                                keyboardOpen.value = true
-                            }
+                        onShowDesktop = { kb.chord(if (os == OsKind.MAC) listOf("F11") else listOf("MetaLeft", "KeyD")) },
+                        onShowWindows = {
+                            kb.chord(if (os == OsKind.MAC) listOf("ControlLeft", "ArrowUp") else listOf("MetaLeft", "Tab"))
                         },
-                        onRotate = onRotate,
                     )
                     if (settings.virtualScrollbar && !session.viewOnly && !showGame && !inputBar) {
                         VirtualScrollbar(

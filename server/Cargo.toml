@@ -11,7 +11,7 @@ airhand-proto = { path = "../crates/airhand-proto" }
 # 服务器不用把 Noise、SPAKE2 这些客户端才用的库编译进去（Docker 构建的 `cargo build -p airhand-server` 也是）
 airhand-link = { path = "../crates/airhand-link", default-features = false }
 argon2 = { version = "0.5", features = ["std"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+axum = { version = "0.8", default-features = false, features = ["form", "http1", "json", "query", "tokio", "ws"] }
 base64 = "0.23"
 futures-util = "0.3"
 hex = "0.4"

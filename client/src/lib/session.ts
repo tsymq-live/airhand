@@ -240,6 +240,7 @@ export class RemoteSession implements GamepadTarget {
   hostName = "";
   hostOs = "";
   hostVersion = "";
+  portMappingOpen = false;
   guestThrottled = false;
   displays: DisplayInfo[] = [];
   currentDisplay = 0;
@@ -253,6 +254,17 @@ export class RemoteSession implements GamepadTarget {
   setRivLossless(value: boolean) {
     this.rivLossless = value;
     if (this.settings.codec === "riv") this.pushSettings();
+    this.emit();
+  }
+
+  showPortMapping() {
+    if (this.application || this.viewOnly || this.state !== "live") return;
+    this.portMappingOpen = true;
+    this.emit();
+  }
+
+  setPortMappingOpen(open: boolean) {
+    this.portMappingOpen = open && !this.application && !this.viewOnly;
     this.emit();
   }
   hostPlatform: Platform | null = null;
@@ -1428,7 +1440,7 @@ export class RemoteSession implements GamepadTarget {
 
   private applyCursor() {
     const { softwareCursor, systemCursor } = store.get();
-    const software = softwareCursor && !systemCursor && !this.viewOnly;
+    const software = softwareCursor && !systemCursor && !this.viewOnly && this.state === "live";
     const root = this.hostEl?.closest<HTMLElement>(".session-view");
     if (software && root) this.input.cursor.attach(root);
     else this.input.cursor.detach();

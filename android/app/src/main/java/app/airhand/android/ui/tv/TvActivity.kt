@@ -698,9 +698,20 @@ private fun TvSettings(focusUpdate: Boolean, onBack: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
             )
             Spacer(Modifier.height(12.dp))
+            val upgradeUrl = (acct.apiUrl ?: acct.serverInfo?.publicApiUrl)
+                ?.trimEnd('/')
+                ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+                ?.let { "$it/manage/account/upgrade" }
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 TvKey(stringResource(R.string.account_sync_now), wide = true, enabled = !acct.loading) {
                     scope.launch { runCatching { app.account.refreshDevices() } }
+                }
+                if (upgradeUrl != null) {
+                    TvKey(stringResource(R.string.account_upgrade_plan), wide = true) {
+                        runCatching {
+                            ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(upgradeUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    }
                 }
                 TvKey(stringResource(R.string.account_sign_out), wide = true) {
                     scope.launch { app.account.logout() }
