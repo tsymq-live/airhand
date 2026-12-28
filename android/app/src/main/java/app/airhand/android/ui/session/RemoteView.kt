@@ -847,21 +847,32 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (!down && event.action != KeyEvent.ACTION_UP) return super.onKeyPreIme(keyCode, event)
         val shortcut = event.isCtrlPressed || event.isMetaPressed || keyCode in SHORTCUT_MODIFIERS
         if (imeBypass.early(keyCode, down, shortcut) && hardwareKey(event)) {
-            if (down) imeBypass.sent(keyCode, event.repeatCount)
+            if (down) imeBypass.sent(keyCode, event.repeatCount, event.deviceId)
             return true
         }
+        return super.onKeyPreIme(keyCode, event)
+    }
 
     /** 只在会话可操作且处于前台时安装。窗口失焦要同步停用，不能等到 Compose 下一帧。 */
     internal var shortcutCapture: ShortcutCapture? = null
         set(value) {
             field?.focus(false)
             field = value
-            value?.focus(hasWindowFocus() && topResumed)
+            value?.focus(hasWindowFocus())
         }
 
     internal fun releaseHardwareKeys(device: Int? = null) {
         host.keyboard.releaseKeys(device)
         if (device == null) imeBypass.clear() else imeBypass.removeDevice(device)
+    }
+
+    internal fun beforeIme(event: KeyEvent): Boolean {
+        val down = event.action == KeyEvent.ACTION_DOWN
+        if (!down && event.action != KeyEvent.ACTION_UP) return false
+        val shortcut = event.isCtrlPressed || event.isMetaPressed || event.keyCode in SHORTCUT_MODIFIERS
+        if (!imeBypass.early(event.keyCode, down, shortcut) || !hardwareKey(event)) return false
+        if (down) imeBypass.sent(event.keyCode, event.repeatCount, event.deviceId)
+        return true
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =

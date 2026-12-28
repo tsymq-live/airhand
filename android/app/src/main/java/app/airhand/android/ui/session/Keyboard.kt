@@ -26,7 +26,8 @@ class KeyboardController(
 
     val mods = mutableStateMapOf<Mod, Sticky>()
 
-    private val held = LinkedHashMap<String, String>()
+    private data class Held(val sent: String, val device: Int)
+    private val held = LinkedHashMap<String, Held>()
 
     private val tapped = HashSet<String>()
 
@@ -84,9 +85,9 @@ class KeyboardController(
         return true
     }
 
-    internal fun keyDown(code: String, metaState: Int = 0) {
+    internal fun keyDown(code: String, metaState: Int = 0, device: Int = 0) {
         if (code in MODIFIER_CODES) {
-            send(listOf(Input.key(held.getOrPut(code) { mapped(code) }, true)))
+            send(listOf(Input.key(held.getOrPut(code) { Held(mapped(code), device) }.sent, true)))
             return
         }
         val physical = heldModifiers(held.keys)
@@ -109,14 +110,14 @@ class KeyboardController(
         consumeOnce()
     }
 
-    internal fun keyUp(code: String) {
+    internal fun keyUp(code: String, device: Int = 0) {
         if (tapped.remove(code)) return
         val key = held[code]?.takeIf { it.device == device } ?: return
         held.remove(code)
         send(listOf(Input.key(key.sent, false)))
     }
 
-    fun releaseKeys() {
+    fun releaseKeys(device: Int? = null) {
         tapped.clear()
         if (held.isEmpty()) return
         val keys = held.values.filter { device == null || it.device == device }
@@ -143,15 +144,16 @@ class KeyboardController(
 }
 
 internal class ImeBypass {
-    private val keys = HashSet<Int>()
+    private val keys = HashMap<Int, Int>()
 
-    fun early(keyCode: Int, down: Boolean, shortcut: Boolean): Boolean = if (down) shortcut else keys.remove(keyCode)
+    fun early(keyCode: Int, down: Boolean, shortcut: Boolean): Boolean = if (down) shortcut else keys.remove(keyCode) != null
 
-    fun sent(keyCode: Int, repeatCount: Int) {
-        if (repeatCount == 0) keys += keyCode
+    fun sent(keyCode: Int, repeatCount: Int, device: Int = 0) {
+        if (repeatCount == 0) keys[keyCode] = device
     }
 
     fun clear() = keys.clear()
+    fun removeDevice(device: Int) { keys.entries.removeAll { it.value == device } }
 }
 
 class RemoteInputConnection(view: View, private val kb: KeyboardController) : BaseInputConnection(view, true) {

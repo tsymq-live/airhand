@@ -19,6 +19,15 @@ enum class Codec(val id: Int, val wire: String, val mime: String, val label: Str
     }
 }
 
+enum class MicState(val wire: String) {
+    UNSUPPORTED("unsupported"), NO_DEVICE("noDevice"), READY("ready"), BUSY("busy"), FAILED("failed"),
+    STEAM_MISSING("steamMissing"), PREPARING("preparing"), SETUP_FAILED("setupFailed"), NO_DRIVER("noDriver");
+
+    companion object {
+        fun fromWire(s: String?): MicState = entries.firstOrNull { it.wire == s } ?: UNSUPPORTED
+    }
+}
+
 data class Quality(
     val fps: Int,
     val kbps: Int,

@@ -16,6 +16,28 @@ import app.airhand.android.core.UpdateState
 import app.airhand.android.core.Updater
 
 object Messages {
+    fun micHint(ctx: Context, mic: RemoteMic.Status): String {
+        val res = when (mic.failure) {
+            RemoteMic.Failure.DENIED -> R.string.mic_denied
+            RemoteMic.Failure.NO_ENCODER -> R.string.mic_no_encoder
+            RemoteMic.Failure.RECORDING -> R.string.mic_record_failed
+            RemoteMic.Failure.REMOTE, null -> when (mic.host) {
+                MicState.READY -> when {
+                    mic.failure != null -> R.string.mic_stopped
+                    mic.live -> R.string.mic_live
+                    mic.enabled -> R.string.mic_starting
+                    else -> R.string.mic_desc
+                }
+                MicState.PREPARING -> R.string.mic_preparing
+                MicState.BUSY -> R.string.mic_busy
+                MicState.NO_DRIVER -> R.string.mic_no_driver
+                MicState.FAILED, MicState.SETUP_FAILED -> if (mic.detail.isNullOrBlank()) R.string.mic_unavailable else R.string.mic_failed
+                MicState.NO_DEVICE, MicState.STEAM_MISSING, MicState.UNSUPPORTED -> R.string.mic_unavailable
+            }
+        }
+        return ctx.getString(res, mic.detail.orEmpty())
+    }
+
     fun gamepadHint(ctx: Context, state: GamepadSupport, os: OsKind, detail: String?): String = when (state) {
         GamepadSupport.READY -> ctx.getString(R.string.gamepad_ready)
         GamepadSupport.NO_DRIVER -> ctx.getString(

@@ -71,6 +71,7 @@ class RemoteSession(
     pairing: String? = null,
 ) {
     enum class Mode { CONTROL, VIEW_ONLY, TV }
+    val captureShortcuts = MutableStateFlow(false)
     val viewOnly get() = mode == Mode.VIEW_ONLY
 
     sealed interface Phase {

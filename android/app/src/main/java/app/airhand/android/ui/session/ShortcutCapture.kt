@@ -18,7 +18,6 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.ShortcutService
-import app.airhand.android.core.ExtensionState
 import app.airhand.android.data.ShortcutDefaults
 import app.airhand.android.ui.ToggleRow
 import app.airhand.android.ui.phone.AccessibilityGuide
@@ -87,7 +86,6 @@ internal class ShortcutCapture(
             session.videoSize.value == null || !ShortcutDefaults.supports(session.os)) return false
         return when (session.mode) {
             RemoteSession.Mode.CONTROL -> true
-            RemoteSession.Mode.EXTENSION -> session.extensionDisplay.value?.state == ExtensionState.ON
             RemoteSession.Mode.VIEW_ONLY, RemoteSession.Mode.TV -> false
         }
     }

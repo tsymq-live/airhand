@@ -127,6 +127,7 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
     private val app = context.applicationContext
     private val input = context.getSystemService(Context.INPUT_SERVICE) as InputManager
     private val main = Handler(Looper.getMainLooper())
+    private val hasLetters = HashMap<Int, Boolean>()
 
     private val phone: Vibrator? by lazy {
         runCatching {
