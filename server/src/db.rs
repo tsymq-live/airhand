@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 13;
 
 pub fn open_and_migrate(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent() {
@@ -449,6 +449,49 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
             CREATE INDEX support_ticket_attachments_ticket ON support_ticket_attachments (ticket_id);
 
             PRAGMA user_version = 11;
+            COMMIT;"#,
+        )?;
+    }
+    if version < 12 {
+        db.execute_batch(
+            r#"BEGIN IMMEDIATE;
+            CREATE TABLE payment_orders (
+                out_trade_no TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                plan_id TEXT NOT NULL REFERENCES subscription_plans(id) ON DELETE RESTRICT,
+                plan_name TEXT NOT NULL,
+                total_amount_cents INTEGER NOT NULL CHECK (total_amount_cents > 0),
+                status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'paid', 'closed', 'refunded')),
+                alipay_trade_no TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                paid_at INTEGER
+            );
+            CREATE INDEX payment_orders_user_created ON payment_orders (user_id, created_at DESC);
+            CREATE INDEX payment_orders_pending ON payment_orders (status, updated_at);
+            CREATE TABLE payment_notifications (
+                notify_id TEXT PRIMARY KEY,
+                out_trade_no TEXT NOT NULL REFERENCES payment_orders(out_trade_no) ON DELETE CASCADE,
+                trade_status TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            PRAGMA user_version = 12;
+            COMMIT;"#,
+        )?;
+    }
+    if version < 13 {
+        db.execute_batch(
+            r#"BEGIN IMMEDIATE;
+            CREATE TABLE payment_refunds (
+                out_request_no TEXT PRIMARY KEY,
+                out_trade_no TEXT NOT NULL UNIQUE REFERENCES payment_orders(out_trade_no) ON DELETE CASCADE,
+                refund_amount_cents INTEGER NOT NULL CHECK (refund_amount_cents > 0),
+                status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'success', 'failed')),
+                alipay_refund_no TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            PRAGMA user_version = 13;
             COMMIT;"#,
         )?;
     }

@@ -44,6 +44,7 @@ pub struct HostStreams {
     direct: Option<OwnedTask<()>>,
     pub files: Option<Files>,
     _files_task: Option<OwnedTask<()>>,
+    _port_forward_task: Option<OwnedTask<()>>,
     started: Arc<Notify>,
     _registration: crate::lanes::Registration,
     _relay_guard: Option<crate::relay_conn::EdgeRelayGuard>,
@@ -415,6 +416,16 @@ impl HostStreams {
             )
         })
         .unzip();
+        let _port_forward_task = if action_only || matches!(admitted.mode, SessionMode::ViewOnly | SessionMode::Application) {
+            None
+        } else {
+            Some(OwnedTask(tokio::spawn(crate::port_forward::serve_host(
+                session_id,
+                paths.clone(),
+                inbox.port_forward,
+                secured.port_forward,
+            ))))
+        };
         let direct_debug = Arc::new(Mutex::new(crate::debug::HostDirectState::default()));
         let route = direct::host_route();
         let relay_only = route == direct::HostRoute::RelayOnly;
@@ -475,6 +486,7 @@ impl HostStreams {
                 direct,
                 files,
                 _files_task: files_task,
+                _port_forward_task: _port_forward_task,
                 started,
                 _registration: registration,
                 _relay_guard: relay.guard,
@@ -503,6 +515,7 @@ impl HostStreams {
             direct,
             files,
             _files_task,
+            _port_forward_task,
             started: _,
             _registration,
             _relay_guard,

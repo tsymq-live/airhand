@@ -37,6 +37,8 @@ pub mod net;
 #[cfg(feature = "client")]
 pub mod paths;
 #[cfg(feature = "client")]
+pub mod port_forward;
+#[cfg(feature = "client")]
 pub mod probe;
 #[cfg(feature = "client")]
 mod problem;

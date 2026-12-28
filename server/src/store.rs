@@ -31,6 +31,33 @@ const MAX_DEVICE_GROUPS_PER_USER: i64 = 100;
 const MAX_SAVED_DEVICES_PER_USER: i64 = 500;
 const MAX_RESUME_TOKEN_BYTES: usize = 256;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentOrderRecord {
+    pub out_trade_no: String,
+    pub user_id: String,
+    pub plan_id: String,
+    pub plan_name: String,
+    pub total_amount_cents: i64,
+    pub status: String,
+    pub alipay_trade_no: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub paid_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaymentRefundRecord {
+    pub out_request_no: String,
+    pub out_trade_no: String,
+    pub refund_amount_cents: i64,
+    pub status: String,
+    pub alipay_refund_no: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 fn dummy_password_hash() -> &'static str {
     static HASH: OnceLock<String> = OnceLock::new();
     HASH.get_or_init(|| {
@@ -5500,6 +5527,265 @@ impl Store {
             Ok(())
         })
         .await
+    }
+
+    pub async fn create_payment_order(
+        &self,
+        user_id: &str,
+        plan_id: &str,
+        out_trade_no: String,
+    ) -> StoreResult<PaymentOrderRecord> {
+        let user_id = user_id.to_string();
+        let plan_id = plan_id.to_string();
+        self.db_task(move |conn| {
+            let plan = get_plan_tx(conn, plan_id.trim())?.ok_or_else(|| {
+                StoreError::NotFound("plan_not_found", "subscription plan not found".into())
+            })?;
+            if !plan.enabled || plan.is_default || plan.price_cents <= 0 || plan.currency != "CNY" || plan.billing_period == BillingPeriod::Free {
+                return Err(StoreError::BadRequest(
+                    "plan_not_purchasable",
+                    "only enabled, paid CNY plans with a paid billing period can be purchased".into(),
+                ));
+            }
+            if get_user_by_id(conn, &user_id)?.is_none() {
+                return Err(StoreError::NotFound("user_not_found", "user not found".into()));
+            }
+            let now = now_secs();
+            conn.execute(
+                "INSERT INTO payment_orders (out_trade_no, user_id, plan_id, plan_name, total_amount_cents, status, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?6)",
+                params![out_trade_no, user_id, plan.id, plan.name, plan.price_cents, now],
+            )?;
+            Ok(PaymentOrderRecord {
+                out_trade_no,
+                user_id,
+                plan_id: plan.id,
+                plan_name: plan.name,
+                total_amount_cents: plan.price_cents,
+                status: "pending".into(),
+                alipay_trade_no: String::new(),
+                created_at: now,
+                updated_at: now,
+                paid_at: None,
+            })
+        })
+        .await
+    }
+
+    pub async fn payment_order_for_user(
+        &self,
+        user_id: &str,
+        out_trade_no: &str,
+    ) -> StoreResult<Option<PaymentOrderRecord>> {
+        let user_id = user_id.to_string();
+        let out_trade_no = out_trade_no.to_string();
+        self.db_task(move |conn| {
+            conn.query_row(
+                "SELECT out_trade_no, user_id, plan_id, plan_name, total_amount_cents, status, alipay_trade_no, created_at, updated_at, paid_at
+                 FROM payment_orders WHERE user_id = ?1 AND out_trade_no = ?2",
+                params![user_id, out_trade_no],
+                |row| Ok(PaymentOrderRecord {
+                    out_trade_no: row.get(0)?, user_id: row.get(1)?, plan_id: row.get(2)?,
+                    plan_name: row.get(3)?, total_amount_cents: row.get(4)?, status: row.get(5)?,
+                    alipay_trade_no: row.get(6)?, created_at: row.get(7)?, updated_at: row.get(8)?,
+                    paid_at: row.get(9)?,
+                }),
+            ).optional().map_err(Into::into)
+        }).await
+    }
+
+    pub async fn payment_order_any(&self, out_trade_no: &str) -> StoreResult<PaymentOrderRecord> {
+        let out_trade_no = out_trade_no.to_string();
+        self.db_task(move |conn| {
+            conn.query_row(
+                "SELECT out_trade_no, user_id, plan_id, plan_name, total_amount_cents, status, alipay_trade_no, created_at, updated_at, paid_at
+                 FROM payment_orders WHERE out_trade_no = ?1",
+                [out_trade_no],
+                |row| Ok(PaymentOrderRecord {
+                    out_trade_no: row.get(0)?, user_id: row.get(1)?, plan_id: row.get(2)?,
+                    plan_name: row.get(3)?, total_amount_cents: row.get(4)?, status: row.get(5)?,
+                    alipay_trade_no: row.get(6)?, created_at: row.get(7)?, updated_at: row.get(8)?,
+                    paid_at: row.get(9)?,
+                }),
+            ).optional()?.ok_or_else(|| StoreError::NotFound("payment_order_not_found", "payment order not found".into()))
+        }).await
+    }
+
+    pub async fn pending_payment_orders(&self, limit: usize) -> StoreResult<Vec<PaymentOrderRecord>> {
+        let limit = i64::try_from(limit.clamp(1, 100)).unwrap_or(100);
+        self.db_task(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT out_trade_no, user_id, plan_id, plan_name, total_amount_cents, status, alipay_trade_no, created_at, updated_at, paid_at
+                 FROM payment_orders WHERE status = 'pending' ORDER BY updated_at ASC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map([limit], |row| Ok(PaymentOrderRecord {
+                out_trade_no: row.get(0)?, user_id: row.get(1)?, plan_id: row.get(2)?,
+                plan_name: row.get(3)?, total_amount_cents: row.get(4)?, status: row.get(5)?,
+                alipay_trade_no: row.get(6)?, created_at: row.get(7)?, updated_at: row.get(8)?,
+                paid_at: row.get(9)?,
+            }))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        }).await
+    }
+
+    pub async fn close_payment_order(&self, user_id: &str, out_trade_no: &str) -> StoreResult<bool> {
+        let user_id = user_id.to_string();
+        let out_trade_no = out_trade_no.to_string();
+        self.db_task(move |conn| {
+            let changed = conn.execute(
+                "UPDATE payment_orders SET status = 'closed', updated_at = ?1 WHERE user_id = ?2 AND out_trade_no = ?3 AND status = 'pending'",
+                params![now_secs(), user_id, out_trade_no],
+            )?;
+            Ok(changed > 0)
+        }).await
+    }
+
+    pub async fn create_full_refund(&self, out_trade_no: &str, out_request_no: String) -> StoreResult<PaymentRefundRecord> {
+        let out_trade_no = out_trade_no.to_string();
+        self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let order: Option<(i64, String)> = tx.query_row(
+                "SELECT total_amount_cents, status FROM payment_orders WHERE out_trade_no = ?1",
+                [&out_trade_no],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional()?;
+            let Some((amount, status)) = order else {
+                return Err(StoreError::NotFound("payment_order_not_found", "payment order not found".into()));
+            };
+            if status != "paid" {
+                return Err(StoreError::Conflict("payment_order_not_refundable", "only paid orders can be refunded".into()));
+            }
+            let now = now_secs();
+            tx.execute(
+                "INSERT OR IGNORE INTO payment_refunds (out_request_no, out_trade_no, refund_amount_cents, status, created_at, updated_at) VALUES (?1, ?2, ?3, 'pending', ?4, ?4)",
+                params![out_request_no, out_trade_no, amount, now],
+            )?;
+            let record = tx.query_row(
+                "SELECT out_request_no, out_trade_no, refund_amount_cents, status, alipay_refund_no, created_at, updated_at FROM payment_refunds WHERE out_trade_no = ?1",
+                [&out_trade_no],
+                |row| Ok(PaymentRefundRecord {
+                    out_request_no: row.get(0)?, out_trade_no: row.get(1)?, refund_amount_cents: row.get(2)?,
+                    status: row.get(3)?, alipay_refund_no: row.get(4)?, created_at: row.get(5)?, updated_at: row.get(6)?,
+                }),
+            )?;
+            tx.commit()?;
+            Ok(record)
+        }).await
+    }
+
+    pub async fn payment_refund(&self, out_trade_no: &str) -> StoreResult<Option<PaymentRefundRecord>> {
+        let out_trade_no = out_trade_no.to_string();
+        self.db_task(move |conn| conn.query_row(
+            "SELECT out_request_no, out_trade_no, refund_amount_cents, status, alipay_refund_no, created_at, updated_at FROM payment_refunds WHERE out_trade_no = ?1",
+            [out_trade_no],
+            |row| Ok(PaymentRefundRecord {
+                out_request_no: row.get(0)?, out_trade_no: row.get(1)?, refund_amount_cents: row.get(2)?,
+                status: row.get(3)?, alipay_refund_no: row.get(4)?, created_at: row.get(5)?, updated_at: row.get(6)?,
+            }),
+        ).optional().map_err(Into::into)).await
+    }
+
+    pub async fn finish_full_refund(&self, out_trade_no: &str, out_request_no: &str, alipay_refund_no: &str, actor_user_id: &str, actor_username: &str) -> StoreResult<()> {
+        let out_trade_no = out_trade_no.to_string();
+        let out_request_no = out_request_no.to_string();
+        let alipay_refund_no = alipay_refund_no.to_string();
+        let actor_user_id = actor_user_id.to_string();
+        let actor_username = actor_username.to_string();
+        let sub_cache = self.sub_cache.clone();
+        self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let user_id: String = tx.query_row(
+                "SELECT user_id FROM payment_orders WHERE out_trade_no = ?1 AND status = 'paid'",
+                [&out_trade_no],
+                |row| row.get(0),
+            ).optional()?.ok_or_else(|| StoreError::Conflict("payment_order_not_refundable", "paid order not found".into()))?;
+            tx.execute("UPDATE payment_refunds SET status = 'success', alipay_refund_no = ?1, updated_at = ?2 WHERE out_request_no = ?3 AND out_trade_no = ?4", params![alipay_refund_no, now_secs(), out_request_no, out_trade_no])?;
+            tx.execute("UPDATE payment_orders SET status = 'refunded', updated_at = ?1 WHERE out_trade_no = ?2 AND status = 'paid'", params![now_secs(), out_trade_no])?;
+            let paid_note = format!("alipay order {out_trade_no}");
+            let current: Option<(String, String)> = tx.query_row(
+                "SELECT us.plan_id, COALESCE(sp.name, '') FROM user_subscriptions us LEFT JOIN subscription_plans sp ON sp.id = us.plan_id WHERE us.user_id = ?1 AND us.note = ?2",
+                params![user_id, paid_note],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).optional()?;
+            if let Some((previous_plan_id, previous_plan_name)) = current {
+                tx.execute("DELETE FROM user_subscriptions WHERE user_id = ?1", [&user_id])?;
+                let default = get_default_plan_tx(&tx)?;
+                tx.execute(
+                    "INSERT INTO subscription_events (created_at, user_id, plan_id, plan_name, action, previous_plan_id, previous_plan_name, expires_at, actor_user_id, actor_username, note)
+                     VALUES (?1, ?2, ?3, ?4, 'refunded', ?5, ?6, NULL, ?7, ?8, ?9)",
+                    params![now_secs(), user_id, default.id, default.name, previous_plan_id, previous_plan_name, actor_user_id, actor_username, paid_note],
+                )?;
+            }
+            tx.commit()?;
+            *sub_cache.write().unwrap() = load_subscription_cache_tx(conn)?;
+            Ok(())
+        }).await
+    }
+
+    pub async fn confirm_payment_order_paid(
+        &self,
+        out_trade_no: &str,
+        alipay_trade_no: &str,
+        total_amount_cents: i64,
+        notify_id: Option<String>,
+    ) -> StoreResult<bool> {
+        let out_trade_no = out_trade_no.to_string();
+        let alipay_trade_no = alipay_trade_no.to_string();
+        let sub_cache = self.sub_cache.clone();
+        self.db_task(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let order: Option<(String, String, i64, String)> = tx.query_row(
+                "SELECT user_id, plan_id, total_amount_cents, status FROM payment_orders WHERE out_trade_no = ?1",
+                [&out_trade_no],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            ).optional()?;
+            let Some((user_id, plan_id, expected_cents, status)) = order else {
+                return Err(StoreError::NotFound("payment_order_not_found", "payment order not found".into()));
+            };
+            if expected_cents != total_amount_cents {
+                return Err(StoreError::BadRequest("payment_amount_mismatch", "payment amount does not match order".into()));
+            }
+            if status == "paid" || status == "refunded" {
+                if let Some(id) = notify_id {
+                    tx.execute("INSERT OR IGNORE INTO payment_notifications (notify_id, out_trade_no, trade_status, created_at) VALUES (?1, ?2, 'TRADE_SUCCESS', ?3)", params![id, out_trade_no, now_secs()])?;
+                }
+                tx.commit()?;
+                return Ok(false);
+            }
+            if status != "pending" {
+                return Err(StoreError::Conflict("payment_order_not_pending", "payment order is no longer pending".into()));
+            }
+            if let Some(id) = notify_id {
+                let inserted = tx.execute(
+                    "INSERT OR IGNORE INTO payment_notifications (notify_id, out_trade_no, trade_status, created_at) VALUES (?1, ?2, 'TRADE_SUCCESS', ?3)",
+                    params![id, out_trade_no, now_secs()],
+                )?;
+                if inserted == 0 {
+                    tx.commit()?;
+                    return Ok(false);
+                }
+            }
+            let plan = get_plan_tx(&tx, &plan_id)?.ok_or_else(|| StoreError::NotFound("plan_not_found", "subscription plan not found".into()))?;
+            if !plan.enabled {
+                return Err(StoreError::BadRequest("plan_disabled", "paid plan is disabled".into()));
+            }
+            let now = now_secs();
+            let active_same_plan_exp: Option<Option<i64>> = tx.query_row(
+                "SELECT expires_at FROM user_subscriptions WHERE user_id = ?1 AND plan_id = ?2 AND status = 'active' AND (expires_at IS NULL OR expires_at > ?3)",
+                params![user_id, plan_id, now],
+                |row| row.get(0),
+            ).optional()?;
+            let expires_at = compute_assignment_expires_at(&plan, AssignMode::Renew, None, None, false, active_same_plan_exp, now)?;
+            let username: String = tx.query_row("SELECT username FROM users WHERE id = ?1", [&user_id], |row| row.get(0))?;
+            assign_subscription_with_plan_tx(&tx, &user_id, &plan, expires_at, AssignMode::Renew, "paid", Some(&user_id), &username, &format!("alipay order {out_trade_no}"), now)?;
+            tx.execute(
+                "UPDATE payment_orders SET status = 'paid', alipay_trade_no = ?1, updated_at = ?2, paid_at = ?2 WHERE out_trade_no = ?3 AND status = 'pending'",
+                params![alipay_trade_no, now, out_trade_no],
+            )?;
+            tx.commit()?;
+            *sub_cache.write().unwrap() = load_subscription_cache_tx(conn)?;
+            Ok(true)
+        }).await
     }
 
     pub async fn assign_user_subscription(

@@ -22,6 +22,7 @@ import { AccountSecurityPage } from "./pages/account/AccountSecurityPage";
 import { MyConnectionsPage } from "./pages/account/MyConnectionsPage";
 import { MyDevicesPage } from "./pages/account/MyDevicesPage";
 import { MySubscriptionPage } from "./pages/account/MySubscriptionPage";
+import { UpgradePage } from "./pages/account/UpgradePage";
 import { MyTicketsPage } from "./pages/account/MyTicketsPage";
 import { DevicesPage } from "./pages/admin/DevicesPage";
 import { InvitesPage } from "./pages/admin/InvitesPage";
@@ -332,6 +333,7 @@ function AppInner({ theme, onToggleTheme }: { theme: ThemeMode; onToggleTheme: (
       case "/manage/admin/logs": return <LogsPage initialTab={initialLogTab} />;
       case "/manage/account/devices": return <MyDevicesPage />;
       case "/manage/account/subscription": return <MySubscriptionPage />;
+      case "/manage/account/upgrade": return <UpgradePage />;
       case "/manage/account/tickets": return <MyTicketsPage onUnreadChange={setUserUnreadTickets} />;
       case "/manage/account/security":
         return <AccountSecurityPage user={user} health={health} initialErrorCode={route.params.get("error")} onUserUpdated={setUser} />;

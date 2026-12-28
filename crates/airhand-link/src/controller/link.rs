@@ -11,7 +11,7 @@ use crate::lanes::{Feed, LaneStreams, Registration, Router, Via, first_stream, o
 use crate::merge::Merge;
 use crate::paths::{DatagramSender, Paths};
 use crate::relay_conn::EdgeRelayGuard;
-use crate::secure::{FileKeys, Initiator, STEP_TIMEOUT, Sealer};
+use crate::secure::{FileKeys, Initiator, PortForwardKeys, STEP_TIMEOUT, Sealer};
 
 pub struct Established {
     pub session_id: u64,
@@ -26,6 +26,8 @@ pub struct Established {
     pub receiver: HostReceiver,
     pub feed: Feed,
     pub files: (FileKeys, LaneStreams),
+    pub port_forward: LaneStreams,
+    pub port_forward_keys: PortForwardKeys,
     pub registration: Registration,
     pub relay_guard: Option<EdgeRelayGuard>,
     pub relay_node_id: Option<String>,
@@ -140,6 +142,8 @@ async fn establish_selected(
         receiver,
         feed: inbox.feed,
         files: (secured.files, inbox.files),
+        port_forward: inbox.port_forward,
+        port_forward_keys: secured.port_forward,
         registration,
         relay_guard,
         relay_node_id,

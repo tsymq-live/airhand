@@ -1,5 +1,22 @@
 # 部署：中转服务器与网页控制台
 
+## 支付宝当面付（扫码支付）
+
+账号升级页仅展示启用且价格大于 0 的 CNY 套餐。结账单价从服务端套餐表读取；支付结果必须通过验签通知或服务端主动查询确认，浏览器跳转本身不会授予权益。重复购买同一套餐会在当前有效期后续期。
+
+升级页通过 `alipay.trade.precreate` 创建当面付订单并展示支付宝二维码。管理员可在后台「系统设置 → 支付宝当面付配置」填写正式应用参数，保存后即时生效；配置只返回密钥是否已保存和掩码，不返回密钥明文。正式收款必须有支付宝开放平台当面付产品权限。正式网关为默认值；服务端完整设置了 `ALIPAY_APP_ID`、`ALIPAY_APP_PRIVATE_KEY`、`ALIPAY_PUBLIC_KEY` 时环境变量优先，数据库中的后台配置优先于沙箱文件。
+
+| 变量 | 说明 |
+| --- | --- |
+| `ALIPAY_GATEWAY` | 默认正式网关 `https://openapi.alipay.com/gateway.do`；仅沙箱联调时显式设为 `https://openapi-sandbox.dl.alipaydev.com/gateway.do` |
+| `ALIPAY_APP_ID` | 已签约支付宝应用 ID |
+| `ALIPAY_APP_PRIVATE_KEY` | 应用 RSA2 私钥的 Base64 DER 内容，不带 PEM 头尾 |
+| `ALIPAY_PUBLIC_KEY` | 对应应用的支付宝 RSA2 公钥，Base64 DER 内容，不带 PEM 头尾 |
+| `ALIPAY_SELLER_ID` 或 `ALIPAY_SELLER_EMAIL` | 用于核对通知和查询结果中的收款方 |
+| `ALIPAY_NOTIFY_URL` | 必填的公网 HTTPS 异步通知地址，通常为 `https://你的域名/api/account/payments/notify` |
+
+当前支付接口使用 Rust HTTP + RSA2 签名直接调用支付宝开放平台。正式启用前需在支付宝开放平台完成商户签约、当面付产品开通、应用密钥配置，并将异步通知 URL 设置为可从公网访问的 HTTPS 地址。服务端验签并核对应用、收款方、订单号和金额后才会开通套餐。后台可对已支付订单执行全额退款，退款成功后会撤销仍由该订单直接授予的套餐。
+
 [← 返回 README](../README.zh-CN.md) · [English](deploy.md)
 
 ## 中转服务器

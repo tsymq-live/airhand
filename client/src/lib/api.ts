@@ -419,7 +419,19 @@ export type Command =
   | { cmd: "terminalClose"; sid: number; term: number }
   | { cmd: "nativeDecode"; sid: number; codecs: Codec[] }
   | { cmd: "reprobe"; sid: number }
-  | { cmd: "telemetry"; sid: number; telemetry: FrontendTelemetry };
+  | { cmd: "telemetry"; sid: number; telemetry: FrontendTelemetry }
+  | { cmd: "portMappingAdd"; sid: number; rule: PortMappingRule }
+  | { cmd: "portMappingRemove"; sid: number; id: string }
+  | { cmd: "portMappingClear"; sid: number };
+
+export interface PortMappingRule {
+  id: string;
+  name: string;
+  localPort: number;
+  targetAddress: string;
+  targetPort: number;
+  protocol: "tcp" | "udp";
+}
 
 export type AppWindowAction =
   | { type: "drag" | "minimize" }
@@ -1084,7 +1096,7 @@ export interface AccountBackend {
   pollBrowserLogin(): Promise<BrowserLoginPoll>;
   cancelBrowserLogin(): Promise<void>;
   logout(): Promise<AccountState>;
-  openPortal(): Promise<void>;
+  openPortal(upgrade?: boolean): Promise<void>;
   listDevices(): Promise<CloudDevicesSnapshot>;
   updateOwned(id: string, patch: UpdateDevicePatch): Promise<OwnedDevice>;
   unbindOwned(id: string): Promise<void>;

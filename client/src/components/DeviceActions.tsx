@@ -3,6 +3,8 @@ import { IconAppWindow, IconFileTransfer, IconPortMapping, IconTerminal, IconWat
 
 interface Props {
   disabled: boolean;
+  onFiles?: () => void;
+  onPorts?: () => void;
   onApp?: () => void;
   onViewOnly: () => void;
   onTerminal: () => void;
@@ -14,10 +16,10 @@ interface Props {
 export function DeviceActions(props: Props) {
   const t = useT();
   const actions = [
-    { label: t("devices.files"), icon: IconFileTransfer },
+    { label: t("devices.files"), icon: IconFileTransfer, run: props.onFiles },
     { label: t("devices.watch"), icon: IconWatch, run: props.onViewOnly, pending: props.connectingViewOnly },
     { label: t("connect.terminal"), icon: IconTerminal, run: props.onTerminal, pending: props.connectingTerminal },
-    { label: t("devices.ports"), icon: IconPortMapping },
+    { label: t("devices.ports"), icon: IconPortMapping, run: props.onPorts },
     ...(props.onApp ? [{ label: t("connect.application"), icon: IconAppWindow, run: props.onApp, pending: props.connectingApp }] : []),
   ];
   return (

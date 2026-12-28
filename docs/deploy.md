@@ -1,5 +1,24 @@
 # Deployment: relay server and web console
 
+## Alipay face-to-face QR payments
+
+The account upgrade page lists enabled CNY plans with a price above zero. Checkout amounts come from the server-side plan record. Entitlements are granted only after a verified notification or server-side query; the browser return page is not proof of payment. Re-purchasing the same plan extends its active term.
+
+The upgrade page creates face-to-face orders with `alipay.trade.precreate` and displays the returned Alipay QR code. Admins can configure the production application in **Admin → System Settings → Alipay Face-to-Face Payments**. Saved keys are masked on reads and their plaintext is never returned by the settings API. Production payments require face-to-face product access in Alipay Open Platform. The production gateway is the default. A complete environment credential set takes precedence; otherwise the admin settings are used. Sandbox credentials are not used with the production gateway.
+
+For server deployments that inject credentials as environment variables:
+
+| Variable | Description |
+| --- | --- |
+| `ALIPAY_GATEWAY` | Defaults to production: `https://openapi.alipay.com/gateway.do`; set to `https://openapi-sandbox.dl.alipaydev.com/gateway.do` only for sandbox testing |
+| `ALIPAY_APP_ID` | Signed Alipay application ID |
+| `ALIPAY_APP_PRIVATE_KEY` | Application RSA2 private key as Base64 DER, without PEM headers |
+| `ALIPAY_PUBLIC_KEY` | Matching Alipay RSA2 public key as Base64 DER, without PEM headers |
+| `ALIPAY_SELLER_ID` or `ALIPAY_SELLER_EMAIL` | Expected payee, checked against notifications and query results |
+| `ALIPAY_NOTIFY_URL` | Required public HTTPS notification endpoint, usually `https://your-domain/api/account/payments/notify` |
+
+The payment client uses Rust HTTP requests and RSA2 signing against Alipay Open Platform. Before enabling production payments, complete merchant signing and enable the face-to-face product, configure application keys, and set a public HTTPS notification URL. The server grants a plan only after signature validation and checks of the app, seller, order number, and amount. Admins can issue full refunds for paid orders; a successful refund revokes the plan if that order still directly owns the active assignment.
+
 [← Back to README](../README.md) · [简体中文](deploy.zh-CN.md)
 
 ## Relay server

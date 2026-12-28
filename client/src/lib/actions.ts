@@ -1303,7 +1303,7 @@ export async function logoutAccount(): Promise<AccountState> {
   return st;
 }
 
-export async function openAccountPortal() { await api.account?.openPortal(); }
+export async function openAccountPortal(upgrade = false) { await api.account?.openPortal(upgrade); }
 
 export async function refreshAccountState(): Promise<AccountState | null> {
   const accountBackend = api.account;

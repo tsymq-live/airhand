@@ -10,12 +10,14 @@ pub enum SessionLane {
     Bulk,
     Video(u8),
     File,
+    PortForward,
 }
 
 impl SessionLane {
     const VIDEO_START: u8 = 2;
     const FILE: u8 = Self::VIDEO_START + MAX_STREAMS;
-    pub const COUNT: usize = Self::FILE as usize + 1;
+    const PORT_FORWARD: u8 = Self::FILE + 1;
+    pub const COUNT: usize = Self::PORT_FORWARD as usize + 1;
 
     pub const fn number(self) -> u8 {
         match self {
@@ -26,6 +28,7 @@ impl SessionLane {
                 Self::VIDEO_START + stream
             }
             Self::File => Self::FILE,
+            Self::PortForward => Self::PORT_FORWARD,
         }
     }
 
@@ -34,6 +37,7 @@ impl SessionLane {
             0 => Some(Self::Control),
             1 => Some(Self::Bulk),
             Self::FILE => Some(Self::File),
+            Self::PORT_FORWARD => Some(Self::PortForward),
             n if n < Self::FILE => Some(Self::Video(n - Self::VIDEO_START)),
             _ => None,
         }
@@ -45,13 +49,14 @@ impl SessionLane {
             Self::Bulk => MAX_BULK_MSG,
             Self::Video(_) => media::MAX_VIDEO_PACKET + handshake::SEAL_OVERHEAD,
             Self::File => files::CHUNK + handshake::SEAL_OVERHEAD,
+            Self::PortForward => MAX_BULK_MSG,
         }
     }
 
     pub const fn priority(self) -> i32 {
         match self {
             Self::Control => 10,
-            Self::Bulk | Self::Video(_) => 1,
+            Self::Bulk | Self::Video(_) | Self::PortForward => 1,
             Self::File => 0,
         }
     }

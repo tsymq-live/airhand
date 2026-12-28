@@ -44,6 +44,7 @@ import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -52,8 +53,6 @@ import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Menu
-import androidx.compose.material.icons.outlined.StayCurrentLandscape
-import androidx.compose.material.icons.outlined.StayCurrentPortrait
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -438,11 +437,11 @@ internal fun RightQuickRail(
     compactOnly: Boolean,
     keyboardOpen: Boolean,
     activeTab: KeyboardTab,
-    landscape: Boolean,
+    supportsDesktopShortcuts: Boolean,
     onMenu: () -> Unit,
     onKeyboard: () -> Unit,
-    onShortcuts: () -> Unit,
-    onRotate: () -> Unit,
+    onShowDesktop: () -> Unit,
+    onShowWindows: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val view = LocalView.current
@@ -485,53 +484,32 @@ internal fun RightQuickRail(
         border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
     ) {
         Column(
-            Modifier.width(42.dp).padding(vertical = 4.dp),
+            Modifier.width(78.dp).padding(vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             RailButton(
                 icon = if (compactOnly) Icons.AutoMirrored.Outlined.KeyboardArrowLeft else Icons.Outlined.Menu,
-                desc = stringResource(R.string.menu),
+                desc = stringResource(R.string.remote_controls_operations),
                 active = false,
                 onClick = onMenu,
             )
             if (!compactOnly) {
                 if (!viewOnly) {
-                    RailHairline()
                     RailButton(
                         icon = Icons.Outlined.Keyboard,
                         desc = stringResource(R.string.menu_keyboard),
                         active = keyboardOpen && activeTab != KeyboardTab.SHORTCUTS,
                         onClick = onKeyboard,
                     )
-                    RailHairline()
-                    RailButton(
-                        icon = Icons.Outlined.KeyboardCommandKey,
-                        desc = stringResource(R.string.menu_shortcuts),
-                        active = keyboardOpen && activeTab == KeyboardTab.SHORTCUTS,
-                        onClick = onShortcuts,
-                    )
                 }
-                RailHairline()
-                RailButton(
-                    icon = if (landscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
-                    desc = stringResource(if (landscape) R.string.menu_to_portrait else R.string.menu_to_landscape),
-                    active = false,
-                    onClick = onRotate,
-                )
+                if (!viewOnly && supportsDesktopShortcuts) {
+                    RailButton(Icons.Outlined.Computer, stringResource(R.string.remote_controls_show_desktop), false, onShowDesktop)
+                    RailButton(Icons.Outlined.GridView, stringResource(R.string.remote_controls_all_windows), false, onShowWindows)
+                }
             }
         }
     }
-}
-
-@Composable
-private fun RailHairline() {
-    Box(
-        Modifier
-            .width(22.dp)
-            .height(1.dp)
-            .background(Color.White.copy(alpha = 0.14f)),
-    )
 }
 
 @Composable
@@ -542,18 +520,22 @@ private fun RailButton(
     onClick: () -> Unit,
 ) {
     val view = LocalView.current
-    Box(
+    Column(
         Modifier
-            .size(34.dp)
+            .width(70.dp)
+            .height(68.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (active) Brand.accent.copy(alpha = 0.8f) else Color.Transparent)
             .clickable(onClickLabel = desc) {
                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 onClick()
-            },
-        contentAlignment = Alignment.Center,
+            }
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(icon, desc, tint = Color.White, modifier = Modifier.size(20.dp))
+        Icon(icon, null, tint = if (active) Brand.accent else Color.White.copy(alpha = 0.9f), modifier = Modifier.size(24.dp))
+        Text(desc, color = Color.White.copy(alpha = 0.88f), fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 

@@ -33,7 +33,7 @@ fn golden<T: Encode<()> + for<'b> Decode<'b, ()>>(value: T, expected: &str) {
 #[test]
 fn protocol_versions_and_alpns() {
     assert_eq!(SIGNAL_VERSION, 13);
-    assert_eq!(SESSION_VERSION, 3);
+    assert_eq!(SESSION_VERSION, 4);
     assert_eq!(ALPN, b"airhand/2");
     assert_eq!(DIRECT_ALPN, b"airhand-direct/2");
     assert_eq!(RELAY_ALPN, b"airhand-relay/2");

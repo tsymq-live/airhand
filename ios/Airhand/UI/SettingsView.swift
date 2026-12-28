@@ -307,6 +307,14 @@ struct SettingsView: View {
                             Text(L.t("account_open_dashboard")).foregroundStyle(Theme.text)
                         }
                     }
+                    if let upgradeURL = URL(string: "\(base)/manage/account/upgrade") {
+                        Button { UIApplication.shared.open(upgradeURL) } label: {
+                            HStack(spacing: 12) {
+                                SettingsIconBadge(systemName: "sparkles", tint: Theme.accent, size: 28)
+                                Text(L.t("account_upgrade_plan")).foregroundStyle(Theme.text)
+                            }
+                        }
+                    }
                 }
                 Button(role: .destructive) { confirmSignOut = true } label: {
                     HStack(spacing: 12) {

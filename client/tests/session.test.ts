@@ -40,7 +40,11 @@ function fakeCanvas() {
 function fakePopout(w: number, h: number) {
   const p: any = {
     screen: { style: {}, addEventListener() {}, focus() {}, getBoundingClientRect: () => ({ left: 0, top: 0 }) },
-    root: { classList: { add() {} } },
+    root: {
+      classList: { add() {} },
+      addEventListener() {},
+      ownerDocument: { pointerLockElement: null, addEventListener() {} },
+    },
     viewport: { w, h }, dpr: 1, closed: false, hidden: false,
     onClosed: null, onResize: null, onVisibilityChange: null, onChange: null,
     hide(v: boolean) {
@@ -66,7 +70,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const calls: any[] = [];
   const timers: (() => void)[] = [];
   const storeState: any = { sessions: [], enhance: "off", systemCursor: false, decoders: ["h264"] };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
+  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, OS: "win",
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: dpr,
     isMutableNoticeKind, VIRTUAL_SCALES, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
     codecUsable: () => true, bestCodec: () => "h264", hevcProbeStatus: () => "supported:test",
@@ -111,7 +115,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     popouts: new Map(), opening: new Map(),
     view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {}, requestKeyframe() { calls.push(["keyframe"]); } },
     frames: [{ w: 16, h: 9 }],
-    input: { cursor: { set() {} }, reset() {} },
+    input: { cursor: { set() {}, attach() {}, detach() {} }, reset() {} },
     cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null,
     onlineAt: -1, attemptAt: 0, retries: 0,
     blockingNotice: null, toastNotice: null, toolbarNoticeSeq: 0, noOpus: false,
@@ -120,8 +124,47 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     sessionToasted: new Set(),
     emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {}, onConnected() { calls.push("connected"); },
   });
-  return { session, calls, timers, store: storeState, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
+  return { session, create: (_mode?: string, _prefs?: unknown, _opts?: unknown) => {
+    const created = Object.create(sandbox.RemoteSession.prototype);
+    Object.assign(created, {
+      attempt: new ConnectionAttempt(), disposed: false, sid: null, state: "connecting", settings: {},
+      mainVideo: "active", videoMode: "active", sentView: null, viewAt: -Infinity, viewport: null,
+      displays: [], currentDisplay: 0, shown: [0], maxStreams: 1, allDisplays: false, wantName: null,
+      sentLayouts: [], canvases: [fakeCanvas()], canvasHome: [null],
+      screen: { style: {}, getBoundingClientRect: () => ({ left: 0, top: 0 }) },
+      newCanvas(home: any) { const c: any = fakeCanvas(); c.home = home; return c; },
+      popouts: new Map(), opening: new Map(),
+      view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {}, requestKeyframe() {} },
+      audio: { disable() {} },
+      scroller: { detach() {} },
+      frames: [{ w: 16, h: 9 }], input: { cursor: { set() {}, attach() {}, detach() {} }, reset() {}, releaseAll() {}, dispose() {} },
+      cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null, onlineAt: -1,
+      attemptAt: 0, retries: 0, blockingNotice: null, toastNotice: null, toolbarNoticeSeq: 0, noOpus: false,
+      activeToolbarNotices: new Map(), sessionDismissed: new Set(), mutedNotices: new Set(),
+      mutedNoticesTouched: false, toastSeq: 0, audioToastShown: false, noOpusToastShown: false,
+      sessionToasted: new Set(), emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {},
+      onConnected() { calls.push("connected"); },
+    });
+    return created;
+  }, calls, timers, store: storeState, sandbox, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
 }
+
+test("Ctrl / Command 互换只在 Mac 控制 Mac 或 Windows 桌面时可用", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  s.hostPlatform = "windows";
+  assert.equal(s.canSwapCtrlCommand, false);
+  h.sandbox.OS = "mac";
+  assert.equal(s.canSwapCtrlCommand, true);
+  s.setSwapCtrlCommand(true);
+  assert.equal(s.swapCtrlCommand, true);
+  s.application = true;
+  assert.equal(s.canSwapCtrlCommand, false);
+  s.setSwapCtrlCommand(false);
+  assert.equal(s.swapCtrlCommand, true);
+  s.hostPlatform = "mac";
+  assert.equal(s.canSwapCtrlCommand, true);
+});
 
 test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8", () => {
   const { session } = sessionHarness();
@@ -787,7 +830,12 @@ test("后台会话断开或重连时，独立窗口不等主画面重新挂载�
     const h = sessionHarness(async () => granted);
     const s = h.create("desktop", undefined, { mouse: "desktop" });
     await s.start();
-    h.event(windowsHello);
+    h.event({
+      type: "hello", hostname: "host", os: "Windows", platform: "windows", actions: [], version: "0.6.24",
+      maxStreams: 1,
+      displays: [{ index: 0, name: "Screen", x: 0, y: 0, width: 1280, height: 720, primary: true }],
+      current: 0, shown: [0], codecs: ["h264"],
+    });
     s.setVisible(false);
     const p = fakePopout(1280, 720);
     p.fullscreen = true;
@@ -1117,7 +1165,7 @@ function createRealSession(
     MicCapture: class { start() { return Promise.resolve(); } stop() {} },
     ViewScroll: class { attach() {} detach() {} },
     RemoteInput: class {
-      cursor = { set() {} };
+      cursor = { set() {}, attach() {}, detach() {} };
       mode = "auto";
       relative = false;
       gamePaused = false;

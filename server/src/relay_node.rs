@@ -1052,7 +1052,7 @@ impl EdgeRuntime {
                 }
             }
             SessionLane::Control => self.end_session(session_id, "closed"),
-            SessionLane::Bulk => {}
+            SessionLane::Bulk | SessionLane::PortForward => {}
         }
         piped
     }

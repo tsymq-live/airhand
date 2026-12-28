@@ -489,13 +489,13 @@ class WebConsole extends ConsoleLink implements Backend {
       if (this.lastAccountState) this.notifyAccount({ ...this.lastAccountState, pendingTicket: false }, false);
     },
     logout: () => this.authAction("logout"),
-    openPortal: async () => {
+    openPortal: async (upgrade = false) => {
       const st = this.lastAccountState?.resolvedApiUrl ? this.lastAccountState : await this.account.state(false);
       const url = st.resolvedApiUrl;
       if (!url || !/^https?:\/\//i.test(url)) {
         throw { code: "invalid_server", message: "control-plane API URL unavailable" } satisfies AccountError;
       }
-      window.open(`${url.replace(/\/+$/, "")}/manage`, "_blank", "noopener,noreferrer");
+      window.open(`${url.replace(/\/+$/, "")}/manage${upgrade ? "/account/upgrade" : ""}`, "_blank", "noopener,noreferrer");
     },
     listDevices: () => accountFetch<CloudDevicesSnapshot>("devices"),
     updateOwned: (id, patch: UpdateDevicePatch) => this.accountJson<OwnedDevice>(`devices/owned/${encodeURIComponent(id)}`, "PATCH", patch),

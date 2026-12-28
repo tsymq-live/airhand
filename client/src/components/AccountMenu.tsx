@@ -62,10 +62,10 @@ export function AccountButton() {
     }
   };
 
-  const onOpenPortal = async () => {
+  const onOpenPortal = async (upgrade = false) => {
     setError(null);
     try {
-      await openAccountPortal();
+      await openAccountPortal(upgrade);
     } catch (err) {
       setError(accountErrorText(err));
     }
@@ -153,6 +153,11 @@ export function AccountButton() {
           {error && <div className="account-error">{error}</div>}
 
           <div className="am-group">
+            {!sub?.adminExempt && (
+              <button className="dd-item account-upgrade-link" type="button" onClick={() => void onOpenPortal(true)}>
+                <span className="dd-main"><IconExternalLink size={15} /><span>{t("account.upgrade")}</span></span>
+              </button>
+            )}
             <button className="dd-item" onClick={() => void onOpenPortal()}>
               <span className="dd-main">
                 <IconExternalLink size={15} />

@@ -570,18 +570,20 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func makeEdgeRail() -> RightQuickRail {
-        let canRotate = UIDevice.current.userInterfaceIdiom == .phone
+        let supportsDesktopShortcuts = ![OsKind.android, .ios, .unknown].contains(session.os)
         return RightQuickRail(
             viewOnly: session.viewOnly,
             compactOnly: keyboardHeight > 0,
             keyboardOpen: keyField.isFirstResponder || keyboardHeight > 0,
             activeTab: inputPage.selected,
-            canRotate: canRotate,
+            supportsDesktopShortcuts: supportsDesktopShortcuts,
             onMenu: { [weak self] in self?.openMenu() },
             onKeyboard: { [weak self] in self?.toggleKeyboardTab(KeyboardTab.ime.rawValue) },
-            onShortcuts: { [weak self] in self?.toggleKeyboardTab(KeyboardTab.shortcuts.rawValue) },
-            onSecondary: { [weak self] in
-                if canRotate { self?.rotate() } else { self?.fitScreen() }
+            onShowDesktop: { [weak self] in
+                self?.keyboard.chord(session.os == .mac ? ["F11"] : ["MetaLeft", "KeyD"])
+            },
+            onShowWindows: { [weak self] in
+                self?.keyboard.chord(session.os == .mac ? ["ControlLeft", "ArrowUp"] : ["MetaLeft", "Tab"])
             }
         )
     }

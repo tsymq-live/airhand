@@ -385,6 +385,9 @@
     <string name="decoder_fallback">%1$s decoding failed. Switched to %2$s for this session.</string>
     <string name="decoder_failed">Cannot decode %1$s. Try a lower resolution in Quality.</string>
     <string name="menu_keyboard">Keyboard</string>
+    <string name="remote_controls_operations">Controls</string>
+    <string name="remote_controls_show_desktop">Show desktop</string>
+    <string name="remote_controls_all_windows">Show all windows</string>
     <string name="menu_shortcuts">Shortcuts</string>
     <string name="capture_shortcuts">Capture system shortcuts</string>
     <string name="capture_shortcuts_desc">Send Win, Alt+Tab and other keyboard shortcuts to the computer for this session. Open the menu or switch away to use them locally. Android reserves some keys.</string>
@@ -718,6 +721,7 @@
     <string name="account_sync_now">Sync devices now</string>
     <string name="account_synced">Devices synced</string>
     <string name="account_open_dashboard">Open web dashboard</string>
+    <string name="account_upgrade_plan">Upgrade plan</string>
     <string name="account_sign_out">Sign out</string>
     <string name="account_sign_out_title">Sign out?</string>
     <string name="account_sign_out_text">Signing out hides cloud devices and unbinds this device; sign in again to restore.</string>

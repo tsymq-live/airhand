@@ -360,7 +360,7 @@ struct ConnectView: View {
         let acct = app.account
         let validGroups = Set(acct.cloud.groups.map(\.id))
         let effectiveGroup: String? = acct.signedIn
-            ? selectedGroup.flatMap { ($0 == UnifiedDevice.ungroupedFilter || validGroups.contains($0)) ? $0 : nil }
+            ? selectedGroup.flatMap { validGroups.contains($0) ? $0 : nil }
             : nil
         let allDevices = UnifiedDevice.merge(
             signedIn: acct.signedIn,
@@ -408,12 +408,6 @@ struct ConnectView: View {
                                     Label(L.t("account_group_delete"), systemImage: "trash")
                                 }
                             }
-                        }
-                        groupChip(
-                            title: L.t("account_group_ungrouped"),
-                            selected: effectiveGroup == UnifiedDevice.ungroupedFilter
-                        ) {
-                            selectedGroup = UnifiedDevice.ungroupedFilter
                         }
                         groupChip(title: L.t("account_group_new"), systemImage: "plus", selected: false) {
                             groupInput = ""

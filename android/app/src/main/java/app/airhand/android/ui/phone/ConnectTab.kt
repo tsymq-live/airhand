@@ -90,7 +90,6 @@ import app.airhand.android.data.DeviceGroup
 import app.airhand.android.data.LocalDeviceIdentity
 import app.airhand.android.data.OwnedDevice
 import app.airhand.android.data.SavedDevice
-import app.airhand.android.data.UNGROUPED_DEVICE_FILTER
 import app.airhand.android.data.UnifiedDevice
 import app.airhand.android.data.matchesGroupFilter
 import app.airhand.android.data.mergeUnifiedDevices
@@ -304,9 +303,7 @@ fun ConnectTab(
         val effectiveGroup = if (!acct.signedIn) {
             null
         } else {
-            selectedGroup?.takeIf {
-                it == UNGROUPED_DEVICE_FILTER || acct.cloud.groups.any { g -> g.id == it }
-            }
+            selectedGroup?.takeIf { selected -> acct.cloud.groups.any { g -> g.id == selected } }
         }
         val allDevices = mergeUnifiedDevices(
             signedIn = acct.signedIn,
@@ -401,13 +398,6 @@ fun ConnectTab(
                                 )
                             }
                         }
-                    }
-                    item(key = "grp-ungrouped") {
-                        FilterChip(
-                            selected = effectiveGroup == UNGROUPED_DEVICE_FILTER,
-                            onClick = { selectedGroup = UNGROUPED_DEVICE_FILTER },
-                            label = { Text(stringResource(R.string.account_group_ungrouped)) },
-                        )
                     }
                     item(key = "grp-new") {
                         FilterChip(

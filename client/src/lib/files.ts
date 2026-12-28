@@ -18,7 +18,7 @@ const MAX_IN_MEMORY = 1 << 30;
 
 type Node =
   | { kind: "file"; name: string; file: File | null; entry: FileSystemFileEntry | null; size: number; mtime: number | null }
-  | { kind: "dir"; name: string; entry: FileSystemDirectoryEntry; children: Map<string, Node> | null };
+  | { kind: "dir"; name: string; entry: FileSystemDirectoryEntry | null; children: Map<string, Node> | null };
 
 const MAX_PATH_DEPTH = 64;
 const MAX_DOWNLOAD_ENTRIES = 10_000;
@@ -82,6 +82,32 @@ export class LocalFiles {
     return roots.size > 0 ? new LocalFiles(roots) : null;
   }
 
+  static fromFileList(files: FileList | null): LocalFiles | null {
+    if (!files?.length) return null;
+    const roots = new Map<string, Node>();
+    for (const file of Array.from(files)) {
+      const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+      const parts = (relative || file.name).split(/[\\/]/).filter(Boolean);
+      if (!parts.length || parts.some((part) => !validName(part))) continue;
+      let parent = roots;
+      let invalidParent = false;
+      for (const part of parts.slice(0, -1)) {
+        let node = parent.get(part);
+        if (!node) {
+          node = { kind: "dir", name: part, entry: null, children: new Map() };
+          parent.set(part, node);
+        }
+        if (node.kind !== "dir") { invalidParent = true; break; }
+        node.children ??= new Map();
+        parent = node.children;
+      }
+      if (invalidParent) continue;
+      const name = parts[parts.length - 1];
+      if (!parent.has(name)) parent.set(name, { kind: "file", name, file, entry: null, size: file.size, mtime: file.lastModified });
+    }
+    return roots.size > 0 ? new LocalFiles(roots) : null;
+  }
+
   items(): FileEntry[] {
     return [...this.roots.values()].map(entryOf);
   }
@@ -102,6 +128,7 @@ export class LocalFiles {
   private async children(dir: Extract<Node, { kind: "dir" }>): Promise<Map<string, Node>> {
     if (dir.children) return dir.children;
     const map = new Map<string, Node>();
+    if (!dir.entry) return map;
     for (const e of await readDir(dir.entry)) {
       if (!validName(e.name)) continue;
       if (e.isDirectory) {

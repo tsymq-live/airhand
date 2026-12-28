@@ -187,6 +187,16 @@ export function NewTabView() {
     void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), rowSessionOpts(row));
   };
 
+  const connectRowPorts = (row: UnifiedDevice) => {
+    if (!row.code) return;
+    store.patchDraft({ pairing: "", error: null });
+    void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), rowSessionOpts(row))
+      .then(() => {
+        const session = store.get().sessions.find((item) => isDesktop(item) && item.code === row.code);
+        if (session && isDesktop(session) && !session.application) session.showPortMapping();
+      });
+  };
+
   const connectRowViewOnly = (row: UnifiedDevice) => {
     if (!row.code) return;
     store.patchDraft({ pairing: "", error: null });
@@ -536,6 +546,8 @@ export function NewTabView() {
                     connectingTerminal={busy && draft.mode === "terminal" && code === row.code}
                     onlineServer={online}
                     onConnect={() => connectRow(row)}
+                    onFiles={() => connectRow(row)}
+                    onPorts={api.kind === "desktop" ? () => connectRowPorts(row) : undefined}
                     onViewOnly={() => connectRowViewOnly(row)}
                     onApp={() => connectRowApp(row)}
                     onTerminal={() => connectRowTerminal(row)}
@@ -560,6 +572,8 @@ function QuickDeviceRow({
   connectingTerminal,
   onlineServer,
   onConnect,
+  onFiles,
+  onPorts,
   onApp,
   onViewOnly,
   onTerminal,
@@ -573,6 +587,8 @@ function QuickDeviceRow({
   connectingTerminal: boolean;
   onlineServer: boolean;
   onConnect: () => void;
+  onFiles: () => void;
+  onPorts?: () => void;
   onApp: () => void;
   onViewOnly: () => void;
   onTerminal: () => void;
@@ -658,7 +674,7 @@ function QuickDeviceRow({
 
       {showActions && (
         <div className="newtab-dev-actions">
-          <DeviceActions disabled={!canStart} onApp={supportsApp ? onApp : undefined}
+          <DeviceActions disabled={!canStart} onFiles={onFiles} onPorts={onPorts} onApp={supportsApp ? onApp : undefined}
             onViewOnly={onViewOnly} onTerminal={onTerminal} connectingApp={connectingApp}
             connectingViewOnly={connectingViewOnly} connectingTerminal={connectingTerminal} />
           <button

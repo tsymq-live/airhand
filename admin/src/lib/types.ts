@@ -238,9 +238,32 @@ export interface MaskedSettings {
   emailVerifyRegister: boolean;
   emailVerifyLogin: boolean;
   smtp: MaskedSmtpConfig;
+  alipay: MaskedAlipaySettings;
   oauthGoogle: MaskedOAuthProviderConfig;
   oauthGithub: MaskedOAuthProviderConfig;
   oauthWechat: MaskedOAuthProviderConfig;
+}
+
+export interface MaskedAlipaySettings {
+  enabled: boolean;
+  appId: string;
+  hasAppPrivateKey: boolean;
+  appPrivateKeyHint: string;
+  hasAlipayPublicKey: boolean;
+  alipayPublicKeyHint: string;
+  sellerId: string;
+  sellerEmail: string;
+  notifyUrl: string;
+}
+
+export interface AlipaySettingsUpdate {
+  enabled: boolean;
+  appId: string;
+  appPrivateKey?: string;
+  alipayPublicKey?: string;
+  sellerId: string;
+  sellerEmail: string;
+  notifyUrl: string;
 }
 
 export interface OAuthProviderUpdate {
@@ -261,6 +284,7 @@ export interface SettingsUpdate {
   emailVerifyRegister?: boolean;
   emailVerifyLogin?: boolean;
   smtp?: SmtpConfigUpdate;
+  alipay?: AlipaySettingsUpdate;
   oauthGoogle?: OAuthProviderUpdate;
   oauthGithub?: OAuthProviderUpdate;
   oauthWechat?: OAuthProviderUpdate;
@@ -1013,6 +1037,19 @@ export interface SubscriptionPlanRecord {
   isDefault: boolean;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface PaymentOrderRecord {
+  outTradeNo: string;
+  userId: string;
+  planId: string;
+  planName: string;
+  totalAmountCents: number;
+  status: "pending" | "paid" | "closed" | "refunded";
+  alipayTradeNo: string;
+  createdAt: number;
+  updatedAt: number;
+  paidAt: number | null;
 }
 
 export interface AdminPlanView extends SubscriptionPlanRecord {

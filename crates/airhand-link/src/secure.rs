@@ -270,6 +270,37 @@ pub struct Secured {
     pub audio: LaneKeys,
     pub datagrams: LaneKeys,
     pub files: FileKeys,
+    pub port_forward: PortForwardKeys,
+}
+
+pub struct PortForwardKeys {
+    send: [u8; 32],
+    recv: [u8; 32],
+}
+
+impl PortForwardKeys {
+    pub fn sealer(&self, stream: u64) -> Sealer {
+        let mut raw = [0; 32];
+        derive(&stream.to_le_bytes(), &self.send, b"airhand port forward stream", &mut raw);
+        let key = aead_key(&raw);
+        zeroize_bytes(&mut raw);
+        Sealer { key, counter: 0 }
+    }
+
+    pub fn opener(&self, stream: u64) -> Opener {
+        let mut raw = [0; 32];
+        derive(&stream.to_le_bytes(), &self.recv, b"airhand port forward stream", &mut raw);
+        let key = aead_key(&raw);
+        zeroize_bytes(&mut raw);
+        Opener { key, order: Order::Next(0) }
+    }
+}
+
+impl Drop for PortForwardKeys {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.send);
+        zeroize_bytes(&mut self.recv);
+    }
 }
 
 pub struct FileKeys {
@@ -360,6 +391,7 @@ fn label(lane: SessionLane) -> Vec<u8> {
         SessionLane::Video(stream) => format!("airhand video {stream}").into_bytes(),
         SessionLane::Bulk => b"airhand bulk".to_vec(),
         SessionLane::File => b"airhand files".to_vec(),
+        SessionLane::PortForward => b"airhand port forward".to_vec(),
     }
 }
 
@@ -405,6 +437,10 @@ impl KeyMaterial {
                     send: self.raw(true, &label(SessionLane::File)),
                     recv: self.raw(false, &label(SessionLane::File)),
                     last_send_fetch: std::sync::Mutex::default(),
+                },
+                port_forward: PortForwardKeys {
+                    send: self.raw(true, &label(SessionLane::PortForward)),
+                    recv: self.raw(false, &label(SessionLane::PortForward)),
                 },
             },
             self.keys(&label(SessionLane::Control), Order::Next(0)),

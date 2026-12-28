@@ -7,7 +7,7 @@ import { ApiRequestError, api, isAbortError } from "../../lib/api";
 import { buildOAuthCallbackUrl, bytesToMiBString, formatBytes, parseMiBInput } from "../../lib/format";
 import { apiErrorMessage, useI18n } from "../../lib/i18n";
 import type {
-  MaskedOAuthProviderConfig, MaskedSettings, MaskedSmtpConfig, OAuthProviderName,
+  AlipaySettingsUpdate, MaskedAlipaySettings, MaskedOAuthProviderConfig, MaskedSettings, MaskedSmtpConfig, OAuthProviderName,
   OAuthProviderUpdate, RegistrationMode, SmtpConfigUpdate, SmtpSecurity, StorageStats,
 } from "../../lib/types";
 
@@ -20,6 +20,11 @@ interface SmtpFormState {
   enabled: boolean; host: string; port: string; security: SmtpSecurity;
   username: string; passwordInput: string; clearPassword: boolean;
   hasPassword: boolean; passwordHint: string; fromEmail: string; fromName: string;
+}
+interface AlipayFormState {
+  enabled: boolean; appId: string; appPrivateKeyInput: string; clearAppPrivateKey: boolean;
+  hasAppPrivateKey: boolean; alipayPublicKeyInput: string; clearAlipayPublicKey: boolean;
+  hasAlipayPublicKey: boolean; sellerId: string; sellerEmail: string; notifyUrl: string;
 }
 
 const emptyOAuth = (): OAuthFormState => ({
@@ -34,6 +39,12 @@ const toSmtpForm = (c?: MaskedSmtpConfig): SmtpFormState => ({
   security: c?.security ?? "tls", username: c?.username ?? "", passwordInput: "",
   clearPassword: false, hasPassword: c?.hasPassword ?? false, passwordHint: c?.passwordHint ?? "",
   fromEmail: c?.fromEmail ?? "", fromName: c?.fromName ?? "Airhand Plus",
+});
+const toAlipayForm = (c?: MaskedAlipaySettings): AlipayFormState => ({
+  enabled: c?.enabled ?? false, appId: c?.appId ?? "", appPrivateKeyInput: "", clearAppPrivateKey: false,
+  hasAppPrivateKey: c?.hasAppPrivateKey ?? false, alipayPublicKeyInput: "", clearAlipayPublicKey: false,
+  hasAlipayPublicKey: c?.hasAlipayPublicKey ?? false, sellerId: c?.sellerId ?? "",
+  sellerEmail: c?.sellerEmail ?? "", notifyUrl: c?.notifyUrl ?? "",
 });
 const limitModeFromBytes = (bytes: number | null): { mode: LimitMode; customMiB: string } =>
   bytes === null ? { mode: "unlimited", customMiB: "100" }
@@ -76,6 +87,7 @@ export function SettingsPage({ onHealthRefresh, navigate }: { onHealthRefresh: (
   const [emailVerifyRegister, setEmailVerifyRegister] = useState(false);
   const [emailVerifyLogin, setEmailVerifyLogin] = useState(false);
   const [smtp, setSmtp] = useState<SmtpFormState>(() => toSmtpForm());
+  const [alipay, setAlipay] = useState<AlipayFormState>(() => toAlipayForm());
   const [testEmail, setTestEmail] = useState("");
   const [testingSmtp, setTestingSmtp] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -109,6 +121,7 @@ export function SettingsPage({ onHealthRefresh, navigate }: { onHealthRefresh: (
     setEmailVerifyRegister(Boolean(s.emailVerifyRegister));
     setEmailVerifyLogin(Boolean(s.emailVerifyLogin));
     setSmtp(toSmtpForm(s.smtp));
+    setAlipay(toAlipayForm(s.alipay));
     setGoogle(toOAuthForm(s.oauthGoogle));
     setGithub(toOAuthForm(s.oauthGithub));
     setWechat(toOAuthForm(s.oauthWechat));
@@ -182,6 +195,19 @@ export function SettingsPage({ onHealthRefresh, navigate }: { onHealthRefresh: (
     return upd;
   };
 
+  const buildAlipayUpdate = (): AlipaySettingsUpdate => {
+    const update: AlipaySettingsUpdate = {
+      enabled: alipay.enabled, appId: alipay.appId.trim(),
+      sellerId: alipay.sellerId.trim(), sellerEmail: alipay.sellerEmail.trim(),
+      notifyUrl: alipay.notifyUrl.trim() || (publicApiUrl.trim() ? `${publicApiUrl.trim().replace(/\/$/, "")}/api/account/payments/notify` : ""),
+    };
+    if (alipay.clearAppPrivateKey) update.appPrivateKey = "";
+    else if (alipay.appPrivateKeyInput.trim()) update.appPrivateKey = alipay.appPrivateKeyInput.trim();
+    if (alipay.clearAlipayPublicKey) update.alipayPublicKey = "";
+    else if (alipay.alipayPublicKeyInput.trim()) update.alipayPublicKey = alipay.alipayPublicKeyInput.trim();
+    return update;
+  };
+
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -205,7 +231,7 @@ export function SettingsPage({ onHealthRefresh, navigate }: { onHealthRefresh: (
         auditLogRetentionDays: audit, connectionLogRetentionDays: conn, emailLogRetentionDays: email,
         emailVerifyRegister: smtpUpdate.enabled ? emailVerifyRegister : false,
         emailVerifyLogin: smtpUpdate.enabled ? emailVerifyLogin : false,
-        smtp: smtpUpdate, oauthGoogle: buildOAuthUpdate(google),
+        smtp: smtpUpdate, alipay: buildAlipayUpdate(), oauthGoogle: buildOAuthUpdate(google),
         oauthGithub: buildOAuthUpdate(github), oauthWechat: buildOAuthUpdate(wechat),
       });
       applySettings(res.settings);
@@ -353,6 +379,44 @@ export function SettingsPage({ onHealthRefresh, navigate }: { onHealthRefresh: (
                       </div>
                     ))}
                   </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="card">
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">{t.settings.alipayTitle}</h2>
+                  <p className="small muted" style={{ margin: "4px 0 0" }}>{t.settings.alipayDesc}</p>
+                </div>
+                <SwitchRow checked={alipay.enabled} muted label={alipay.enabled ? t.common.enabled : t.common.disabled} onChange={(enabled) => setAlipay((p) => ({ ...p, enabled }))} />
+              </div>
+              <div className="grid-2">
+                <div className="field">
+                  <label className="field-label" htmlFor="set-alipay-app-id">{t.settings.alipayAppId}</label>
+                  <input id="set-alipay-app-id" className="input mono" value={alipay.appId} onChange={(e) => setAlipay((p) => ({ ...p, appId: e.target.value }))} autoComplete="off" />
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="set-alipay-seller-id">{t.settings.alipaySellerId}</label>
+                  <input id="set-alipay-seller-id" className="input mono" value={alipay.sellerId} onChange={(e) => setAlipay((p) => ({ ...p, sellerId: e.target.value }))} autoComplete="off" />
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="set-alipay-seller-email">{t.settings.alipaySellerEmail}</label>
+                  <input id="set-alipay-seller-email" type="email" className="input mono" value={alipay.sellerEmail} onChange={(e) => setAlipay((p) => ({ ...p, sellerEmail: e.target.value }))} autoComplete="off" />
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="set-alipay-notify-url">{t.settings.alipayNotifyUrl}</label>
+                  <input id="set-alipay-notify-url" type="url" className="input mono" value={alipay.notifyUrl} onChange={(e) => setAlipay((p) => ({ ...p, notifyUrl: e.target.value }))} placeholder={`${publicApiUrl.replace(/\/$/, "")}/api/account/payments/notify`} autoComplete="url" />
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="set-alipay-private-key">{t.settings.alipayPrivateKey}</label>
+                  <input id="set-alipay-private-key" type="password" className="input mono" value={alipay.appPrivateKeyInput} disabled={alipay.clearAppPrivateKey} onChange={(e) => setAlipay((p) => ({ ...p, appPrivateKeyInput: e.target.value, clearAppPrivateKey: false }))} placeholder={alipay.hasAppPrivateKey ? t.settings.alipayKeySaved : t.settings.alipayKeyPlaceholder} autoComplete="new-password" />
+                  {alipay.hasAppPrivateKey ? <SwitchRow checked={alipay.clearAppPrivateKey} muted style={{ marginTop: "4px" }} label={t.settings.alipayClearPrivateKey} onChange={(clearAppPrivateKey) => setAlipay((p) => ({ ...p, clearAppPrivateKey, appPrivateKeyInput: clearAppPrivateKey ? "" : p.appPrivateKeyInput }))} /> : null}
+                </div>
+                <div className="field">
+                  <label className="field-label" htmlFor="set-alipay-public-key">{t.settings.alipayPublicKey}</label>
+                  <input id="set-alipay-public-key" type="password" className="input mono" value={alipay.alipayPublicKeyInput} disabled={alipay.clearAlipayPublicKey} onChange={(e) => setAlipay((p) => ({ ...p, alipayPublicKeyInput: e.target.value, clearAlipayPublicKey: false }))} placeholder={alipay.hasAlipayPublicKey ? t.settings.alipayKeySaved : t.settings.alipayKeyPlaceholder} autoComplete="new-password" />
+                  {alipay.hasAlipayPublicKey ? <SwitchRow checked={alipay.clearAlipayPublicKey} muted style={{ marginTop: "4px" }} label={t.settings.alipayClearPublicKey} onChange={(clearAlipayPublicKey) => setAlipay((p) => ({ ...p, clearAlipayPublicKey, alipayPublicKeyInput: clearAlipayPublicKey ? "" : p.alipayPublicKeyInput }))} /> : null}
                 </div>
               </div>
             </div>

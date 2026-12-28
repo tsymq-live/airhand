@@ -4,6 +4,7 @@ mod tickets;
 mod auth;
 mod devices;
 mod nodes;
+mod payments;
 mod releases;
 pub mod tls_dual;
 
@@ -62,7 +63,7 @@ pub struct HttpState {
 impl HttpState {
     pub fn new(broker: Arc<Broker>) -> Result<Self> {
         let http_cert_fp = broker.cert_fingerprint().to_string();
-        Ok(Self {
+        let state = Self {
             store: broker.store().clone(),
             settings: broker.settings().clone(),
             broker,
@@ -76,7 +77,9 @@ impl HttpState {
             release_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             settings_lock: Arc::new(tokio::sync::Mutex::new(())),
             http_cert_fp,
-        })
+        };
+        payments::start_reconciliation(state.clone());
+        Ok(state)
     }
 
     pub fn with_http_cert_fp(mut self, fp: String) -> Self {
@@ -327,18 +330,22 @@ fn verify_same_origin_url(raw: &str, ctx: &ClientCtx, label: &str) -> Result<(),
 }
 
 pub(super) fn verify_cookie_csrf_headers(headers: &HeaderMap, ctx: &ClientCtx) -> Result<(), ApiError> {
-    if let Some(origin_raw) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) {
-        return verify_same_origin_url(origin_raw, ctx, "Origin");
-    }
-    if let Some(referer_raw) = headers.get(REFERER).and_then(|v| v.to_str().ok()) {
-        return verify_same_origin_url(referer_raw, ctx, "Referer");
-    }
+    // Browsers cannot send this non-simple header cross-origin unless the server
+    // explicitly permits the preflight. Our API does not enable cross-origin
+    // requests, so accept it as the CSRF signal even when a reverse proxy rewrites
+    // Host and makes the browser's Origin appear different from the backend Host.
     let has_xhr = headers
         .get("x-requested-with")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| !v.trim().is_empty());
     if has_xhr {
         return Ok(());
+    }
+    if let Some(origin_raw) = headers.get(ORIGIN).and_then(|v| v.to_str().ok()) {
+        return verify_same_origin_url(origin_raw, ctx, "Origin");
+    }
+    if let Some(referer_raw) = headers.get(REFERER).and_then(|v| v.to_str().ok()) {
+        return verify_same_origin_url(referer_raw, ctx, "Referer");
     }
     Err(ApiError::forbidden(
         "csrf_failed",
@@ -497,7 +504,7 @@ async fn security_headers(req: Request<axum::body::Body>, next: Next) -> Respons
     }
     headers.entry(CONTENT_SECURITY_POLICY).or_insert_with(|| {
         HeaderValue::from_static(
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https://openapi.alipay.com https://openapi-sandbox.dl.alipaydev.com",
         )
     });
     headers.insert(
@@ -623,6 +630,13 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
             "/api/account/subscription",
             get(subscriptions::account_subscription),
         )
+        .route("/api/account/payment-plans", get(payments::list_paid_plans))
+        .route("/api/account/payments/checkout", post(payments::checkout))
+        .route("/api/account/payments/order", get(payments::order_status))
+        .route("/api/account/payments/orders/{out_trade_no}/close", post(payments::close_order))
+        .route("/api/account/payments/notify", post(payments::notify))
+        .route("/api/account/payments/return", get(payments::payment_return))
+        .route("/api/admin/payments/orders/{out_trade_no}/refund", get(payments::admin_refund_query).post(payments::admin_refund))
         .route("/api/devices", get(devices::list_devices))
         .route("/api/devices/bind", post(devices::bind_device))
         .route(
