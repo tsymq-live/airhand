@@ -580,10 +580,12 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             onMenu: { [weak self] in self?.openMenu() },
             onKeyboard: { [weak self] in self?.toggleKeyboardTab(KeyboardTab.ime.rawValue) },
             onShowDesktop: { [weak self] in
-                self?.keyboard.chord(session.os == .mac ? ["F11"] : ["MetaLeft", "KeyD"])
+                guard let self else { return }
+                self.keyboard.chord(self.session.os == .mac ? ["F11"] : ["MetaLeft", "KeyD"])
             },
             onShowWindows: { [weak self] in
-                self?.keyboard.chord(session.os == .mac ? ["ControlLeft", "ArrowUp"] : ["MetaLeft", "Tab"])
+                guard let self else { return }
+                self.keyboard.chord(self.session.os == .mac ? ["ControlLeft", "ArrowUp"] : ["MetaLeft", "Tab"])
             }
         )
     }
