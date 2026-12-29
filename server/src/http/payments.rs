@@ -83,9 +83,7 @@ impl AlipayConfig {
         if gateway == PRODUCTION_GATEWAY && notify_url.is_none() {
             return Err(config_error("Production face-to-face payments require ALIPAY_NOTIFY_URL with the public HTTPS notification endpoint"));
         }
-        if RsaKeyPair::from_der(&private_key_der).is_err() || public_key_der.is_empty() {
-            return Err(config_error("Alipay RSA2 key material is invalid; use the raw Base64 key values from the matching application"));
-        }
+        load_app_private_key(&private_key_der)?;
         Ok(Self { app_id, private_key_der, public_key_der, gateway, notify_url, seller_id, seller_email })
     }
 
@@ -101,7 +99,7 @@ impl AlipayConfig {
         fields.insert("biz_content".into(), serde_json::to_string(&biz_content).map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "payment_encoding_failed", "could not encode Alipay request"))?);
         if let Some(url) = &self.notify_url { fields.insert("notify_url".into(), url.clone()); }
         let content = sign_content(&fields);
-        let key = RsaKeyPair::from_der(&self.private_key_der).map_err(|_| config_error("Alipay RSA2 private key could not be loaded"))?;
+        let key = load_app_private_key(&self.private_key_der)?;
         let mut signature = vec![0; key.public().modulus_len()];
         key.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), content.as_bytes(), &mut signature)
             .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "payment_sign_failed", "could not sign Alipay request"))?;
@@ -385,6 +383,12 @@ fn valid_order_result(config: &AlipayConfig, order: &PaymentOrderRecord, result:
         && result.get("total_amount").and_then(Value::as_str).and_then(parse_amount_cents) == Some(order.total_amount_cents)
         && config.seller_id.as_ref().is_none_or(|v| result.get("seller_id").and_then(Value::as_str) == Some(v.as_str()))
         && config.seller_email.as_ref().is_none_or(|v| result.get("seller_email").and_then(Value::as_str) == Some(v.as_str()))
+}
+
+fn load_app_private_key(der: &[u8]) -> Result<RsaKeyPair, ApiError> {
+    RsaKeyPair::from_der(der)
+        .or_else(|_| RsaKeyPair::from_pkcs8(der))
+        .map_err(|_| config_error("Alipay application private key must be a valid RSA2 PKCS#1 or PKCS#8 key"))
 }
 
 fn decode_key_value(name: &str, raw: &str) -> Result<Vec<u8>, ApiError> {
