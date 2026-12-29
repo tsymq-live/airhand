@@ -26,7 +26,7 @@ import {
 import { api } from "./lib/api";
 import { registerNativeDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
-import { IS_REMOTE_WINDOW, markPlatform } from "./lib/platform";
+import { IS_REMOTE_WINDOW, SESSION_TOOL, markPlatform } from "./lib/platform";
 import { isDesktop, store, useStore } from "./lib/store";
 import { watchVisibility } from "./lib/visibility";
 
@@ -60,6 +60,7 @@ function Console() {
   const showAuthDialog = useStore((s) =>
     Boolean(s.authModal) || Boolean(s.account?.pendingTicket && !(s.account?.signedIn && s.account?.user)),
   );
+  const toolStarted = useRef(false);
   const showLogViewer = logViewerOpen && !appLocked && Boolean(api.logs);
 
   useEffect(() => {
@@ -68,7 +69,7 @@ function Console() {
     void api.appInfo().then((info) => {
       store.setApp(info);
       setLang(info.lang);
-      if (info.nativeDecoders?.length) {
+      if (!SESSION_TOOL && info.nativeDecoders?.length) {
         registerNativeDecoders(info.nativeDecoders);
         void ensureDecodersReady().then(() => {
           store.setDecoders(registerNativeDecoders(info.nativeDecoders ?? []));
@@ -83,17 +84,28 @@ function Console() {
     void api.gpuSettings?.status().then(store.setGpu, () => {});
     void loadDevices();
     const unAccount = initAccount();
-    const decodersReady = !IS_REMOTE_WINDOW && api.remoteWindow ? null : ensureDecodersReady();
+    if (!SESSION_TOOL && !api.remoteWindow) void ensureDecodersReady();
     const unStatus = api.onServerStatus(store.setServer);
     const unOnline = api.onHostOnline(store.hostOnline);
-    const unClose = IS_REMOTE_WINDOW || !api.remoteWindow ? api.frame?.onCloseRequested(allowClose) : undefined;
+    const unClose = SESSION_TOOL !== "ports" && (IS_REMOTE_WINDOW || !api.remoteWindow)
+      ? api.frame?.onCloseRequested(allowClose)
+      : undefined;
     const unDevices = api.remoteWindow?.onDevicesChanged(applySyncedDevices);
     let unRemoteOpen: (() => void) | undefined;
     let unMainNav: (() => void) | undefined;
     let unMainVis: (() => void) | undefined;
     let mainReadyTimer: ReturnType<typeof setTimeout> | undefined;
-    if (IS_REMOTE_WINDOW && api.remoteWindow) {
-      const ready = decodersReady ?? ensureDecodersReady();
+    if (SESSION_TOOL && api.remoteWindow) {
+      // Each native tool window has one request, consumed once even under StrictMode.
+      if (!toolStarted.current) {
+        toolStarted.current = true;
+        void api.remoteWindow.ready().then(([req]) => {
+          if (req?.opts?.tool === SESSION_TOOL) void openRemoteRequest(req);
+          else void api.frame?.destroy();
+        });
+      }
+    } else if (IS_REMOTE_WINDOW && api.remoteWindow) {
+      const ready = ensureDecodersReady();
       unRemoteOpen = api.remoteWindow.onOpen((req) => {
         void ready.then(() => openRemoteRequest(req));
       });
@@ -147,6 +159,7 @@ function Console() {
         return;
       }
       if (store.get().appLocked) return;
+      if (SESSION_TOOL) return;
       if (handleConsoleShortcut(e, false)) {
         e.preventDefault();
       }
@@ -234,7 +247,7 @@ function Console() {
   if (IS_REMOTE_WINDOW) {
     return (
       <div className={`app remote-window ${immersive ? "immersive" : ""}`}>
-        {!immersive && <TitleBar maximizable />}
+        {!SESSION_TOOL && !immersive && <TitleBar maximizable />}
         <main className="main">
           {view === "grid" && hasDesktop ? (
             <Suspense fallback={null}>
@@ -267,7 +280,7 @@ function Console() {
           </Suspense>
         )}
         <AppLockOverlay />
-        {hasDesktop && (
+        {!SESSION_TOOL && hasDesktop && (
           <Suspense fallback={null}>
             <Popouts />
           </Suspense>
@@ -313,7 +326,7 @@ function Console() {
         </Suspense>
       )}
       <AppLockOverlay />
-      {hasDesktop && (
+      {!SESSION_TOOL && hasDesktop && (
         <Suspense fallback={null}>
           <Popouts />
         </Suspense>

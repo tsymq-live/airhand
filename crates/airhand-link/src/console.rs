@@ -223,10 +223,14 @@ pub enum Call {
         ch: u32,
         #[serde(default)]
         clipboard: bool,
+        #[serde(default)]
+        file_panel: bool,
         #[serde(flatten)]
         opts: ConnectOptions,
     },
     Ping,
+    PreparePicked { sid: u32, entry: FileEntry },
+    Disk { sid: u32, remote: bool, action: airhand_proto::files::DiskOp },
     OfferFiles {
         sid: u32,
         items: Vec<FileEntry>,
@@ -630,6 +634,7 @@ struct DecodeJob {
 type NativeSessionMap = Arc<Mutex<HashMap<u32, Arc<Mutex<HashSet<Codec>>>>>>;
 
 struct ConsoleUi {
+    file_panel: bool,
     riv_factory: Option<fn() -> DecodeFrame>,
     riv: Mutex<HashMap<u8, DecodeFrame>>,
     video: Option<Arc<dyn NativeVideo>>,
@@ -657,6 +662,7 @@ impl ConsoleUi {
             ch,
             out,
             factory,
+            file_panel: false,
             riv_factory: None,
             riv: Mutex::default(),
             native_codecs: Arc::new(Mutex::new(initial_codecs.iter().copied().collect())),
@@ -813,6 +819,10 @@ fn run_decode_worker(
 }
 
 impl SessionUi for ConsoleUi {
+    fn file_panel(&self) -> bool {
+        self.file_panel
+    }
+
     fn native_video(&self, header: &VideoHeader, packet: Vec<u8>) -> Result<(), Vec<u8>> {
         match &self.video {
             Some(video) if header.stream == 0 && !matches!(header.codec, Codec::Riv | Codec::AV1High) => {
@@ -1103,6 +1113,7 @@ impl Console {
                 code,
                 ch,
                 clipboard,
+                file_panel,
                 opts,
             } => {
                 if ch == FILE_CHANNEL {
@@ -1141,6 +1152,7 @@ impl Console {
                         &initial_codecs,
                         video,
                     );
+                    ui.file_panel = file_panel;
                     ui.riv_factory = riv_factory;
                     let ui = Arc::new(ui);
                     let r = svc.connect(&code, opts, Arc::clone(&ui) as Arc<dyn SessionUi>, frontend).await;
@@ -1155,6 +1167,31 @@ impl Console {
                 return;
             }
             Call::Ping => Ok(Value::Null),
+            Call::PreparePicked { sid, entry } => {
+                if entry.kind != FileKind::File || entry.path.len() != 1 || !airhand_proto::files::valid_name(entry.name()) {
+                    return self.out.reply(req.id, Err(Problem::failed("invalid file")));
+                }
+                let provider = ConsoleFiles { link: self.local.clone(), items: vec![entry], known: Mutex::default() };
+                self.svc.session_files(sid).and_then(|files| files.prepare_picked(Arc::new(provider))
+                    .map(Value::from).map_err(|_| Problem::failed("file manager unavailable")))
+            }
+            Call::Disk { sid, remote, action } => {
+                if self.file_tasks.len() >= MAX_FILE_TASKS {
+                    return self.out.reply(req.id, Err(Problem::failed("busy")));
+                }
+                let files = match self.svc.session_files(sid) {
+                    Ok(files) => files,
+                    Err(e) => return self.out.reply(req.id, Err(e)),
+                };
+                let out = self.out.clone();
+                self.file_tasks.spawn(async move {
+                    let reply = files.disk_call(remote, action).await.unwrap_or_else(|error| {
+                        airhand_proto::files::DiskReply { error: Some(error), ..Default::default() }
+                    });
+                    out.reply(req.id, serde_json::to_value(reply).map_err(Problem::failed));
+                });
+                return;
+            }
             Call::OfferFiles { sid, items } => {
                 if items.len() > airhand_proto::files::MAX_OFFER {
                     self.out
@@ -1487,6 +1524,7 @@ mod tests {
             ch,
             clipboard,
             opts,
+            ..
         } = r.call
         else {
             panic!("{:?}", r.call)

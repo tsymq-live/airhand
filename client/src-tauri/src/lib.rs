@@ -289,7 +289,18 @@ fn show_in_dock(app: &AppHandle, visible: bool) {
     let _ = app.set_activation_policy(policy);
 }
 
+const TOOL_PREFIX: &str = "session-tool-";
+static TOOL_REQUESTS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, serde_json::Value>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn tool_windows(app: &AppHandle) -> impl Iterator<Item = tauri::WebviewWindow> {
+    app.webview_windows().into_values().filter(|w| w.label().starts_with(TOOL_PREFIX))
+}
+
 fn has_visible_ui_window(app: &AppHandle) -> bool {
+    if tool_windows(app).next().is_some() {
+        return true;
+    }
     if app.get_webview_window(REMOTE).is_some() {
         return true;
     }
@@ -302,6 +313,9 @@ fn has_visible_ui_window(app: &AppHandle) -> bool {
 }
 
 pub(crate) fn emit_ui<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
+    for w in tool_windows(app) {
+        let _ = app.emit_to(w.label(), event, payload.clone());
+    }
     if app.get_webview_window(CONSOLE).is_some() {
         let _ = app.emit_to(CONSOLE, event, payload.clone());
     }
@@ -1065,6 +1079,59 @@ fn activate_console(app: &AppHandle) {
     open_console(app);
 }
 
+// Keep pairing and resume credentials out of URLs and initialization scripts.
+#[tauri::command]
+async fn open_session_tool(app: AppHandle, request: serde_json::Value) -> Result<(), Problem> {
+    app.state::<AppState>().ensure_unlocked()?;
+    let tool = match request["opts"]["tool"].as_str() {
+        Some("files") => "files",
+        Some("ports") => "ports",
+        _ => return Err(Problem::failed("invalid session tool")),
+    };
+    let code = request["code"].as_str().unwrap_or_default();
+    if code.is_empty() || code.len() > 16 || !code.bytes().all(|c| c.is_ascii_digit()) {
+        return Err(Problem::failed("invalid device code"));
+    }
+    let title = if tool == "files" {
+        tr!("文件传输", "File transfer")
+    } else {
+        tr!("端口映射", "Port mapping")
+    };
+    let label = format!("{TOOL_PREFIX}{tool}-{code}");
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.unminimize();
+        return w.set_focus().map_err(Problem::failed);
+    }
+    {
+        let mut requests = TOOL_REQUESTS.lock().unwrap();
+        if requests.contains_key(&label) {
+            return Ok(());
+        }
+        requests.insert(label.clone(), request);
+    }
+    set_console_service(&app, true);
+    let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()));
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.data_directory(shared_webview_dir(&app.state::<AppState>()));
+    let result = builder
+        .initialization_script(format!(
+            "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_WINDOW__ = 'remote'; window.__AIRHAND_TOOL__ = '{tool}';",
+            i18n::current().code()
+        ))
+        .title(format!("{title} · Airhand Plus"))
+        .inner_size(980., 650.)
+        .min_inner_size(760., 540.)
+        .center()
+        .incognito(true)
+        .disable_drag_drop_handler()
+        .build();
+    if let Err(error) = result {
+        TOOL_REQUESTS.lock().unwrap().remove(&label);
+        return Err(Problem::failed(error));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn open_remote_session(
     app: AppHandle,
@@ -1100,7 +1167,10 @@ fn main_window_ready(app: AppHandle) {
 }
 
 #[tauri::command]
-fn remote_window_ready(app: AppHandle, state: tauri::State<'_, AppState>) -> Vec<serde_json::Value> {
+fn remote_window_ready(window: tauri::WebviewWindow, app: AppHandle, state: tauri::State<'_, AppState>) -> Vec<serde_json::Value> {
+    if window.label().starts_with(TOOL_PREFIX) {
+        return TOOL_REQUESTS.lock().unwrap().remove(window.label()).into_iter().collect();
+    }
     let drained = state.remote_queue.lock().unwrap().mark_ready();
     if let Some(w) = app.get_webview_window(REMOTE) {
         reveal_remote_window(&app, &w);
@@ -2123,6 +2193,7 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
             force_view_only: stored.force_view_only,
             remember_wayland: stored.remember_wayland,
             native_wlr: stored.native_wlr,
+            allow_file_management: stored.allow_file_management,
             allow_clipboard_sync,
             dnd_enabled: stored.dnd_enabled,
             dnd_start: stored.dnd_start,
@@ -2300,6 +2371,7 @@ async fn settings_set_security(
     next.force_view_only = patch.force_view_only;
     next.remember_wayland = patch.remember_wayland;
     next.native_wlr = patch.native_wlr;
+    next.allow_file_management = patch.allow_file_management;
     next.allow_clipboard_sync = patch.allow_clipboard_sync;
     next.dnd_enabled = patch.dnd_enabled;
     next.dnd_start = patch.dnd_start;
@@ -2878,6 +2950,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             console_url,
             open_remote_session,
+            open_session_tool,
             create_app_shortcut,
             main_window_ready,
             remote_window_ready,
@@ -3141,6 +3214,12 @@ pub fn run() {
                 match window.label() {
                     CONSOLE => on_console_destroyed(window.app_handle()),
                     REMOTE => on_remote_destroyed(window.app_handle()),
+                    label if label.starts_with(TOOL_PREFIX) => {
+                        TOOL_REQUESTS.lock().unwrap().remove(label);
+                        if !has_visible_ui_window(window.app_handle()) {
+                            set_console_service(window.app_handle(), false);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -3182,6 +3261,7 @@ pub fn run() {
             host::ending::shutdown();
             host::virtual_display::shutdown();
             popout::close_all(app);
+            for tool in tool_windows(app) { let _ = tool.destroy(); }
             if let Some(w) = app.get_webview_window(REMOTE) {
                 let _ = w.destroy();
             }
@@ -3320,6 +3400,7 @@ fn uninstall_app(app: &AppHandle) {
         sv.controller = None;
     }
     popout::close_all(app);
+    for tool in tool_windows(app) { let _ = tool.destroy(); }
     if let Some(w) = app.get_webview_window(REMOTE) {
         let _ = w.destroy();
     }

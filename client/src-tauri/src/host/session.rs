@@ -992,6 +992,12 @@ impl Platform for Desktop {
     }
 
     fn confirmed(&mut self) {
+        if !self.view_only && self.identity.as_ref().is_some_and(|(_,_,a)| a.mode == airhand_proto::handshake::SessionMode::Desktop)
+            && let Some(files) = &self.files
+            && let Some(disk) = super::disk::mount(true)
+        {
+            files.mount_disk(disk, true);
+        }
         #[cfg(target_os = "linux")]
         let controller = self.identity.as_ref().map(|(_, _, a)| a.key);
         if let Some((gate, ip, admitted)) = self.identity.take() {

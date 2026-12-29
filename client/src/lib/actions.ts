@@ -71,6 +71,7 @@ let connectSeq = 0;
 let devicesInitPromise: Promise<void> | null = null;
 
 export interface OpenOptions {
+  tool?: "files" | "ports";
   pairing?: string | null;
   hostKey?: string | null;
   resume?: ResumeToken | null;
@@ -241,6 +242,14 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   const application = Boolean(opts.application);
   const viewOnly = !application && Boolean(opts.viewOnly);
   const mode = application ? "application" : viewOnly ? "viewOnly" : "desktop";
+  if (api.remoteWindow && opts.tool) {
+    try {
+      await api.remoteWindow.open({ kind: "desktop", code: code.replace(/\s/g, ""), settings, opts });
+    } catch (e) {
+      store.patchDraft({ busy: false, error: toProblem(e) });
+    }
+    return;
+  }
   if (api.remoteWindow && !isRemoteWindow()) {
     if (store.get().draft?.busy) return;
     store.patchDraft({ busy: true, error: null, mode });
@@ -442,11 +451,13 @@ export async function openRemoteRequest(req: RemoteOpenRequest): Promise<void> {
       effectiveSettings,
       sessionSaved,
       opts.pairing,
-      application ? { application: true } : viewOnly ? { viewOnly: true } : undefined,
+      opts.tool ? { tool: opts.tool } : application ? { application: true } : viewOnly ? { viewOnly: true } : undefined,
     );
     if (shortcutTitle && opts.hostKey) s.appShortcut = { title: shortcutTitle, hostKey: opts.hostKey };
-    s.onConnected = rememberSession;
-    s.onPrefsChange = rememberPrefs;
+    if (!opts.tool) {
+      s.onConnected = rememberSession;
+      s.onPrefsChange = rememberPrefs;
+    }
     store.add(s);
     const serverErr = await waitForServerReady(() => s.isDisposed);
     if (s.isDisposed) return;
@@ -456,7 +467,7 @@ export async function openRemoteRequest(req: RemoteOpenRequest): Promise<void> {
     }
     try {
       await s.open();
-      if (!s.isDisposed && s.sid !== null) rememberSession(s);
+      if (!opts.tool && !s.isDisposed && s.sid !== null) rememberSession(s);
     } catch (e) {
       if (!s.isDisposed) s.failOpen(toProblem(e));
     }

@@ -93,6 +93,8 @@ pub enum Clip {
 }
 
 pub trait ClipboardSync: Send + 'static {
+    fn local_disk(&self) -> Option<Arc<dyn crate::files::disk::Disk>> { None }
+
     fn poll(&mut self) -> Option<Clip>;
     fn apply(&self, text: String);
     fn apply_files(&self, offer: RemoteOffer) {
@@ -966,6 +968,10 @@ impl ControllerService {
             };
         let (mode, clipboard) = match frontend {
             Frontend::Desktop { clipboard, sync } => {
+                if camera_allowed && ui.file_panel() && let Some(disk) = clipboard.local_disk() {
+                    files.mount_disk(disk, false);
+                }
+                let sync = sync && !ui.file_panel();
                 let enabled = Arc::new(AtomicBool::new(sync));
                 let mode = session::Mode::Desktop {
                     clip: Arc::new(Mutex::new(clipboard)),
@@ -1334,11 +1340,18 @@ impl ControllerService {
         Ok(())
     }
 
+    pub fn session_files(&self, sid: u32) -> Result<Files, Problem> {
+        let sessions = self.inner.sessions.lock().unwrap();
+        Ok(sessions.get(&sid).ok_or(Problem::NoSession)?.files.clone())
+    }
+
     pub fn offer_files(&self, sid: u32, provider: Arc<dyn Provider>) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-        s.files.offer(provider);
-        Ok(())
+        s.files
+            .offer(provider)
+            .map(|_| ())
+            .ok_or_else(|| Problem::failed("empty file offer"))
     }
 
     pub fn remote_files(&self, sid: u32, clip: u32) -> Result<RemoteOffer, Problem> {

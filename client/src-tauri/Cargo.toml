@@ -19,6 +19,7 @@ cc = "1"
 pkg-config = "0.3"
 
 [dependencies]
+cap-std = "4.0.3"
 airhand-proto = { path = "../../crates/airhand-proto" }
 # RIV 收发共用 Hybrid；Core 由 Hybrid 引入。
 riv-hybrid = { git = "https://github.com/sqlpxc/riv", tag = "v0.1.2" }

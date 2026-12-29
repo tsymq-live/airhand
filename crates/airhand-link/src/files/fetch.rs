@@ -182,6 +182,9 @@ impl Drop for ListGuard<'_> {
 }
 
 impl RemoteOffer {
+    pub(super) fn detached(inner: Arc<Inner>, clip: u32) -> Self {
+        Self { inner, clip, items: Arc::default(), image_size: None }
+    }
     pub fn clip(&self) -> u32 {
         self.clip
     }

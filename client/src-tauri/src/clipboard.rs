@@ -672,6 +672,10 @@ impl ClipSync {
 }
 
 impl airhand_link::controller::ClipboardSync for ClipSync {
+    fn local_disk(&self) -> Option<std::sync::Arc<dyn airhand_link::files::disk::Disk>> {
+        crate::host::disk::mount(false)
+    }
+
     fn poll(&mut self) -> Option<Clip> {
         ClipSync::poll(self)
     }

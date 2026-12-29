@@ -28,6 +28,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 const CREDIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(super) struct Local {
+    pub(super) transfer: Option<Arc<Offer>>,
     next_clip: u32,
     offers: VecDeque<Arc<Offer>>,
     last_fetch: Option<u32>,
@@ -39,6 +40,7 @@ pub(super) struct Local {
 impl Default for Local {
     fn default() -> Self {
         Self {
+            transfer: None,
             next_clip: 0,
             offers: VecDeque::new(),
             last_fetch: None,
@@ -115,6 +117,21 @@ pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>, png: bool) 
     Some(clip)
 }
 
+pub(super) fn prepare(inner: &Inner, provider: Arc<dyn Provider>) -> u32 {
+    let items = provider.items();
+    let mut l = inner.local.lock().unwrap();
+    l.next_clip = l.next_clip.wrapping_add(1).max(1);
+    l.transfer = Some(Arc::new(Offer {
+        clip: l.next_clip, provider, items, relay_ok: OnceLock::new(), trees: Mutex::default(),
+    }));
+    l.next_clip
+}
+
+pub(super) fn release(inner: &Inner, clip: u32) {
+    let mut l = inner.local.lock().unwrap();
+    if l.transfer.as_ref().is_some_and(|o| o.clip == clip) { l.transfer = None; }
+}
+
 fn encoded_len(items: &[FileEntry]) -> usize {
     items
         .iter()
@@ -138,6 +155,7 @@ fn find_in_local(
     let offer = l
         .offers
         .iter()
+        .chain(l.transfer.iter())
         .find(|o| o.clip == clip)
         .ok_or(FileError::Expired)?;
     if !offer
@@ -384,6 +402,7 @@ pub(super) fn close(inner: &Inner) {
     }
     l.list_permits.close();
     l.offers.clear();
+    l.transfer = None;
 }
 
 #[derive(Debug)]

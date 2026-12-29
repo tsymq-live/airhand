@@ -187,14 +187,10 @@ export function NewTabView() {
     void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), rowSessionOpts(row));
   };
 
-  const connectRowPorts = (row: UnifiedDevice) => {
+  const connectRowTool = (row: UnifiedDevice, tool: "files" | "ports") => {
     if (!row.code) return;
     store.patchDraft({ pairing: "", error: null });
-    void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), rowSessionOpts(row))
-      .then(() => {
-        const session = store.get().sessions.find((item) => isDesktop(item) && item.code === row.code);
-        if (session && isDesktop(session) && !session.application) session.showPortMapping();
-      });
+    void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), tool });
   };
 
   const connectRowViewOnly = (row: UnifiedDevice) => {
@@ -546,8 +542,8 @@ export function NewTabView() {
                     connectingTerminal={busy && draft.mode === "terminal" && code === row.code}
                     onlineServer={online}
                     onConnect={() => connectRow(row)}
-                    onFiles={() => connectRow(row)}
-                    onPorts={api.kind === "desktop" ? () => connectRowPorts(row) : undefined}
+                    onFiles={() => connectRowTool(row, "files")}
+                    onPorts={api.kind === "desktop" ? () => connectRowTool(row, "ports") : undefined}
                     onViewOnly={() => connectRowViewOnly(row)}
                     onApp={() => connectRowApp(row)}
                     onTerminal={() => connectRowTerminal(row)}

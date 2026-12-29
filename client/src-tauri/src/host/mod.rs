@@ -33,6 +33,7 @@ pub(crate) mod unlock;
 pub mod usbip;
 #[cfg(windows)]
 mod user_process;
+pub(crate) mod disk;
 pub mod virtual_display;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;

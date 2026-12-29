@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "remote",
   "description": "独立远程控制窗口的权限（无边框窗口：拖动、最小化、最大化、全屏、关闭由界面处理）",
-  "windows": ["remote"],
+  "windows": ["remote", "session-tool-*"],
   "permissions": [
     "core:default",
     "core:window:allow-is-fullscreen",

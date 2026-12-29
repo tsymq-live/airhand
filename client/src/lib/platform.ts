@@ -13,6 +13,7 @@ export const WINDOW_ROLE: WindowRole =
     ? "remote"
     : "main";
 
+export const SESSION_TOOL = (globalThis as { __AIRHAND_TOOL__?: "files" | "ports" }).__AIRHAND_TOOL__;
 export const IS_REMOTE_WINDOW = WINDOW_ROLE === "remote";
 
 export const NATIVE_WINDOW_BUTTONS = api.frame !== null && OS === "mac";

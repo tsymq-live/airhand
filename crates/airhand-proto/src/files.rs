@@ -86,6 +86,30 @@ impl FileEntry {
     }
 }
 
+/// Paths are relative to the session's authorized directory. Bytes use the file lane.
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum DiskOp {
+    #[n(0)] List { #[n(0)] path: Vec<String> },
+    #[n(1)] Mkdir { #[n(0)] path: Vec<String> },
+    #[n(2)] Remove { #[n(0)] path: Vec<String>, #[n(1)] expected: FileEntry },
+    #[n(3)] Prepare { #[n(0)] path: Vec<String>, #[n(1)] expected: FileEntry },
+    #[n(4)] Receive { #[n(0)] path: Vec<String>, #[n(1)] entry: FileEntry, #[n(2)] clip: u32 },
+    #[n(5)] Status { #[n(0)] clip: u32 },
+    #[n(6)] Pause { #[n(0)] clip: u32, #[n(1)] paused: bool },
+    #[n(7)] Cancel { #[n(0)] clip: u32 },
+    #[n(8)] Release { #[n(0)] clip: u32 },
+}
+
+#[derive(Encode, Decode, Serialize, Debug, Clone, PartialEq, Eq, Default)]
+pub struct DiskReply {
+    #[n(0)] pub entries: Vec<FileEntry>,
+    #[n(1)] pub clip: u32,
+    #[n(2)] pub bytes: u64,
+    #[n(3)] pub finished: bool,
+    #[n(4)] pub error: Option<FileError>,
+}
+
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
 pub enum FileMsg {
     #[n(0)]
@@ -167,12 +191,16 @@ pub enum FileMsg {
         #[n(1)]
         size: u64,
     },
+    #[n(9)]
+    Disk { #[n(0)] req: u32, #[n(1)] action: DiskOp },
+    #[n(10)]
+    DiskResult { #[n(0)] req: u32, #[n(1)] reply: DiskReply },
 }
 
 impl FileMsg {
     pub fn lane(&self) -> SessionLane {
         match self {
-            FileMsg::Offer { .. } | FileMsg::ImageOffer { .. } | FileMsg::Listing { .. } => {
+            FileMsg::Disk { .. } | FileMsg::DiskResult { .. } | FileMsg::Offer { .. } | FileMsg::ImageOffer { .. } | FileMsg::Listing { .. } => {
                 SessionLane::Bulk
             }
             FileMsg::Ready { .. }
@@ -335,7 +363,7 @@ mod tests {
             assert_eq!(back, m);
             let lane = m.lane();
             match m {
-                FileMsg::Offer { .. } | FileMsg::ImageOffer { .. } | FileMsg::Listing { .. } => {
+                FileMsg::Disk { .. } | FileMsg::DiskResult { .. } | FileMsg::Offer { .. } | FileMsg::ImageOffer { .. } | FileMsg::Listing { .. } => {
                     assert_eq!(lane, SessionLane::Bulk)
                 }
                 _ => assert_eq!(lane, SessionLane::Control),

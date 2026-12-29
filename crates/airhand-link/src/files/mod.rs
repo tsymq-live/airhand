@@ -1,3 +1,4 @@
+pub mod disk;
 mod fetch;
 mod image;
 mod local;
@@ -65,6 +66,7 @@ pub(crate) struct Inner {
     limit: Option<u64>,
     peer: Box<dyn Peer>,
     rt: tokio::runtime::Handle,
+    disk: disk::State,
     local: Mutex<serve::Local>,
     remote: Mutex<fetch::Remote>,
     remote_rev: watch::Sender<u64>,
@@ -95,6 +97,7 @@ impl Files {
             limit,
             peer: Box::new(peer),
             rt: tokio::runtime::Handle::current(),
+            disk: disk::State::default(),
             local: Mutex::default(),
             remote: Mutex::default(),
             remote_rev: watch::Sender::new(0),
@@ -165,6 +168,8 @@ impl Files {
             return None;
         }
         match msg {
+            FileMsg::Disk { req, action } => self.handle_disk(req, action),
+            FileMsg::DiskResult { req, reply } => self.0.disk.reply(req, reply),
             FileMsg::Offer { clip, items } => {
                 return Some(fetch::offered(&self.0, clip, items));
             }
@@ -226,6 +231,7 @@ impl Files {
         self.0.outbound.lock().unwrap().clear();
         self.0.outbound_wake.notify_one();
         self.0.sender_task.lock().unwrap().take();
+        self.0.disk.close();
         serve::close(&self.0);
         fetch::close(&self.0);
         self.0.pending.send_replace(None);

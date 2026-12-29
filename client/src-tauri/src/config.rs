@@ -1970,6 +1970,7 @@ fn parse_security(doc: &DocumentMut) -> StoredSecurityConfig {
         _ => airhand_link::direct::HostRoute::Auto,
     };
     s.disable_usb_input = t.get("disable_usb_input").and_then(Item::as_bool).unwrap_or(false);
+    s.allow_file_management = t.get("allow_file_management").and_then(Item::as_bool).unwrap_or(false);
     if let Some(v) = t.get("allow_clipboard_sync").and_then(Item::as_bool) {
         s.allow_clipboard_sync = v;
     }
@@ -2047,6 +2048,7 @@ fn write_security_in_doc(doc: &mut DocumentMut, clean: &StoredSecurityConfig) ->
         airhand_link::direct::HostRoute::RelayOnly => "relayOnly",
     });
     t["disable_usb_input"] = toml_edit::value(clean.disable_usb_input);
+    t["allow_file_management"] = toml_edit::value(clean.allow_file_management);
     t["allow_clipboard_sync"] = toml_edit::value(clean.allow_clipboard_sync);
     t["dnd_enabled"] = toml_edit::value(clean.dnd_enabled);
     t["dnd_start"] = toml_edit::value(&clean.dnd_start);
@@ -3850,6 +3852,7 @@ mod tests {
             force_view_only: false,
             remember_wayland: false,
             native_wlr: false,
+            allow_file_management: false,
             allow_clipboard_sync: false,
             dnd_enabled: true,
             dnd_start: "23:15".into(),

@@ -384,14 +384,10 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
                   key={row.key} row={row} session={row.code ? openSessions.get(row.code) : undefined}
                   groups={groups} disabled={busy || !onlineServer} editing={editingRowKey === row.key} menuOpen={menuRowKey === row.key}
                   onConnect={() => row.code && void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), rowSessionOpts(row))}
-                  onFiles={() => { setMenuRowKey(null); if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), rowSessionOpts(row)); }}
+                  onFiles={() => { setMenuRowKey(null); if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), tool: "files" }); }}
                   onPorts={api.kind === "desktop" ? () => {
                     setMenuRowKey(null);
-                    if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), rowSessionOpts(row))
-                      .then(() => {
-                        const session = store.get().sessions.find((item) => isDesktop(item) && item.code === row.code);
-                        if (session && isDesktop(session) && !session.application) session.showPortMapping();
-                      });
+                    if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), tool: "ports" });
                   } : undefined}
                   onViewOnly={() => { setMenuRowKey(null); if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), viewOnly: true }); }}
                   onApp={() => { setMenuRowKey(null); if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), application: true }); }}

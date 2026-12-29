@@ -108,6 +108,22 @@ export class LocalFiles {
     return roots.size > 0 ? new LocalFiles(roots) : null;
   }
 
+  async selection(path: string[], names: string[]): Promise<LocalFiles> {
+    const selected = new Map<string, Node>();
+    for (const name of names) {
+      const node = await this.node([...path, name]);
+      if (!node) throw "notFound";
+      selected.set(name, node);
+    }
+    return new LocalFiles(selected);
+  }
+
+  excluding(names: Iterable<string>): LocalFiles | null {
+    const roots = new Map(this.roots);
+    for (const name of names) roots.delete(name);
+    return roots.size ? new LocalFiles(roots) : null;
+  }
+
   items(): FileEntry[] {
     return [...this.roots.values()].map(entryOf);
   }
@@ -174,7 +190,7 @@ interface Wanted {
 
 let nextFile = 1;
 
-async function plan(api: Backend, sid: number, clip: number, items: FileEntry[]): Promise<Wanted[]> {
+async function plan(api: Backend, sid: number, clip: number, items: FileEntry[], checkpoint?: () => Promise<void>): Promise<Wanted[]> {
   const out: Wanted[] = [];
   const seen = new Set<string>();
   const push = (w: Wanted) => {
@@ -193,6 +209,7 @@ async function plan(api: Backend, sid: number, clip: number, items: FileEntry[])
       continue;
     }
     push({ path: rootPath, kind: "dir", size: 0, mtime: null });
+    await checkpoint?.();
     for (const e of await api.remoteList(sid, clip, rootPath, true)) {
       if (e.kind !== "file" && e.kind !== "dir") continue;
       const rel = sanitizePath(e.path);
@@ -215,15 +232,18 @@ async function fetchFile(
   w: Wanted,
   sink: (chunk: Uint8Array) => Promise<void>,
   progress: (n: number) => void,
+  checkpoint?: () => Promise<void>,
 ) {
   const file = nextFile++;
   try {
     let offset = 0;
     while (offset < w.size) {
+      await checkpoint?.();
       const need = Math.min(CHUNK, w.size - offset);
       const chunk = await api.remoteRead(sid, clip, file, w.path, w.size, w.mtime, offset, need);
       if (chunk.length === 0) throw "io";
       if (chunk.length > need) throw "changed";
+      await checkpoint?.();
       await sink(chunk);
       offset += chunk.length;
       progress(chunk.length);
@@ -244,8 +264,12 @@ export async function download(
   clip: number,
   items: FileEntry[],
   progress: (done: number, total: number) => void,
+  checkpoint?: () => Promise<void>,
 ): Promise<boolean> {
-  const wanted = await plan(api, sid, clip, items);
+  const wanted = await plan(api, sid, clip, items, checkpoint);
+  await checkpoint?.();
+  // Keep full paths for reads, but save relative to the directory being viewed.
+  const parentDepth = (items[0]?.path.length ?? 1) - 1;
   const total = wanted.reduce((n, w) => n + w.size, 0);
   let done = 0;
   const step = (n: number) => progress((done += n), total);
@@ -255,7 +279,8 @@ export async function download(
   const writeHandle = async (handle: FileSystemFileHandle, want: Wanted) => {
     const w = await handle.createWritable();
     try {
-      await fetchFile(api, sid, clip, want, (c) => w.write(c as unknown as BufferSource), step);
+      await fetchFile(api, sid, clip, want, (c) => w.write(c as unknown as BufferSource), step, checkpoint);
+      await checkpoint?.();
       await w.close();
     } catch (e) {
       await w.abort().catch(() => {});
@@ -287,14 +312,16 @@ export async function download(
       }
     }
   }
+  await checkpoint?.();
   if (pickedFile && single) {
     await writeHandle(pickedFile, single);
     return true;
   }
   if (pickedDir) {
     for (const want of wanted) {
+      await checkpoint?.();
       let dir = pickedDir;
-      for (const part of want.path.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
+      for (const part of want.path.slice(parentDepth, -1)) dir = await dir.getDirectoryHandle(part, { create: true });
       const name = want.path[want.path.length - 1];
       if (want.kind === "dir") await dir.getDirectoryHandle(name, { create: true });
       else await writeHandle(await dir.getFileHandle(name, { create: true }), want);
@@ -304,22 +331,23 @@ export async function download(
   if (total > MAX_IN_MEMORY) throw "tooLarge";
   if (single) {
     const parts: Uint8Array[] = [];
-    await fetchFile(api, sid, clip, single, async (c) => void parts.push(c), step);
+    await fetchFile(api, sid, clip, single, async (c) => void parts.push(c), step, checkpoint);
     save(new Blob(parts as BlobPart[]), single.path[single.path.length - 1]);
     return true;
   }
   const zip = new ZipWriter();
   for (const want of wanted) {
-    const name = want.path.join("/");
+    await checkpoint?.();
+    const name = want.path.slice(parentDepth).join("/");
     if (want.kind === "dir") {
       zip.dir(name);
       continue;
     }
     const parts: Uint8Array[] = [];
-    await fetchFile(api, sid, clip, want, async (c) => void parts.push(c), step);
+    await fetchFile(api, sid, clip, want, async (c) => void parts.push(c), step, checkpoint);
     zip.file(name, parts, want.mtime);
   }
-  const rawFirst = items[0]?.path[0] ?? "";
+  const rawFirst = items[0]?.path.at(-1) ?? "";
   const first = validName(rawFirst) ? rawFirst : "airhand-plus-files";
   save(zip.finish(), `${items.length === 1 && validName(rawFirst) ? first : "airhand-plus-files"}.zip`);
   return true;

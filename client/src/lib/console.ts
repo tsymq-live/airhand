@@ -585,6 +585,24 @@ export class ConsoleLink {
     }
   }
 
+  async disk(sid:number, remote:boolean, action:import("./api").DiskOp) {
+    const reply = await this.call<import("./api").DiskReply>("disk", {sid,remote,action});
+    if (reply.error) throw reply.error;
+    return reply;
+  }
+
+  async preparePicked(sid:number, files:LocalFiles) {
+    const entry = {sid, files, activeReads:0, expired:false};
+    this.local.push(entry);
+    this.pruneLocal();
+    try {
+      return await this.call<number>("preparePicked", {sid,entry:files.items()[0]});
+    } catch (error) {
+      this.local = this.local.filter(x=>x!==entry);
+      throw error;
+    }
+  }
+
   async offerFiles(sid: number, files: LocalFiles): Promise<void> {
     const entry: OfferedFiles = { sid, files, activeReads: 0, expired: false };
     this.local.push(entry);

@@ -1,13 +1,16 @@
+import { ActionConfirm } from "./ActionConfirm";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { OS } from "../lib/platform";
 import { AnnotationPanel, AnnotationToggle } from "./Annotation";
 import {
   type FormEvent, type ReactNode, useCallback, useEffect,
-  useId,
+  useId, useMemo,
   useRef, useState, useSyncExternalStore,
 } from "react";
 import { MAX_VIRTUAL_SESSIONS_PER_HOST, fmtCode, openSession, openVirtualScreen, switchDesktopMode, toggleFullscreen } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform, type PortMappingRule } from "../lib/api";
 import { isMutableNoticeKind } from "../lib/device-prefs";
+import { FileWorkspace } from "./FileWorkspace";
 import { LocalFiles } from "../lib/files";
 import { gamepads } from "../lib/gamepad";
 import { type MsgKey, t, useT } from "../lib/i18n";
@@ -98,15 +101,33 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const [toastHovered, setToastHovered] = useState(false);
   const [dropping, setDropping] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
-  const [portsOpen, setPortsOpen] = useState(s.portMappingOpen);
   const [pendingFiles, setPendingFiles] = useState<LocalFiles | null>(null);
-  const [pendingNames, setPendingNames] = useState<string[]>([]);
+  const selectedItems = useMemo(() => pendingFiles?.items() ?? [], [pendingFiles]);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState(false);
+  const stageFiles = (files: LocalFiles | null) => {
+    setPendingFiles(files);
+    setSendError(false);
+  };
+  const sendSelection = async () => {
+    if (!pendingFiles || sending || s.sid === null || !s.clipboardSync || s.viewOnly) return;
+    setSending(true);
+    setSendError(false);
+    try {
+      await api.offerFiles(s.sid, pendingFiles);
+      stageFiles(null);
+      setToast(t("files.shared"));
+    } catch {
+      setSendError(true);
+    } finally {
+      setSending(false);
+    }
+  };
   const filePicker = useRef<HTMLInputElement>(null);
   const folderPicker = useRef<HTMLInputElement>(null);
   const stagePickedFiles = (files: FileList | null) => {
     if (!files?.length) return;
-    setPendingFiles(LocalFiles.fromFileList(files));
-    setPendingNames(Array.from(files, (file) => file.webkitRelativePath || file.name));
+    stageFiles(LocalFiles.fromFileList(files));
   };
   const closeMenu = useCallback(() => { setMenu(null); s.focus(); }, [s]);
   const toggleMenu = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
@@ -115,8 +136,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
   useEffect(() => {
     if (!liveState) setDropping(false);
   }, [liveState]);
-  useEffect(() => { setPortsOpen(s.portMappingOpen); }, [s, s.portMappingOpen]);
-  useEffect(() => { if (!liveState && s.portMappingOpen) s.setPortMappingOpen(false); }, [s, liveState, s.portMappingOpen]);
   useEffect(() => {
     if (!dropping) return;
     const clear = () => setDropping(false);
@@ -179,6 +198,90 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const audioWarn = audioPlaybackWarn || s.hostMuteFailed;
   const hostLabel = s.application ? `${s.appWindow?.title ?? t("connect.application")} · ${title}` : title;
 
+  const openTool = (tool: "files" | "ports") => {
+    closeMenu();
+    void openSession(s.code, s.settings, { tool, hostKey: s.hostKey, resume: s.resumeToken, name: s.hostName, os: s.hostOs });
+  };
+  const filePanel = filesOpen && (
+    <section className={`file-transfer-panel ${dropping ? "is-dropping" : ""}`} aria-label={t("files.title")}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault(); e.stopPropagation();
+        const accept = s.clipboardSync && !sending;
+        e.dataTransfer.dropEffect = accept ? "copy" : "none";
+        setDropping(accept);
+      }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}
+      onDrop={(e) => {
+        e.preventDefault(); e.stopPropagation(); setDropping(false);
+        if (!s.clipboardSync || sending) return;
+        const files = LocalFiles.fromDataTransfer(e.dataTransfer);
+        if (files) stageFiles(files);
+      }}>
+      <header className="file-transfer-head">
+        <div><strong>{t("files.title")}</strong><span>{t(s.clipboardSync ? "files.hint" : "files.disabled")}</span></div>
+        <button type="button" className="icon-btn" aria-label={t("session.close")} onClick={() => setFilesOpen(false)}><IconClose size={16} /></button>
+      </header>
+      <input ref={filePicker} type="file" multiple hidden onChange={(e) => { stagePickedFiles(e.currentTarget.files); e.currentTarget.value = ""; }} />
+      <input ref={folderPicker} type="file" multiple hidden onChange={(e) => { stagePickedFiles(e.currentTarget.files); e.currentTarget.value = ""; }} />
+      <fieldset disabled={!s.clipboardSync} className="file-transfer-columns">
+        <div className="file-transfer-card">
+          <div className="file-transfer-card-title">{t("files.send")}</div>
+          {pendingFiles ? <div className="file-transfer-selection">
+            <div className="file-transfer-remote-list">
+              {selectedItems.map(item => <div className="file-transfer-row" key={item.path[0]}>
+                <FileTypeIcon name={item.path.at(-1) ?? ""} folder={item.kind === "dir"} /><span title={item.path[0]}>{item.path[0]}</span>
+                <small>{item.kind === "dir" ? t("files.folder") : formatFileSize(item.size)}</small>
+                <button type="button" className="icon-btn" disabled={sending} aria-label={t("common.delete") + " " + item.path[0]}
+                  onClick={() => stageFiles(pendingFiles.excluding([item.path[0]]))}><IconTrash size={15} /></button>
+              </div>)}
+            </div>
+            {sendError && <div className="ports-error" role="alert">{t("files.failed")}</div>}
+            <div className="file-transfer-actions">
+              <button type="button" className="secondary-btn small" disabled={sending} onClick={() => stageFiles(null)}>{t("files.clear")}</button>
+              <button type="button" className="primary-btn small" disabled={sending} onClick={() => void sendSelection()}>
+                {sending ? t("files.sending") : t("files.sendNow") + " (" + selectedItems.length + ")"}
+              </button>
+            </div>
+          </div> : <button type="button" className="file-transfer-choose" onClick={() => filePicker.current?.click()}>
+            <IconFileTransfer size={26} /><span>{t("files.drop")}</span>
+          </button>}
+          {!pendingFiles && <button type="button" className="file-transfer-folder-btn" onClick={() => { folderPicker.current?.setAttribute("webkitdirectory", ""); folderPicker.current?.click(); }}>{t("files.chooseFolder")}</button>}
+          <p className="file-transfer-note">{t("files.sendNote")}</p>
+        </div>
+        <div className="file-transfer-card">
+          <div className="file-transfer-card-title">{t("files.receive")}{s.remoteFiles && <small> · {s.remoteFiles.items.length} {t("files.items")}</small>}</div>
+          {s.download && <div className="transfer-progress" role="status">
+            <progress max={s.download.total || 1} value={s.download.total ? s.download.done : undefined} />
+            {formatFileSize(s.download.done)} / {formatFileSize(s.download.total)}
+          </div>}
+          {s.remoteFiles ? <>
+            <div className="file-transfer-remote-list">{s.remoteFiles.items.map((item, index) => <div className="file-transfer-row" key={`${item.path.join("/")}-${index}`}>
+              <FileTypeIcon name={item.path.at(-1) ?? ""} folder={item.kind === "dir"} /><span title={item.path.join("/")}>{item.path.join("/")}</span>
+              <small>{item.kind === "dir" ? t("files.folder") : formatFileSize(item.size)}</small>
+            </div>)}</div>
+            <div className="file-transfer-actions">
+              <button type="button" className="primary-btn small" disabled={s.download !== null} onClick={() => void s.downloadRemoteFiles()}>
+                {s.download ? t("session.downloading", { pct: s.download.total > 0 ? Math.floor(s.download.done * 100 / s.download.total) : 0 }) : t("session.download")}
+              </button>
+              <button type="button" className="secondary-btn small" disabled={s.download !== null} onClick={() => s.dismissRemoteFiles()}>{t("common.cancel")}</button>
+            </div>
+          </> : <div className="file-transfer-empty">{t("files.receiveEmpty")}</div>}
+        </div>
+      </fieldset>
+    </section>
+  );
+
+  if (s.tool) {
+    return <div className="session-tool">
+      {!live ? <SessionStatusOverlay s={s} /> : s.tool === "ports"
+        ? <PortMappingPanel key={s.sid} s={s} onClose={() => { s.dispose(); void api.frame?.destroy(); }} />
+        : <FileWorkspace key={s.sid} s={s} title={title} />}
+      {s.toastNotice && <div className="notice-toast">{noticeText(s.toastNotice.notice, s.hostPlatform)}</div>}
+      {toast && <div className="toast">{toast}</div>}
+    </div>;
+  }
+
   return (
     <div className={`session-view ${immersive ? "immersive" : ""}`}>
       <SessionToolbar fullscreen={immersive} compact={compact && live}>
@@ -212,9 +315,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </button>
           )}
           {live && !s.application && api.kind === "desktop" && (
-            <button type="button" className={`tb-btn${portsOpen ? " on" : ""}`} title={t("devices.ports")}
-              aria-label={t("devices.ports")} aria-expanded={portsOpen}
-              onClick={() => { s.setPortMappingOpen(!portsOpen); closeMenu(); }}>
+            <button type="button" className="tb-btn" disabled={s.viewOnly} title={t("devices.ports")}
+              aria-label={t("devices.ports")}
+              onClick={() => openTool("ports")}>
               <IconPortMapping size={16} /><span>{t("devices.ports")}</span>
             </button>
           )}
@@ -222,8 +325,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
           {live && !s.application && (
             <button type="button" className={`tb-btn${filesOpen ? " on" : ""}`} title={t("devices.files")}
               aria-label={t("devices.files")} aria-expanded={filesOpen}
-              disabled={!s.clipboardSync || s.viewOnly}
-              onClick={() => { setFilesOpen((open) => !open); closeMenu(); }}>
+              disabled={(!api.remoteWindow && !s.clipboardSync) || s.viewOnly}
+              onClick={() => { if (api.remoteWindow) openTool("files"); else { setFilesOpen((open) => !open); closeMenu(); } }}>
               <IconFileTransfer size={16} /><span>{t("devices.files")}</span>
             </button>
           )}
@@ -481,53 +584,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
         }}
       >
-        {filesOpen && live && !s.application && (
-          <section className="file-transfer-panel" aria-label={t("files.title")}>
-            <header className="file-transfer-head">
-              <div><strong>{t("files.title")}</strong><span>{t("files.hint")}</span></div>
-              <button type="button" className="icon-btn" aria-label={t("session.close")} onClick={() => setFilesOpen(false)}><IconClose size={16} /></button>
-            </header>
-            <input ref={filePicker} type="file" multiple hidden onChange={(e) => { stagePickedFiles(e.currentTarget.files); e.currentTarget.value = ""; }} />
-            <input ref={folderPicker} type="file" multiple hidden onChange={(e) => { stagePickedFiles(e.currentTarget.files); e.currentTarget.value = ""; }} />
-            <div className="file-transfer-columns">
-              <div className="file-transfer-card">
-                <div className="file-transfer-card-title">{t("files.send")}</div>
-                {pendingFiles ? <div className="file-transfer-selection">
-                  <div className="file-transfer-names">{pendingNames.slice(0, 5).join("、")}{pendingNames.length > 5 ? ` … +${pendingNames.length - 5}` : ""}</div>
-                  <div className="file-transfer-actions">
-                    <button type="button" className="secondary-btn small" onClick={() => filePicker.current?.click()}>{t("files.choose")}</button>
-                    <button type="button" className="secondary-btn small" onClick={() => { folderPicker.current?.setAttribute("webkitdirectory", ""); folderPicker.current?.click(); }}>{t("files.chooseFolder")}</button>
-                    <button type="button" className="primary-btn small" onClick={() => {
-                      if (s.offerFiles(pendingFiles)) {
-                        setPendingFiles(null); setPendingNames([]); setToast(t("session.filesOffered"));
-                      }
-                    }}>{t("files.sendNow")}</button>
-                  </div>
-                </div> : <button type="button" className="file-transfer-choose" onClick={() => filePicker.current?.click()}>
-                  <IconFileTransfer size={18} /><span>{t("files.chooseHint")}</span>
-                </button>}
-                {!pendingFiles && <button type="button" className="file-transfer-folder-btn" onClick={() => { folderPicker.current?.setAttribute("webkitdirectory", ""); folderPicker.current?.click(); }}>{t("files.chooseFolder")}</button>}
-                <p className="file-transfer-note">{t("files.sendNote")}</p>
-              </div>
-              <div className="file-transfer-card">
-                <div className="file-transfer-card-title">{t("files.receive")}</div>
-                {s.remoteFiles ? <>
-                  <div className="file-transfer-remote-list">{s.remoteFiles.items.map((item, index) => <div className="file-transfer-row" key={`${item.path.join("/")}-${index}`}>
-                    <IconFileTransfer size={15} /><span title={item.path.join("/")}>{item.path.join("/")}</span>
-                    <small>{item.kind === "dir" ? t("files.folder") : formatFileSize(item.size)}</small>
-                  </div>)}</div>
-                  <div className="file-transfer-actions">
-                    <button type="button" className="primary-btn small" disabled={s.download !== null} onClick={() => void s.downloadRemoteFiles()}>
-                      {s.download ? t("session.downloading", { pct: s.download.total > 0 ? Math.floor(s.download.done * 100 / s.download.total) : 0 }) : t("session.download")}
-                    </button>
-                    <button type="button" className="secondary-btn small" disabled={s.download !== null} onClick={() => s.dismissRemoteFiles()}>{t("common.cancel")}</button>
-                  </div>
-                </> : <div className="file-transfer-empty">{t("files.receiveEmpty")}</div>}
-              </div>
-            </div>
-          </section>
-        )}
-        {api.kind === "desktop" && !s.application && <PortMappingPanel s={s} open={portsOpen && live} onClose={() => s.setPortMappingOpen(false)} />}
+        {filesOpen && live && !s.application && filePanel}
         {detached && <div className="detached-dock">
           <button onClick={() => s.focusPopout(s.shown[0])}>{t("session.inWindow")}</button>
           <button onClick={() => s.dockDisplay(s.shown[0])}><IconPopIn size={16}/>{t("session.popIn")}</button>
@@ -601,25 +658,38 @@ export function SessionView({ s }: { s: RemoteSession }) {
   );
 }
 
-function PortMappingPanel({ s, open, onClose }: { s: RemoteSession; open: boolean; onClose: () => void }) {
+function PortMappingPanel({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const t = useT();
   const [rules, setRules] = useState<PortMappingRule[]>([]);
+  const [stopped, setStopped] = useState(new Set<string>());
   const [adding, setAdding] = useState(false);
+  const [deleteRule,setDeleteRule]=useState<PortMappingRule|null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState({ name: "", localPort: "", targetAddress: "", targetPort: "", protocol: "tcp" as "tcp" | "udp" });
-  const lastSid = useRef<number | null>(null);
-  const requestAdd = () => { setAdding(true); setError(null); };
+  useEffect(() => api.frame?.onCloseRequested(() => {
+    if (busy) return false;
+    if (!rules.length) {
+      s.dispose();
+      return true;
+    }
+    setDeleteRule(null);setConfirmClose(true);
+    return false;
+  }), [busy, rules.length, s]);
 
   useEffect(() => {
-    if (lastSid.current === s.sid) return;
-    lastSid.current = s.sid;
-    setRules([]);
-    setAdding(false);
-    setConfirmClose(false);
-    setError(null);
-  }, [s.sid]);
+    const escape = (e: KeyboardEvent) => {
+      if (busy || e.key !== "Escape" || e.isComposing) return;
+      if (confirmClose) setConfirmClose(false);
+      else if (adding) setAdding(false);
+      setError(null);
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [adding, busy, confirmClose]);
+
+  const requestAdd = () => { setAdding(true); setError(null); };
 
   const saveRule = async (event: FormEvent) => {
     event.preventDefault();
@@ -631,9 +701,21 @@ function PortMappingPanel({ s, open, onClose }: { s: RemoteSession; open: boolea
       setError(t("ports.invalid"));
       return;
     }
+    if (rules.some(r => r.localPort === localPort && r.protocol === draft.protocol)) {
+      setError(t("ports.duplicate"));
+      return;
+    }
+    const host = draft.targetAddress.trim().replace(/^\[(.+)\]$/, "$1");
+    try {
+      if (/[\s/\\?#@%[\]]/.test(host) || new TextEncoder().encode(host).length > 255) throw new Error();
+      if (host.includes(":")) new URL("http://[" + host + "]/");
+    } catch {
+      setError(t("ports.addressError"));
+      return;
+    }
     const rule: PortMappingRule = {
       id: crypto.randomUUID(), name: draft.name.trim(), localPort,
-      targetAddress: draft.targetAddress.trim(), targetPort, protocol: draft.protocol,
+      targetAddress: host, targetPort, protocol: draft.protocol,
     };
     setBusy(true); setError(null);
     try {
@@ -646,13 +728,20 @@ function PortMappingPanel({ s, open, onClose }: { s: RemoteSession; open: boolea
     } finally { setBusy(false); }
   };
 
-  const removeRule = async (rule: PortMappingRule) => {
+  const changeRule = async (rule: PortMappingRule, action: "start" | "stop" | "delete") => {
     if (s.sid === null) return;
     setBusy(true); setError(null);
     try {
-      await api.command({ cmd: "portMappingRemove", sid: s.sid, id: rule.id });
-      setRules((current) => current.filter((item) => item.id !== rule.id));
-    } catch { setError(t("ports.operationFailed")); }
+      if (action === "start") await api.command({ cmd: "portMappingAdd", sid: s.sid, rule });
+      else if (!stopped.has(rule.id)) await api.command({ cmd: "portMappingRemove", sid: s.sid, id: rule.id });
+      setStopped(previous => {
+        const next = new Set(previous);
+        if (action === "stop") next.add(rule.id);
+        else next.delete(rule.id);
+        return next;
+      });
+      if (action === "delete") setRules(current => current.filter(item => item.id !== rule.id));
+    } catch { setError(t(action === "start" ? "ports.bindFailed" : "ports.operationFailed")); }
     finally { setBusy(false); }
   };
 
@@ -666,46 +755,59 @@ function PortMappingPanel({ s, open, onClose }: { s: RemoteSession; open: boolea
     finally { setBusy(false); }
   };
 
-  if (!open || s.sid === null) return null;
+  if (s.sid === null) return null;
   return (
     <div className="ports-backdrop" role="presentation">
-      <section className="ports-window" role="dialog" aria-modal="true" aria-labelledby="ports-title">
+      <section inert={adding || confirmClose} className="ports-window" role="dialog" aria-modal="true" aria-labelledby="ports-title">
         <header className="ports-window-head"><div><h2 id="ports-title">{t("devices.ports")}</h2><strong>{s.hostName || s.code}</strong><span className="ports-connected"><i />{t("ports.connected")}</span></div>
-          <button className="icon-btn" type="button" aria-label={t("session.close")} onClick={() => rules.length ? setConfirmClose(true) : onClose()}><IconClose size={17} /></button>
         </header>
         <section className="ports-table-card">
-          <header className="ports-table-head"><strong>{t("ports.list")}</strong></header>
+          <header className="ports-table-head">
+            <strong>{t("ports.list")} · {rules.length}</strong>
+            <button type="button" className="primary-btn small" disabled={busy} onClick={requestAdd}><IconPlus size={15} />{t("ports.addTitle")}</button>
+          </header>
           <div className="ports-table-wrap">
-            <div className="ports-table-row ports-table-labels"><span>{t("ports.name")}</span><span>{t("ports.localPort")}</span><span>{t("ports.target")}</span><span>{t("ports.targetPort")}</span><span>{t("ports.status")}</span><span>{t("ports.actions")}</span></div>
-            {rules.length ? rules.map((rule) => <div className="ports-table-row" key={rule.id}>
-              <span className="ports-name"><b>{rule.name}</b><small>{rule.protocol.toUpperCase()}</small></span>
-              <span className="mono">127.0.0.1:{rule.localPort}</span>
-              <span title={rule.targetAddress}>{rule.targetAddress}</span>
-              <span className="mono">{rule.targetPort}</span>
-              <span className="ports-status"><i /><span>{t("ports.active")}</span></span>
-              <span><button className="ports-delete" type="button" disabled={busy} title={t("common.delete")} aria-label={t("common.delete")} onClick={() => void removeRule(rule)}><IconTrash size={14} /><span>{t("common.delete")}</span></button></span>
-            </div>) : <div className="ports-empty"><IconPortMapping size={42} /><span>{t("ports.empty")}</span><button type="button" className="secondary-btn" onClick={requestAdd}>{t("ports.add")}</button></div>}
+            {rules.length > 0 && <div className="ports-table-row ports-table-labels">
+              <span>{t("ports.name")}</span><span>{t("ports.endpoint")}</span><span>{t("ports.destination")}</span>
+              <span>{t("ports.status")}</span><span>{t("ports.actions")}</span>
+            </div>}
+            {rules.length ? rules.map(rule => {
+              const off = stopped.has(rule.id);
+              const target = (rule.targetAddress.includes(":") ? "[" + rule.targetAddress + "]" : rule.targetAddress) + ":" + rule.targetPort;
+              return <div className="ports-table-row" key={rule.id}>
+                <span className="ports-name"><b title={rule.name}>{rule.name}</b><small>{rule.protocol.toUpperCase()}</small></span>
+                <span className="mono">127.0.0.1:{rule.localPort}</span>
+                <span className="mono" title={target}>{target}</span>
+                <span className={"ports-status" + (off ? " off" : "")}><i />{t(off ? "ports.off" : "ports.active")}</span>
+                <span className="rule-controls">
+                  <button className="secondary-btn small" type="button" disabled={busy} onClick={() => void changeRule(rule, off ? "start" : "stop")}>{t(off ? "ports.resume" : "ports.pause")}</button>
+                  <button className="ports-delete" type="button" disabled={busy} title={t("common.delete")} aria-label={t("common.delete") + " " + rule.name} onClick={() => setDeleteRule(rule)}><IconTrash size={16} /></button>
+                </span>
+              </div>;
+            }) : <div className="ports-empty"><IconPortMapping size={42} /><span>{t("ports.empty")}</span></div>}
           </div>
-          {rules.length > 0 && <footer className="ports-table-foot"><span>{t("ports.localOnly")}</span><button type="button" className="secondary-btn small" onClick={requestAdd}><IconPlus size={14} />{t("ports.add")}</button></footer>}
+          <footer className="ports-table-foot">{t("ports.localOnly")}</footer>
         </section>
         {error && <div className="ports-error" role="alert">{error}</div>}
       </section>
 
       {adding && <div className="ports-dialog-backdrop" role="presentation">
-        <form className="ports-form-dialog" role="dialog" aria-modal="true" aria-labelledby="ports-add-title" onSubmit={(event) => void saveRule(event)}>
-          <header><h2 id="ports-add-title">{t("ports.addTitle")}</h2><button type="button" className="icon-btn" aria-label={t("session.close")} onClick={() => setAdding(false)}><IconClose size={16} /></button></header>
+        <form inert={confirmClose} className="ports-form-dialog" role="dialog" aria-modal="true" aria-labelledby="ports-add-title" onSubmit={(event) => void saveRule(event)}>
+          <header><h2 id="ports-add-title">{t("ports.addTitle")}</h2><button type="button" className="icon-btn" aria-label={t("session.close")} disabled={busy} onClick={() => { setAdding(false); setError(null); }}><IconClose size={16} /></button></header>
+          <p className="rule-hint">{t("ports.addressHint")}</p>
           <div className="ports-form-fields">
-            <label><span>{t("ports.name")}</span><input autoFocus maxLength={80} value={draft.name} placeholder={t("ports.namePlaceholder")} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
-            <label><span>{t("ports.localPort")}</span><input type="number" min="1" max="65535" value={draft.localPort} placeholder={t("ports.portPlaceholder")} onChange={(e) => setDraft({ ...draft, localPort: e.target.value })} /></label>
-            <label><span>{t("ports.target")}</span><input value={draft.targetAddress} placeholder={t("ports.addressPlaceholder")} onChange={(e) => setDraft({ ...draft, targetAddress: e.target.value })} /></label>
-            <label><span>{t("ports.targetPort")}</span><input type="number" min="1" max="65535" value={draft.targetPort} placeholder={t("ports.portPlaceholder")} onChange={(e) => setDraft({ ...draft, targetPort: e.target.value })} /></label>
+            <label><span>{t("ports.name")}</span><input required autoFocus maxLength={80} value={draft.name} placeholder={t("ports.namePlaceholder")} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
+            <label><span>{t("ports.localPort")}</span><input required type="number" min="1" max="65535" value={draft.localPort} placeholder={t("ports.portPlaceholder")} onChange={(e) => setDraft({ ...draft, localPort: e.target.value })} /></label>
             <label><span>{t("ports.protocol")}</span><select value={draft.protocol} onChange={(e) => setDraft({ ...draft, protocol: e.target.value as "tcp" | "udp" })}><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+            <label><span>{t("ports.target")}</span><input required maxLength={255} value={draft.targetAddress} placeholder={t("ports.addressPlaceholder")} onChange={(e) => setDraft({ ...draft, targetAddress: e.target.value })} /></label>
+            <label><span>{t("ports.targetPort")}</span><input required type="number" min="1" max="65535" value={draft.targetPort} placeholder={t("ports.portPlaceholder")} onChange={(e) => setDraft({ ...draft, targetPort: e.target.value })} /></label>
           </div>
           {error && <div className="ports-error" role="alert">{error}</div>}
-          <footer><button type="submit" className="primary-btn" disabled={busy}>{busy ? <span className="spinner tiny" /> : <IconCheck size={15} />}{t("ports.saveEnable")}</button><button type="button" className="secondary-btn" disabled={busy} onClick={() => setAdding(false)}>{t("common.cancel")}</button></footer>
+          <footer><button type="submit" className="primary-btn" disabled={busy}>{busy ? <span className="spinner tiny" /> : <IconCheck size={15} />}{t("ports.saveEnable")}</button><button type="button" className="secondary-btn" disabled={busy} onClick={() => { setAdding(false); setError(null); }}>{t("common.cancel")}</button></footer>
         </form>
       </div>}
 
+      {deleteRule && <ActionConfirm title={t("transfer.removeRule")} detail={deleteRule.name+" · "+deleteRule.protocol.toUpperCase()+" 127.0.0.1:"+deleteRule.localPort} onCancel={()=>setDeleteRule(null)} onConfirm={()=>{void changeRule(deleteRule,"delete");setDeleteRule(null)}}/>}
       {confirmClose && <div className="ports-dialog-backdrop" role="presentation">
         <section className="ports-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="ports-close-title">
           <h2 id="ports-close-title">{t("ports.closeTitle")}</h2><p>{t("ports.closeBody")}</p>

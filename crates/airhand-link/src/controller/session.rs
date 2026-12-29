@@ -184,6 +184,11 @@ impl AckState {
 }
 
 pub trait SessionUi: Send + Sync + 'static {
+    /// Dedicated desktop file manager. Clipboard mirroring remains disabled.
+    fn file_panel(&self) -> bool {
+        false
+    }
+
     /// 本进程的播放器可以直接接收已校验、排好序的视频包（不得在这里等解码）。
     /// 接收后由会话立即确认；未接管时原封不动地退回，仍走 `packet` 和界面的确认。
     fn native_video(&self, _header: &VideoHeader, packet: Vec<u8>) -> Result<(), Vec<u8>> {

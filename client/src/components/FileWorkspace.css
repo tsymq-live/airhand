@@ -1,0 +1,307 @@
+.fw {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1.85fr) minmax(135px, 1fr) auto;
+  gap: 16px;
+  padding: 20px 22px 12px;
+  background: #f3f6f8;
+  color: #20292e;
+  font-size: 13px;
+  --edge: #dce3e7;
+  --muted: #626f79;
+  --accent: #108549;
+}
+.fw button,
+.fw select {
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.fw button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 6px;
+}
+.fw button:disabled {
+  cursor: default;
+  color: #a0aab0;
+}
+.fw button:enabled:hover {
+  color: var(--accent);
+  background: #e8f7ef;
+}
+.fw svg {
+  flex: none;
+}
+.fw-top {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1fr auto auto 1fr;
+  gap: 14px;
+}
+.fw-top div,
+.fw-foot label,
+.fw-nav,
+.fw-tasks header,
+.fw-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.fw-top strong,
+.fw-grid span,
+.fw-job span,
+.fw-foot > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.fw-top strong {
+  font-size: 22px;
+}
+.fw-top small {
+  flex: none;
+  color: var(--muted);
+  background: #e1e7eb;
+  border-radius: 5px;
+  padding: 3px 7px;
+  font-size: 12px;
+}
+.fw-top div:last-child {
+  justify-content: flex-end;
+}
+.fw-top div:last-child small {
+  background: #d6f5e4;
+  color: #097441;
+}
+.fw-top button {
+  min-width: 90px;
+  height: 34px;
+  padding: 0 12px;
+  font-weight: 600;
+  color: white;
+  background: var(--md-primary);
+}
+.fw-top button:enabled:hover {
+  color: white;
+  background: var(--accent);
+}
+.fw-top button:disabled {
+  color: #7d878f;
+  background: #e0e5e9;
+}
+.fw-panes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  min-height: 0;
+}
+.fw-pane,
+.fw-tasks {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: white;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+}
+.fw-drag .fw-pane:first-child {
+  outline: 2px dashed var(--accent);
+  background: #e7f8ef;
+}
+.fw-nav,
+.fw-tasks header {
+  background: #fbfcfd;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--edge);
+}
+.fw-nav {
+  gap: 4px;
+}
+.fw-nav button {
+  height: 29px;
+  width: 29px;
+  color: #49575e;
+}
+.fw-nav button:nth-of-type(4) {
+  margin-left: 6px;
+  box-shadow:
+    -5px 0 white,
+    -6px 0 var(--edge);
+}
+.fw-nav select {
+  height: 31px;
+  flex: 1;
+  margin-left: 6px;
+  background: white;
+  border: 1px solid var(--edge);
+  padding: 0 8px;
+  border-radius: 6px;
+  text-overflow: ellipsis;
+}
+.fw-grid,
+.fw-job {
+  display: grid;
+  align-items: center;
+  padding: 0 12px;
+  gap: 8px;
+  flex: none;
+  min-height: 35px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.fw-grid {
+  grid-template-columns: 16px minmax(0, 1fr) 84px 52px 66px;
+}
+.fw-grid input {
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+.fw-grid span:last-child {
+  text-align: right;
+}
+.fw-grid button {
+  justify-content: start;
+  text-align: left;
+  height: 100%;
+}
+.fw-heading {
+  background: #f8fafb;
+  border-bottom: 1px solid #eaf0f3;
+}
+.fw-heading > span:not(:first-child) {
+  border-left: 1px solid var(--edge);
+  padding-left: 6px;
+}
+.fw-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.fw-row:hover {
+  background: #f4f9f6;
+}
+.fw-row.checked {
+  background: #e9f8ef;
+}
+.fw-row button {
+  font-size: 13px;
+  color: #20292e;
+}
+.fw-task-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.fw-pane footer {
+  padding: 6px 12px;
+  border-top: 1px solid var(--edge);
+  font-size: 11px;
+  color: var(--muted);
+}
+.fw-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 100%;
+  min-height: 45px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.fw-empty svg {
+  color: #829cae;
+}
+.fw-empty button,
+.fw-empty button svg,
+.fw-job button {
+  color: var(--accent);
+}
+.fw-pick {
+  flex-direction: column;
+  padding: 10px !important;
+  font-size: 14px !important;
+}
+.fw-tasks header,
+.fw-foot {
+  justify-content: space-between;
+}
+.fw-tasks header {
+  min-height: 42px;
+}
+.fw-tasks header b {
+  font-size: 15px;
+}
+.fw-tasks button {
+  padding: 4px;
+  font-size: 12px;
+}
+.fw-job {
+  grid-template-columns: 1.25fr 1.1fr 0.6fr 1.5fr 110px;
+}
+.fw-job:not(.fw-heading) {
+  border-bottom: 1px solid #eef1f4;
+  color: #333d44;
+}
+.fw-job .failed {
+  color: #c13434;
+}
+.fw-job .ready,
+.fw-job .done {
+  color: var(--accent);
+}
+.fw-foot {
+  color: var(--muted);
+  font-size: 12px;
+}
+.fw-foot label {
+  white-space: nowrap;
+  flex: none;
+}
+@media (max-width: 920px) {
+  .fw {
+    padding: 14px 14px 10px;
+    gap: 12px;
+  }
+  .fw-panes {
+    gap: 12px;
+  }
+  .fw-grid {
+    grid-template-columns: 16px minmax(0, 1fr) 82px 65px;
+    gap: 6px;
+    padding: 0 9px;
+  }
+  .fw-grid > :nth-child(4) {
+    display: none;
+  }
+  .fw-nav {
+    padding: 7px;
+  }
+  .fw-nav button {
+    width: 24px;
+  }
+  .fw-top strong {
+    font-size: 19px;
+  }
+}
+.fw-nav select { min-width:78px; }
+.fw-empty {padding:12px;line-height:1.65}
+.fw-foot .fw-warning {color:#b3261e}
+.fw-job .active {color:#0b7840}
+.fw-nav button:disabled {color:#98a3ab}

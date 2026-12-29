@@ -1057,7 +1057,7 @@ const secPatchOf = (s: SecuritySettingsPatch, partial: Partial<SecuritySettingsP
   rememberWayland: s.rememberWayland ?? false,
   nativeWlr: s.nativeWlr ?? false,
   hostRoute: s.hostRoute ?? "auto", forceViewOnly: s.forceViewOnly ?? false,
-  allowRemoteControl: s.allowRemoteControl, pairingRefresh: s.pairingRefresh, allowClipboardSync: s.allowClipboardSync, disableUsbInput: s.disableUsbInput ?? false,
+  allowRemoteControl: s.allowRemoteControl, pairingRefresh: s.pairingRefresh, allowFileManagement: s.allowFileManagement ?? false, allowClipboardSync: s.allowClipboardSync, disableUsbInput: s.disableUsbInput ?? false,
   dndEnabled: s.dndEnabled, dndStart: s.dndStart, dndEnd: s.dndEnd, appLockEnabled: s.appLockEnabled,
   autoLockMinutes: s.autoLockMinutes, appLockOnOpen: s.appLockOnOpen, lockOnEnd: s.lockOnEnd,
   remoteTerminal: s.remoteTerminal, privacyMode: s.privacyMode, privacyOnStart: s.privacyOnStart, ...partial,
@@ -1307,6 +1307,7 @@ function SecuritySettingsTab() {
       <section className="settings-card">
         <div className="settings-card-title">{t("settings.security.clipboardAndDndTitle")}</div>
         <div className="am-group">
+          {!web && <SwitchRow label={t("transfer.permission")} hint={t("transfer.permissionHint")} checked={sec.allowFileManagement ?? false} disabled={busy} onChange={(v) => updateSec({ allowFileManagement: v })} />}
           <SwitchRow label={t("settings.security.allowClipboardSync")} hint={t(web ? "settings.security.allowClipboardSyncWebHint" : "settings.security.allowClipboardSyncHint")} checked={sec.allowClipboardSync} disabled={busy} onChange={(v) => updateSec({ allowClipboardSync: v })} />
           {!web && (
             <>

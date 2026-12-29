@@ -205,6 +205,7 @@ export interface SessionInfo {
 }
 
 export interface ConnectOptions {
+  filePanel?: boolean;
   resume: ResumeToken | null;
   hostKey: string | null;
   pairing: string | null;
@@ -461,7 +462,17 @@ export interface KeyboardCaptureBackend {
   onKey(cb: (ev: NativeKeyEvent) => void): () => void;
 }
 
+export type DiskOp =
+  | {op:"list"|"mkdir";path:string[]}
+  | {op:"prepare"|"remove";path:string[];expected:FileEntry}
+  | {op:"receive";path:string[];entry:FileEntry;clip:number}
+  | {op:"pause";clip:number;paused:boolean}
+  | {op:"status"|"cancel"|"release";clip:number};
+export interface DiskReply {entries:FileEntry[];clip:number;bytes:number;finished:boolean;error:FileError|null}
+
 export interface Backend {
+  disk(sid:number,remote:boolean,action:DiskOp):Promise<DiskReply>;
+  preparePicked(sid:number,files:LocalFiles):Promise<number>;
   readonly kind: "desktop" | "web";
   appInfo(): Promise<AppInfo>;
   serverStatus(): Promise<ServerState>;
@@ -567,6 +578,7 @@ export interface SecuritySettingsView {
   nativeWlr?: boolean;
   hostRoute?: "auto" | "preferDirect" | "relayOnly";
   allowClipboardSync: boolean;
+  allowFileManagement?: boolean;
   dndEnabled: boolean;
   dndStart: string;
   dndEnd: string;
@@ -591,6 +603,7 @@ export interface SecuritySettingsPatch {
   nativeWlr?: boolean;
   hostRoute?: "auto" | "preferDirect" | "relayOnly";
   allowClipboardSync: boolean;
+  allowFileManagement?: boolean;
   dndEnabled: boolean;
   dndStart: string;
   dndEnd: string;
@@ -1131,6 +1144,7 @@ export interface RemoteOpenRequest {
     overrideQuality?: boolean;
     viewOnly?: boolean;
     application?: boolean;
+    tool?: "files" | "ports";
     shortcutTitle?: string;
   };
 }
