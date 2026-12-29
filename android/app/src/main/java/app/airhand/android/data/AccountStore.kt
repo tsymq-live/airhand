@@ -737,6 +737,12 @@ class AccountManager(context: Context, private val settings: SettingsStore) {
         return parsed.opt("ok")
     }
 
+    suspend fun payment(action: String, valueKey: String? = null, value: String? = null): JSONObject {
+        val request = JSONObject().put("action", action)
+        if (valueKey != null) request.put(valueKey, value)
+        return rpcObj("payment", JSONObject().put("request", request))
+    }
+
     private suspend fun rpcObj(
         op: String,
         params: JSONObject = JSONObject(),

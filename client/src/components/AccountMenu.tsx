@@ -8,12 +8,15 @@ import { api } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { accountErrorText } from "../lib/messages";
 import { store, useStore } from "../lib/store";
-import { IconExternalLink, IconLogout, IconUser } from "./Icons";
+import { IconBolt, IconExternalLink, IconLogout, IconUser } from "./Icons";
+
+import { Paywall } from "./Paywall";
 
 export function AccountButton() {
   const t = useT();
   const account = useStore((s) => s.account);
   const authOpen = useStore((s) => Boolean(s.authModal));
+  const [paywall, setPaywall] = useState(false);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,10 +65,10 @@ export function AccountButton() {
     }
   };
 
-  const onOpenPortal = async (upgrade = false) => {
+  const onOpenPortal = async () => {
     setError(null);
     try {
-      await openAccountPortal(upgrade);
+      await openAccountPortal();
     } catch (err) {
       setError(accountErrorText(err));
     }
@@ -73,6 +76,7 @@ export function AccountButton() {
 
   return (
     <div className="menu-anchor" ref={anchor}>
+      {paywall && signedIn && <Paywall currentPlan={sub?.planName} onClose={() => setPaywall(false)} />}
       <button
         className={`title-btn account-btn ${signedIn ? (open ? "on signed-in" : "signed-in") : authOpen ? "on signed-out" : "signed-out"}`}
         onClick={() => {
@@ -154,8 +158,8 @@ export function AccountButton() {
 
           <div className="am-group">
             {!sub?.adminExempt && (
-              <button className="dd-item account-upgrade-link" type="button" onClick={() => void onOpenPortal(true)}>
-                <span className="dd-main"><IconExternalLink size={15} /><span>{t("account.upgrade")}</span></span>
+              <button className="dd-item account-upgrade-link" type="button" onClick={() => { setOpen(false); setPaywall(true); }}>
+                <span className="dd-main"><IconBolt size={15} /><span>{t("account.upgrade")}</span></span>
               </button>
             )}
             <button className="dd-item" onClick={() => void onOpenPortal()}>

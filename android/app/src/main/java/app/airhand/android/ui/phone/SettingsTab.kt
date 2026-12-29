@@ -1,5 +1,6 @@
 package app.airhand.android.ui.phone
 
+import app.airhand.android.ui.SubscriptionPaywall
 import app.airhand.android.ui.UpdateProxyDialog
 import app.airhand.android.ui.updateProxyName
 import android.content.Intent
@@ -810,6 +811,11 @@ private fun AccountSettingsPanel(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    var showPaywall by remember { mutableStateOf(false) }
+    if (showPaywall && acct.session != null) {
+        SubscriptionPaywall(app.account) { showPaywall = false }
+    }
+
 
     fun openExternal(url: String) {
         val uri = runCatching { android.net.Uri.parse(url) }.getOrNull()
@@ -898,11 +904,9 @@ private fun AccountSettingsPanel(
             if (webUrl != null) {
                 SettingsDivider()
                 Item(Icons.Outlined.Dns, stringResource(R.string.account_open_dashboard)) { openExternal(webUrl) }
-                SettingsDivider()
-                Item(Icons.Outlined.NewReleases, stringResource(R.string.account_upgrade_plan)) {
-                    openExternal("${webUrl.trimEnd('/')}/account/upgrade")
-                }
             }
+            SettingsDivider()
+            Item(Icons.Outlined.NewReleases, stringResource(R.string.account_upgrade_plan)) { showPaywall = true }
             SettingsDivider()
             Item(Icons.Outlined.DeleteSweep, stringResource(R.string.account_sign_out), sess.user.label, warn = true, onClick = onSignOut)
         }

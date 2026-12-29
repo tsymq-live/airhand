@@ -175,6 +175,7 @@ androidComponents.onVariants { variant ->
 }
 
 dependencies {
+    implementation("com.google.zxing:core:3.5.4")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

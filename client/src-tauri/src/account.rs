@@ -903,6 +903,15 @@ impl AccountManager {
         Ok((resp.device, binding))
     }
 
+    pub fn payment(&self, action: airhand_link::account::PaymentAction) -> Result<serde_json::Value, AccountError> {
+        let (method, path, body) = action.request()?;
+        let method = match method {
+            airhand_link::account::PaymentMethod::Get => Method::GET,
+            airhand_link::account::PaymentMethod::Post => Method::POST,
+        };
+        Ok(self.authed_json(method, &path, body.as_ref())?.1)
+    }
+
     pub fn list_devices(&self) -> Result<CloudDevicesSnapshot, AccountError> {
         Ok(self.authed_json(Method::GET, "/api/devices", None)?.1)
     }

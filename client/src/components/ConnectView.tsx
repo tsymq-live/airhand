@@ -26,8 +26,8 @@ import { isDesktop, store, useSession, useStore, type Draft, type HomeTab } from
 import { AccountButton } from "./AccountMenu";
 import { CopyButton, ServerIndicator } from "./AppMenu";
 import {
-  DeviceOsIcon, IconAppWindow, IconAssist, IconBolt, IconChevronLeft, IconChevronRight, IconClose,
-  IconEye, IconEyeOff, IconFolder, IconGridFilled, IconInfo, IconLock, IconMonitor,
+  DeviceOsIcon, IconAppWindow, IconAssist, IconBolt, IconClose,
+  IconFileTransfer, IconPortMapping, IconEye, IconEyeOff, IconFolder, IconGridFilled, IconInfo, IconLock, IconMonitor,
   IconMoreVertical, IconPencil, IconPlay, IconRefresh, IconSearch, IconSettings,
   IconShield, IconSort, IconSupport, IconTerminal, IconUser, IconWarn,
 } from "./Icons";
@@ -39,7 +39,15 @@ const SettingsPage = lazy(() => import("./SettingsPage").then((m) => ({ default:
 const SupportPage = lazy(() => import("./SupportPage").then((m) => ({ default: m.SupportPage })));
 
 type SortMode = "default" | "name" | "status";
-const PAGE_SIZES = [10, 20, 50] as const;
+const DEVICE_BATCH = 30;
+
+function lastSeen(seconds: number) {
+  const minutes = Math.max(1, Math.floor((Date.now() / 1000 - seconds) / 60));
+  const format = new Intl.RelativeTimeFormat(getLang(), { numeric: "always" });
+  if (minutes < 60) return format.format(-minutes, "minute");
+  if (minutes < 1440) return format.format(-Math.floor(minutes / 60), "hour");
+  return format.format(-Math.floor(minutes / 1440), "day");
+}
 
 const isWindowsOrUnknownOs = (os: string) => os.trim() === "" || /windows|win10|win11/i.test(os);
 
@@ -161,8 +169,9 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
   const [sortMode, setSortMode] = useState<SortMode>("default");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [limit, setLimit] = useState(DEVICE_BATCH);
+  const tableRef = useRef<HTMLDivElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
   const [refreshing, setRefreshing] = useState(false);
   const refreshTimerRef = useRef<number | undefined>(undefined);
   const [addingGroup, setAddingGroup] = useState(false);
@@ -208,7 +217,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
     for (const r of allRows) {
       if (r.groupId) map.set(r.groupId, (map.get(r.groupId) ?? 0) + 1);
     }
-    return { total: allRows.length, map };
+    return { total: allRows.length, online: allRows.filter(r => r.online === true).length, map };
   }, [allRows]);
 
   const filtered = useMemo(() => {
@@ -226,10 +235,21 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
     return out;
   }, [allRows, groupFilter, query, sortMode, openSessions]);
 
-  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const visible = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
-  useEffect(() => { setPage(1); }, [query, groupFilter, pageSize]);
+  const visible = filtered.slice(0, limit);
+  const hasMore = filtered.length > limit;
+  useEffect(() => {
+    setLimit(DEVICE_BATCH);
+    tableRef.current?.scrollTo(0, 0);
+    setMenuRowKey(null);
+  }, [query, groupFilter, sortMode]);
+  useEffect(() => {
+    if (!hasMore || !endRef.current) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setLimit(limit + DEVICE_BATCH);
+    }, { root: tableRef.current, rootMargin: "0px 0px 240px" });
+    observer.observe(endRef.current);
+    return () => observer.disconnect();
+  }, [hasMore, limit]);
 
   const onErrNotice = (err: unknown) => setNoticeText(accountErrorText(err));
   const cloudErrorText = cloudError ? accountErrorText(cloudError) : null;
@@ -268,7 +288,11 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
 
   return (
     <div className="dl-page">
-      <div className="dl-header"><span className="dl-header-icon"><IconMonitor size={24} /></span><h1>{t("home.nav.devices")}</h1></div>
+      <div className="dl-header">
+        <span className="dl-header-icon"><IconMonitor size={22} /></span>
+        <h1>{t("home.nav.devices")}</h1>
+        <span className="dl-summary">{t("home.summary", { online: groupCounts.online, total: groupCounts.total })}</span>
+      </div>
 
       <div className="dl-search-row">
         <label className="dl-search-pill">
@@ -298,7 +322,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
               ) : (
                 <>
                   <button type="button" className="dl-chip-btn" onClick={() => setGroupFilter(g.id)}>
-                    <IconFolder size={14} /><span>{g.name}</span><span className="dl-chip-count">{groupCounts.map.get(g.id) ?? 0}</span>
+                    <span>{g.name}</span><span className="dl-chip-count">{groupCounts.map.get(g.id) ?? 0}</span>
                   </button>
                   <button type="button" className="group-mini-btn" title={t("devices.rename")} onClick={() => setEditingGroupId(g.id)}><IconPencil size={11} /></button>
                   <button type="button" className="group-mini-btn" title={t("cloud.deleteGroup")} onClick={() => void deleteCloudGroup(g.id).catch(onErrNotice)}><IconClose size={11} /></button>
@@ -308,7 +332,6 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
           ))}
         </div>
 
-        <span className="dl-groups-sep" aria-hidden />
 
         {addingGroup ? (
           <form
@@ -350,7 +373,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
         </div>
       )}
 
-      <div className="dl-table-wrap">
+      <div className="dl-table-wrap" ref={tableRef}>
         {allRows.length === 0 && !cloudLoading ? (
           <div className="dl-empty">
             <div className="dl-empty-icon"><IconMonitor size={28} /></div>
@@ -370,12 +393,15 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
         ) : (
           <div className="dl-table" role="table" aria-label={t("home.nav.devices")}>
             <div className="dl-thead" role="row">
-              <div className="dl-th dl-col-name" role="columnheader">
-                <button type="button" className="dl-sort-btn" title={t("home.sortHint")} onClick={() => setSortMode((m) => m === "default" ? "name" : m === "name" ? "status" : "default")}>
-                  <span>{t("home.colName")}</span><IconSort size={13} className={sortMode !== "default" ? "active" : undefined} />
-                </button>
-              </div>
-              <div className="dl-th dl-col-status" role="columnheader">{t("home.colStatus")}</div>
+              {(["name", "group", "status"] as const).map(col => (
+                <div key={col} className={`dl-th dl-col-${col}`} role="columnheader" aria-sort={sortMode === col ? "ascending" : undefined}>
+                  {col === "group" ? t("home.colGroup") : (
+                    <button type="button" className="dl-sort-btn" title={t("home.sortHint")} onClick={() => setSortMode(m => m === col ? "default" : col)}>
+                      {t(col === "name" ? "home.colName" : "home.colStatus")}<IconSort size={13} className={sortMode === col ? "active" : undefined} />
+                    </button>
+                  )}
+                </div>
+              ))}
               <div className="dl-th dl-col-act" role="columnheader">{t("home.colActions")}</div>
             </div>
             <div className="dl-tbody" role="rowgroup">
@@ -406,23 +432,11 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
                 />
               ))}
             </div>
+            {hasMore && <div ref={endRef} className="dl-end" aria-hidden />}
           </div>
         )}
       </div>
 
-      <footer className="dl-footer">
-        <span className="dl-total">{t("home.totalDevices", { n: filtered.length })}</span>
-        <div className="dl-pager">
-          <button type="button" className="dl-page-btn" disabled={safePage <= 1} aria-label="Previous" onClick={() => setPage((p) => Math.max(1, p - 1))}><IconChevronLeft size={15} /></button>
-          {Array.from({ length: totalPages }, (_, i) => i + 1).slice(Math.max(0, safePage - 3), Math.min(totalPages, safePage + 2)).map((p) => (
-            <button key={p} type="button" className={`dl-page-btn num ${p === safePage ? "active" : ""}`} onClick={() => setPage(p)}>{p}</button>
-          ))}
-          <button type="button" className="dl-page-btn" disabled={safePage >= totalPages} aria-label="Next" onClick={() => setPage((p) => Math.min(totalPages, p + 1))}><IconChevronRight size={15} /></button>
-          <select className="dl-page-size" value={pageSize} aria-label={t("home.perPage", { n: pageSize })} onChange={(e) => setPageSize(Number(e.target.value))}>
-            {PAGE_SIZES.map((n) => <option key={n} value={n}>{t("home.perPage", { n })}</option>)}
-          </select>
-        </div>
-      </footer>
       {pinRow && <UnlockPinDialog row={pinRow} savedPin={devices.find((d) => d.code === pinRow.code)?.unlockPin ?? null} onClose={() => setPinRow(null)} />}
     </div>
   );
@@ -445,6 +459,9 @@ function DeviceTableRow({
   const canStart = !disabled && validCode && row.online !== false;
   const rowConnectHint = canConnect && !editing ? t(session ? "home.doubleClickSwitch" : "home.doubleClickConnect") : undefined;
 
+  const group = groups.find(g => g.id === row.groupId)?.name;
+  const rtt = session?.state === "live" ? session.stats.rttMs : null;
+  const seen = row.online === false && !session ? row.owned?.lastSeenAt : null;
   const statusKind = session
     ? (session.state === "live" ? "online" : session.state === "closed" ? "offline" : "busy")
     : (row.online === true ? "online" : row.online === false ? "offline" : "saved");
@@ -484,16 +501,24 @@ function DeviceTableRow({
             />
           ) : (
             <>
-              <span className="dl-name-text" title={[row.hostname, row.os, row.code && fmtCode(row.code), rowConnectHint].filter(Boolean).join(" · ")}>{row.title}</span>
-              {row.local?.unlockPin && <span className="dl-pin-badge" title={t("devices.unlockPinBadge")} aria-label={t("devices.unlockPinBadge")}><IconLock size={12} /></span>}
-              {row.code && <span className="dl-code-hint mono">{fmtCode(row.code)}</span>}
+              <div className="dl-title-line">
+                <span className="dl-name-text" title={[row.hostname, row.os, row.code && fmtCode(row.code), rowConnectHint].filter(Boolean).join(" · ")}>{row.title}</span>
+                {row.hostname && row.hostname !== row.title && <span className="dl-host" title={row.hostname}>{row.hostname}</span>}
+                {row.local?.unlockPin && <span className="dl-pin-badge" title={t("devices.unlockPinBadge")} aria-label={t("devices.unlockPinBadge")}><IconLock size={12} /></span>}
+              </div>
+              {row.code && <span className="dl-code-hint mono">{fmtCode(row.code)}<CopyDeviceCode code={row.code} /></span>}
             </>
           )}
         </div>
       </div>
 
+      <div className="dl-td dl-col-group" role="cell">
+        {group ? <span title={group}>{group}</span> : "—"}
+      </div>
       <div className="dl-td dl-col-status" role="cell">
         <span className={`dl-status ${statusKind}`}><span className="dl-status-dot" /><span>{statusLabel}</span></span>
+        {rtt != null && <small>{Math.round(rtt)} ms</small>}
+        {seen != null && seen > 0 && <small title={new Date(seen * 1000).toLocaleString()}>{t("home.lastSeen", { time: lastSeen(seen) })}</small>}
       </div>
 
       <div className="dl-td dl-col-act" role="cell">
@@ -508,6 +533,8 @@ function DeviceTableRow({
           </button>
           {menuOpen && (
             <Popover className="dropdown dl-row-menu" onClose={onCloseMenu}>
+              <button type="button" className="dd-item" disabled={!canStart} onClick={onFiles}><span className="dd-main"><IconFileTransfer size={15} /><span>{t("devices.files")}</span></span></button>
+              {onPorts && <button type="button" className="dd-item" disabled={!canStart} onClick={onPorts}><span className="dd-main"><IconPortMapping size={15} /><span>{t("devices.ports")}</span></span></button>}
               {isWindowsOrUnknownOs(row.os) && (
                 <button type="button" className="dd-item" disabled={!canStart} onClick={onApp}><span className="dd-main"><IconAppWindow size={15} /><span>{t("connect.application")}</span></span></button>
               )}

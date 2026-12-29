@@ -189,6 +189,7 @@ const account: AccountBackend = {
   pollBrowserLogin: () => invoke<BrowserLoginPoll>("account_poll_browser_login"),
   cancelBrowserLogin: () => invoke<void>("account_cancel_browser_login"),
   logout: () => invoke<AccountState>("account_logout"),
+  payment: (action) => invoke("account_payment", { action }),
   openPortal: (upgrade = false) => invoke<void>("account_open_portal", { upgrade }),
   listDevices: () => invoke<CloudDevicesSnapshot>("cloud_list_devices"),
   updateOwned: (id, patch) => invoke<OwnedDevice>("cloud_update_owned", { id, patch }),

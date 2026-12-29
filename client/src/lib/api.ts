@@ -578,7 +578,6 @@ export interface SecuritySettingsView {
   nativeWlr?: boolean;
   hostRoute?: "auto" | "preferDirect" | "relayOnly";
   allowClipboardSync: boolean;
-  allowFileManagement?: boolean;
   dndEnabled: boolean;
   dndStart: string;
   dndEnd: string;
@@ -603,7 +602,6 @@ export interface SecuritySettingsPatch {
   nativeWlr?: boolean;
   hostRoute?: "auto" | "preferDirect" | "relayOnly";
   allowClipboardSync: boolean;
-  allowFileManagement?: boolean;
   dndEnabled: boolean;
   dndStart: string;
   dndEnd: string;
@@ -1095,6 +1093,39 @@ export interface TicketReadResponse {
   unreadCount: number;
 }
 
+export type PaymentAction =
+  | { action: "plans" }
+  | { action: "checkout"; planId: string }
+  | { action: "status" | "cancel"; orderNo: string };
+
+export interface PaymentPlan {
+  id: string;
+  name: string;
+  description: string;
+  badge: string;
+  currency: string;
+  priceCents: number;
+  billingPeriod: string;
+  durationDays: number | null;
+  maxOwnedDevices: number | null;
+  maxRelayKbps: number | null;
+  maxConcurrentSessions: number | null;
+  features: {label: string; value: string; included: boolean}[];
+}
+
+export interface PaymentOrder {
+  outTradeNo: string;
+  planName: string;
+  totalAmountCents: number;
+  status: string;
+}
+
+export interface PaymentResult {
+  plans?: PaymentPlan[];
+  qrCode?: string;
+  order?: PaymentOrder;
+}
+
 export interface AccountBackend {
   state(refresh?: boolean): Promise<AccountState>;
   onChanged(cb: (s: AccountState) => void): () => void;
@@ -1109,6 +1140,7 @@ export interface AccountBackend {
   pollBrowserLogin(): Promise<BrowserLoginPoll>;
   cancelBrowserLogin(): Promise<void>;
   logout(): Promise<AccountState>;
+  payment(action: PaymentAction): Promise<PaymentResult>;
   openPortal(upgrade?: boolean): Promise<void>;
   listDevices(): Promise<CloudDevicesSnapshot>;
   updateOwned(id: string, patch: UpdateDevicePatch): Promise<OwnedDevice>;

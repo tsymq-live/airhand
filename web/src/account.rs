@@ -1219,6 +1219,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/browser-login/cancel", post(post_browser_cancel))
         .route("/logout", post(post_logout))
         .route("/devices", get(get_devices))
+        .route("/payment", post(post_payment))
         .route(
             "/devices/owned/{id}",
             patch(patch_owned).delete(delete_owned),
@@ -1773,6 +1774,29 @@ async fn post_logout(
     res.headers_mut()
         .append(SET_COOKIE, build_clear_sid_cookie(secure));
     Ok(res)
+}
+
+async fn post_payment(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    req_peer: Option<axum::Extension<ConnectInfo<SocketAddr>>>,
+    req_conn: Option<axum::Extension<Conn>>,
+    req_sid: Option<axum::Extension<WebSid>>,
+    Json(action): Json<airhand_link::account::PaymentAction>,
+) -> Result<Json<serde_json::Value>, ApiRejection> {
+    let (method, path, body) = action.request().map_err(ApiRejection::from)?;
+    let method = match method {
+        airhand_link::account::PaymentMethod::Get => Method::GET,
+        airhand_link::account::PaymentMethod::Post => Method::POST,
+    };
+    Ok(Json(authed_json(
+        &app,
+        Some((&headers, req_conn.as_ref().map(|e| &e.0), req_peer.map(|e| e.0.0))),
+        req_sid.as_ref().map(|e| &e.0),
+        method,
+        &path,
+        body.as_ref(),
+    ).await?))
 }
 
 async fn get_devices(

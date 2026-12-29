@@ -131,6 +131,7 @@ pub enum AccountOp {
         #[serde(default)]
         identity: Option<String>,
     },
+    Payment { request: airhand_link::account::PaymentAction },
     ListDevices,
     UpdateOwned {
         id: String,
@@ -691,6 +692,14 @@ fn dispatch_inner(
                 Some(&body),
             )?;
             Ok(serde_json::to_value(resp).unwrap())
+        }
+        AccountOp::Payment { request } => {
+            let (method, path, body) = request.request()?;
+            let method = match method {
+                airhand_link::account::PaymentMethod::Get => Method::GET,
+                airhand_link::account::PaymentMethod::Post => Method::POST,
+            };
+            authed_json(&server, &urls()?, trust, learned_fp, tok()?, method, &path, body.as_ref())
         }
         AccountOp::ListDevices => {
             let snap: CloudDevicesSnapshot = authed_json(

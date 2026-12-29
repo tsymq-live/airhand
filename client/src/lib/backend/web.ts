@@ -489,6 +489,7 @@ class WebConsole extends ConsoleLink implements Backend {
       if (this.lastAccountState) this.notifyAccount({ ...this.lastAccountState, pendingTicket: false }, false);
     },
     logout: () => this.authAction("logout"),
+    payment: (action) => this.accountJson("payment", "POST", action),
     openPortal: async (upgrade = false) => {
       const st = this.lastAccountState?.resolvedApiUrl ? this.lastAccountState : await this.account.state(false);
       const url = st.resolvedApiUrl;

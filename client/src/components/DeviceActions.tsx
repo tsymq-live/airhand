@@ -27,7 +27,7 @@ export function DeviceActions(props: Props) {
       {actions.map(({ label, icon: Icon, run, pending }) => (
         <button key={label} type="button" className={run ? undefined : "reserved"}
           disabled={!run || props.disabled || pending} aria-busy={pending}
-          title={run ? label : t("devices.unavailable")} onClick={run}>
+          aria-label={label} title={run ? label : t("devices.unavailable")} onClick={run}>
           {pending ? <span className="spinner tiny" /> : <Icon />}
           <span>{label}</span>
           {!run && <span className="visually-hidden">{t("devices.unavailable")}</span>}

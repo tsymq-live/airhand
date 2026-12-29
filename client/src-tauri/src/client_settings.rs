@@ -438,8 +438,6 @@ pub struct StoredSecurityConfig {
     pub remember_wayland: bool,
     #[serde(default)]
     pub native_wlr: bool,
-    #[serde(default)]
-    pub allow_file_management: bool,
     pub allow_clipboard_sync: bool,
     pub dnd_enabled: bool,
     pub dnd_start: String,
@@ -460,7 +458,6 @@ impl Default for StoredSecurityConfig {
             force_view_only: false,
             remember_wayland: false,
             native_wlr: false,
-            allow_file_management: false,
             allow_clipboard_sync: true,
             dnd_enabled: false,
             dnd_start: "22:00".into(),
@@ -487,7 +484,6 @@ impl StoredSecurityConfig {
             force_view_only: self.force_view_only,
             remember_wayland: self.remember_wayland,
             native_wlr: self.native_wlr,
-            allow_file_management: self.allow_file_management,
             allow_clipboard_sync: self.allow_clipboard_sync,
             dnd_enabled: self.dnd_enabled,
             dnd_start: normalize_hhmm(&self.dnd_start, "22:00"),
@@ -520,8 +516,6 @@ pub struct SecuritySettingsView {
     pub remember_wayland: bool,
     #[serde(default)]
     pub native_wlr: bool,
-    #[serde(default)]
-    pub allow_file_management: bool,
     pub allow_clipboard_sync: bool,
     pub dnd_enabled: bool,
     pub dnd_start: String,
@@ -554,8 +548,6 @@ pub struct SecuritySettingsPatch {
     pub remember_wayland: bool,
     #[serde(default)]
     pub native_wlr: bool,
-    #[serde(default)]
-    pub allow_file_management: bool,
     pub allow_clipboard_sync: bool,
     pub dnd_enabled: bool,
     pub dnd_start: String,
@@ -1069,7 +1061,6 @@ pub fn apply_runtime_security(cfg: &StoredSecurityConfig) {
     FORCE_VIEW_ONLY.send_replace(cfg.force_view_only);
     airhand_link::direct::set_host_route(cfg.host_route);
     ALLOW_REMOTE_CONTROL.store(cfg.allow_remote_control, Ordering::Release);
-    ALLOW_FILE_MANAGEMENT.store(cfg.allow_file_management, Ordering::Release);
     ALLOW_CLIPBOARD_SYNC.store(cfg.allow_clipboard_sync, Ordering::Release);
     let start_min = parse_hhmm(&cfg.dnd_start).unwrap_or(22 * 60);
     let end_min = parse_hhmm(&cfg.dnd_end).unwrap_or(8 * 60);
@@ -1087,10 +1078,8 @@ pub fn allow_remote_control() -> bool {
     ALLOW_REMOTE_CONTROL.load(Ordering::Acquire)
 }
 
-static ALLOW_FILE_MANAGEMENT: AtomicBool = AtomicBool::new(false);
-
 pub fn allow_file_management() -> bool {
-    ALLOW_FILE_MANAGEMENT.load(Ordering::Acquire) && allow_remote_control() && !*FORCE_VIEW_ONLY.borrow()
+    allow_remote_control() && !*FORCE_VIEW_ONLY.borrow()
 }
 
 pub fn allow_clipboard_sync() -> bool {

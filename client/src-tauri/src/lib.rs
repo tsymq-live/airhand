@@ -1892,6 +1892,15 @@ fn account_open_portal(
 }
 
 #[tauri::command]
+async fn account_payment(
+    state: tauri::State<'_, AppState>,
+    action: airhand_link::account::PaymentAction,
+) -> Result<serde_json::Value, account::AccountError> {
+    state.ensure_unlocked_account()?;
+    run_account(&state, move |acct| acct.payment(action)).await
+}
+
+#[tauri::command]
 async fn cloud_list_devices(
     state: tauri::State<'_, AppState>,
 ) -> Result<account::CloudDevicesSnapshot, account::AccountError> {
@@ -2193,7 +2202,6 @@ fn snapshot_settings(state: &AppState) -> client_settings::AllSettingsSnapshot {
             force_view_only: stored.force_view_only,
             remember_wayland: stored.remember_wayland,
             native_wlr: stored.native_wlr,
-            allow_file_management: stored.allow_file_management,
             allow_clipboard_sync,
             dnd_enabled: stored.dnd_enabled,
             dnd_start: stored.dnd_start,
@@ -2371,7 +2379,6 @@ async fn settings_set_security(
     next.force_view_only = patch.force_view_only;
     next.remember_wayland = patch.remember_wayland;
     next.native_wlr = patch.native_wlr;
-    next.allow_file_management = patch.allow_file_management;
     next.allow_clipboard_sync = patch.allow_clipboard_sync;
     next.dnd_enabled = patch.dnd_enabled;
     next.dnd_start = patch.dnd_start;
@@ -2996,6 +3003,7 @@ pub fn run() {
             account_cancel_browser_login,
             account_logout,
             account_open_portal,
+            account_payment,
             cloud_list_devices,
             cloud_update_owned,
             cloud_unbind_owned,

@@ -1286,3 +1286,42 @@ mod tests {
         );
     }
 }
+
+/// Fixed routes for authenticated checkout across desktop and mobile.
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum PaymentAction {
+    Plans,
+    Checkout { plan_id: String },
+    Status { order_no: String },
+    Cancel { order_no: String },
+}
+
+pub enum PaymentMethod {
+    Get,
+    Post,
+}
+
+impl PaymentAction {
+    pub fn request(self) -> Result<(PaymentMethod, String, Option<serde_json::Value>), AccountError> {
+        use PaymentMethod::{Get, Post};
+        Ok(match self {
+            Self::Plans => (Get, "/api/account/payment-plans".into(), None),
+            Self::Checkout { plan_id } => (
+                Post,
+                "/api/account/payments/checkout".into(),
+                Some(serde_json::json!({ "planId": plan_id })),
+            ),
+            Self::Status { order_no } => (
+                Get,
+                format!("/api/account/payments/order?out_trade_no={}", encode_query_component(&order_no)),
+                None,
+            ),
+            Self::Cancel { order_no } => (
+                Post,
+                format!("/api/account/payments/orders/{}/close", validate_path_segment(&order_no)?),
+                None,
+            ),
+        })
+    }
+}
