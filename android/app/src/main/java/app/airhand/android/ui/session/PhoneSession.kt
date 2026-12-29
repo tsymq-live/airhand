@@ -718,7 +718,6 @@ private const val PRIVACY_NOTICE = "privacy"
 private const val VIRTUAL_NOTICE = "virtualDisplay"
 
 /** 松手贴到最近的左 / 右边缘，闲置后收成一条线。线和圆钮共用同一套单击、双击、拖动手势。 */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FloatingWheel(compact: Boolean, bottomInset: Dp, speed: Int, onWheel: (Int) -> Unit) {
     val density = LocalDensity.current
@@ -758,6 +757,7 @@ private fun FloatingWheel(compact: Boolean, bottomInset: Dp, speed: Int, onWheel
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MenuHandle(
     bottomInset: androidx.compose.ui.unit.Dp,
