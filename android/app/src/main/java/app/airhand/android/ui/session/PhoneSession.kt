@@ -120,6 +120,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -455,17 +456,6 @@ fun PhoneSession(
                         .align(Alignment.CenterEnd)
                         .windowInsetsPadding(WindowInsets.safeDrawing),
                 )
-                if (settings.virtualScrollbar && !session.viewOnly && !showGame && !inputBar) {
-                    VirtualScrollbar(
-                        speedPercent = settings.touchScrollSpeed,
-                        compact = landscape,
-                        onWheel = { dy -> session.input(listOf(Input.wheel(0, dy)), false) },
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .windowInsetsPadding(WindowInsets.safeDrawing)
-                            .padding(end = 10.dp, bottom = navBar + 16.dp),
-                    )
-                }
             } else {
                 Column(
                     Modifier
@@ -495,15 +485,15 @@ fun PhoneSession(
                             kb.chord(if (os == OsKind.MAC) listOf("ControlLeft", "ArrowUp") else listOf("MetaLeft", "Tab"))
                         },
                     )
-                    if (settings.virtualScrollbar && !session.viewOnly && !showGame && !inputBar) {
-                        VirtualScrollbar(
-                            speedPercent = settings.touchScrollSpeed,
-                            compact = landscape,
-                            onWheel = { dy -> session.input(listOf(Input.wheel(0, dy)), false) },
-                            modifier = Modifier.padding(end = 6.dp),
-                        )
-                    }
                 }
+            }
+        }
+
+        if (live && !covered && editor == null && settings.virtualScrollbar &&
+            !session.viewOnly && !showGame && !inputBar
+        ) {
+            FloatingWheel(landscape, navBar, settings.touchScrollSpeed) { dy ->
+                session.input(listOf(Input.wheel(0, dy)), false)
             }
         }
 
@@ -729,6 +719,45 @@ private const val VIRTUAL_NOTICE = "virtualDisplay"
 
 /** 松手贴到最近的左 / 右边缘，闲置后收成一条线。线和圆钮共用同一套单击、双击、拖动手势。 */
 @OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FloatingWheel(compact: Boolean, bottomInset: Dp, speed: Int, onWheel: (Int) -> Unit) {
+    val density = LocalDensity.current
+    var x by rememberSaveable { mutableFloatStateOf(1f) }
+    var y by rememberSaveable { mutableFloatStateOf(1f) }
+    BoxWithConstraints(
+        Modifier.fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets(bottom = bottomInset)))
+            .padding(start = 8.dp, end = 72.dp, top = 8.dp, bottom = 8.dp),
+    ) {
+        val height = if (compact) 154.dp else 182.dp
+        if (maxHeight >= height && maxWidth >= 40.dp) {
+            val travelX = with(density) { (maxWidth - 40.dp).toPx() }
+            val travelY = with(density) { (maxHeight - height).toPx() }
+            Column(
+                Modifier.offset { IntOffset((x * travelX).roundToInt(), (y * travelY).roundToInt()) },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    Modifier.size(40.dp, 26.dp)
+                        .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
+                        .background(Color(0xE6232935))
+                        .pointerInput(travelX, travelY) {
+                            detectDragGestures { change, delta ->
+                                change.consume()
+                                if (travelX > 0) x = (x + delta.x / travelX).coerceIn(0f, 1f)
+                                if (travelY > 0) y = (y + delta.y / travelY).coerceIn(0f, 1f)
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(Modifier.size(16.dp, 3.dp).background(Color.White.copy(alpha = 0.7f), CircleShape))
+                }
+                VirtualScrollbar(speedPercent = speed, compact = compact, onWheel = onWheel)
+            }
+        }
+    }
+}
+
 @Composable
 private fun MenuHandle(
     bottomInset: androidx.compose.ui.unit.Dp,

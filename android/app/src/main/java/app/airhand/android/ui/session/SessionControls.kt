@@ -481,13 +481,13 @@ internal fun RightQuickRail(
                 }
             },
         shape = shape,
-        color = Color(0xC0121622),
+        color = Color(0xEB161B23),
         border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
     ) {
         Column(
-            Modifier.width(78.dp).padding(vertical = 8.dp),
+            Modifier.width(62.dp).padding(vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             RailButton(
                 icon = if (compactOnly) Icons.AutoMirrored.Outlined.KeyboardArrowLeft else Icons.Outlined.Menu,
@@ -523,8 +523,8 @@ private fun RailButton(
     val view = LocalView.current
     Column(
         Modifier
-            .width(70.dp)
-            .height(68.dp)
+            .width(54.dp)
+            .height(54.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (active) Brand.accent.copy(alpha = 0.8f) else Color.Transparent)
             .clickable(onClickLabel = desc) {
@@ -535,7 +535,7 @@ private fun RailButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(icon, null, tint = if (active) Brand.accent else Color.White.copy(alpha = 0.9f), modifier = Modifier.size(24.dp))
+        Icon(icon, null, tint = Color.White.copy(alpha = 0.94f), modifier = Modifier.size(24.dp))
         Text(desc, color = Color.White.copy(alpha = 0.88f), fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -956,7 +956,7 @@ internal fun RightSideDrawer(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val landscape = maxWidth > maxHeight
-        val drawerWidth = minOf(360.dp, maxWidth * (if (landscape) 0.56f else 0.86f))
+        val drawerWidth = minOf(360.dp, maxWidth * (if (landscape) 0.48f else 0.86f))
 
         AnimatedVisibility(
             visible = visible,
