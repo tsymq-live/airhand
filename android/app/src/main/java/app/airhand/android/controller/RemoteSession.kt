@@ -460,9 +460,9 @@ class RemoteSession(
     private var frameLimit: Pair<Codec, Int>? = null
 
     @Volatile
-    private var zoomShown: Pair<Float, Float>? = null
+    private var viewport: VideoFit.Viewport? = null
 
-    private var zoomWanted: Pair<Float, Float>? = null
+    private var pendingViewport: VideoFit.Viewport? = null
     private var zoomJob: Job? = null
 
     @Volatile
@@ -970,7 +970,10 @@ class RemoteSession(
     private fun decodableMaxShort(q: Quality): Int {
         var s = q.maxShort
         displays.value.firstOrNull { it.index == currentDisplay.value }?.let { d ->
-            zoomShown?.let { (w, h) -> s = VideoFit.looser(s, VideoFit.zoomMaxShort(d.width, d.height, w, h)) }
+            viewport?.let {
+                val auto = q.maxShort > 0 && Preset.match(q) != null
+                s = it.limit(d.width, d.height, s, auto)
+            }
             s = VideoDecoder.fitMaxShort(q.codec, d.width, d.height, s)
         }
         frameLimit?.let { (c, limit) -> if (c == q.codec) s = VideoFit.stricter(s, limit) }
@@ -993,8 +996,7 @@ class RemoteSession(
     @Synchronized
     private fun sendSettings() {
         val s = currentSettings()
-        sentSettings = s
-        command { Commands.settings(it, s) }
+        if (command { Commands.settings(it, s) }) sentSettings = s
     }
 
     private fun command(make: (sid: Int) -> JSONObject): Boolean {
@@ -1028,14 +1030,16 @@ class RemoteSession(
         if (fromUser) persistPrefs()
     }
 
-    fun setZoom(zoomed: Boolean, shownW: Float, shownH: Float) {
-        val want = if (zoomed) shownW to shownH else null
-        if (want == zoomWanted) return
-        zoomWanted = want
+    fun setViewport(width: Int, height: Int, zoom: Float, fit: Boolean) {
+        if (width <= 0 || height <= 0) return
+        val next = if (fit) VideoFit.Viewport(width, height, zoom) else null
+        if (next == pendingViewport) return
+        pendingViewport = next
+        val first = zoomJob == null
         zoomJob?.cancel()
         zoomJob = scope.launch {
-            delay(ZOOM_SETTLE_MS)
-            zoomShown = want
+            if (!first) delay(ZOOM_SETTLE_MS)
+            viewport = next
             refreshSettings()
         }
     }

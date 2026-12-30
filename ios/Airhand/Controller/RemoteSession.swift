@@ -126,8 +126,8 @@ final class RemoteSession {
     @ObservationIgnored private var preferredDisplayName: String?
     @ObservationIgnored private var prefsUpdatedAt: Int64 = 0
     @ObservationIgnored private var prefsDirtyByUser = false
-    @ObservationIgnored private var zoomShown: CGSize?
-    @ObservationIgnored private var zoomWanted: CGSize?
+    @ObservationIgnored private var viewport: VideoFit.Viewport?
+    @ObservationIgnored private var zoomWanted: VideoFit.Viewport?
     @ObservationIgnored private var zoomWork: DispatchWorkItem?
     @ObservationIgnored private var frameLimit: (Codec, Int)?
     @ObservationIgnored private var handlerIds: [UUID] = []
@@ -845,8 +845,8 @@ final class RemoteSession {
 
     private func decodableMaxShort(_ q: Quality) -> Int {
         var s = q.maxShort
-        if let d = displays.first(where: { $0.index == currentDisplay }), let z = zoomShown {
-            s = VideoFit.looser(s, VideoFit.zoomMaxShort(d.width, d.height, z.width, z.height))
+        if let d = displays.first(where: { $0.index == currentDisplay }), let viewport {
+            s = viewport.limit(d.width, d.height, cap: s, auto: q.maxShort > 0 && Preset.match(q) != nil)
         }
         if let (c, limit) = frameLimit, c == q.codec { s = VideoFit.stricter(s, limit) }
         return s
@@ -907,13 +907,14 @@ final class RemoteSession {
         if fromUser { persistPrefs() }
     }
 
-    func setZoom(_ zoomed: Bool, shown: CGSize) {
-        let want = zoomed ? shown : nil
+    func setViewport(size: CGSize, zoom: CGFloat) {
+        guard size.width > 0, size.height > 0 else { return }
+        let want = VideoFit.Viewport(size: size, zoom: zoom)
         if want == zoomWanted { return }
         zoomWanted = want
         zoomWork?.cancel()
         let w = DispatchWorkItem { [weak self] in
-            self?.zoomShown = want
+            self?.viewport = want
             self?.refreshSettings()
         }
         zoomWork = w
@@ -1468,6 +1469,23 @@ final class RemoteSession {
 }
 
 enum VideoFit {
+    struct Viewport: Equatable {
+        let size: CGSize
+        let zoom: CGFloat
+
+        func limit(_ srcW: Int, _ srcH: Int, cap: Int, auto: Bool) -> Int {
+            let short = min(srcW, srcH)
+            guard short > 0, size.width > 0, size.height > 0 else { return cap }
+            if zoom > 1 {
+                let need = VideoFit.zoomMaxShort(srcW, srcH, size.width * zoom, size.height * zoom)
+                return auto && cap == 0 ? need : VideoFit.looser(cap, need)
+            }
+            let scale = min(size.width / CGFloat(srcW), size.height / CGFloat(srcH))
+            guard auto, scale < 1 else { return cap }
+            return VideoFit.stricter(cap, max(360, Int(CGFloat(short) * scale + 1e-6)))
+        }
+    }
+
     static let zoomSteps = [720, 1080, 1440, 2160]
 
     static func zoomMaxShort(_ srcW: Int, _ srcH: Int, _ shownW: CGFloat, _ shownH: CGFloat) -> Int {

@@ -64,12 +64,21 @@ export class RemoteInput {
   private readonly doc: Document | null;
   private readonly ime?: LocalIme;
   private locate: Locate | null;
+  // undefined 继续在原窗口定位，null 只发送按键变化。
+  locateDrag?: (e: PointerEvent) => { x: number; y: number; stream?: number } | null | undefined;
   private send: (events: InputEvent[]) => void;
   private connected: () => boolean;
   private waitForPress = false;
   private _interactive = false;
   private _focused = false;
   private _capturing = false;
+  private captureAllowed = true;
+  setNativeCaptureAllowed(allowed: boolean) {
+    if (this.captureAllowed === allowed) return;
+    if (!allowed && this._capturing && this.pressed.size) this.releaseAll();
+    this.captureAllowed = allowed;
+    this.syncCapture();
+  }
   private queue: InputEvent[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private scheduled = false;
@@ -98,7 +107,7 @@ export class RemoteInput {
     return this.chordMap?.get(code) ?? code;
   }
   private syncCapture() {
-    const next = this._interactive && this._focused && this.connected();
+    const next = this.captureAllowed && this._interactive && this._focused && this.connected();
     if (next === this._capturing) return;
     this._capturing = next;
     this.onCaptureChange?.(next);
@@ -462,6 +471,7 @@ export class RemoteInput {
       }
       this.waitForPress = false;
     }
+    const dragging = this.buttons !== 0 && e.pointerType === "mouse" && edge !== "down";
     const buttons = this.buttonEvents(this.buttonsAfter(e, move, edge));
     if (this.relative) {
       this.moveBy(e);
@@ -472,9 +482,13 @@ export class RemoteInput {
       }
       if (buttons.length) this.enqueue(buttons, true);
     } else {
-      this.lastPointer = { clientX: e.clientX, clientY: e.clientY };
-      const p = this.pos(e);
-      if (e.pointerType === "mouse") this.cursor.move(this.lastPointer);
+      const other = dragging ? this.locateDrag?.(e) : undefined;
+      this.lastPointer = other === undefined ? { clientX: e.clientX, clientY: e.clientY } : null;
+      const p = other === undefined ? this.pos(e) : other;
+      if (e.pointerType === "mouse") {
+        if (this.lastPointer) this.cursor.move(this.lastPointer);
+        else this.cursor.leave();
+      }
       if (p) this.enqueue([{ type: "mouseMove", ...p }, ...buttons], urgent || buttons.length > 0);
       else if (buttons.length) this.enqueue(buttons, true);
     }

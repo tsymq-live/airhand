@@ -172,7 +172,7 @@ fn read_content() -> Result<Option<CachedClip>, arboard::Error> {
     if let Some(files) = get_files()? {
         return Ok(Some(CachedClip::Clip(Clip::Files(files))));
     }
-    match with_clipboard(|c| c.get_image()) {
+    match image::read() {
         Ok(img) => {
             if let Some(encoded) = image::encode_with(&img, all_expect_echo) {
                 return Ok(Some(match encoded {

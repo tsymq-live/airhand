@@ -97,13 +97,23 @@ fn candidate_tier(iface: &Interface, ip: IpAddr) -> u8 {
 }
 
 fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: &[Interface]) {
+    // OrbStack 的 IPv4 网段可变，按同名活动网桥的 IPv6 前缀识别双栈地址。
+    let orb_bridges: BTreeSet<_> = interfaces.iter()
+        .filter(|i| i.is_oper_up() && i.name.starts_with("bridge")
+            && matches!(i.ip(), IpAddr::V6(ip) if ip.segments()[..3] == [0xfd07, 0xb51a, 0xcc66]))
+        .map(|i| &i.name)
+        .collect();
     let mut by_interface: BTreeMap<_, BTreeSet<(u8, SocketAddr)>> = BTreeMap::new();
     for iface in interfaces.iter().filter(|i| i.is_oper_up()) {
         let ip = iface.ip().to_canonical();
         if ip.is_loopback() || !super::usable_ip(ip) || (ip.is_ipv6() && local.is_ipv4()) {
             continue;
         }
-        let tier = candidate_tier(iface, ip);
+        let tier = if orb_bridges.contains(&iface.name) {
+            3
+        } else {
+            candidate_tier(iface, ip)
+        };
         by_interface
             .entry((iface.is_p2p(), &iface.name))
             .or_default()
@@ -159,6 +169,8 @@ fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: 
     if extra.len() > room {
         let skip = u64::from(round.saturating_sub(1)) * room as u64 % extra.len() as u64;
         extra.rotate_left(skip as usize);
+        // 保留本轮候选集合及后续双栈保底，跨过末尾时将虚拟网卡排回末位。
+        extra[..room].sort_by_key(|&(tier, ..)| tier == 3);
     }
     out.extend(extra.into_iter().map(|(_, _, _, addr)| addr));
     super::limit_candidates(out);
@@ -271,6 +283,24 @@ mod tests {
     }
 
     #[test]
+    fn orbstack_dual_stack_follows_tunnel_even_when_listing_ipv4_only() {
+        let interfaces = [
+            iface("bridge100", "192.168.1.1"),
+            iface("bridge100", "fd07:b51a:cc66::1"),
+            iface("bridge0", "192.168.5.8"),
+            iface("wg0", "10.1.0.5"),
+        ];
+        for local in ["0.0.0.0:5000", "[::]:5000"] {
+            let mut out = Vec::new();
+            append(&mut out, local.parse().unwrap(), 1, &interfaces);
+            assert_eq!(out[0].ip(), "192.168.5.8".parse::<IpAddr>().unwrap());
+            assert_eq!(out[1].ip(), "10.1.0.5".parse::<IpAddr>().unwrap());
+            assert_eq!(out[2].ip(), "192.168.1.1".parse::<IpAddr>().unwrap());
+            assert_eq!(out.len(), if local.starts_with('[') { 4 } else { 3 });
+        }
+    }
+
+    #[test]
     fn deprioritizes_virtual_adapters_and_excludes_fake_ip_tun_ranges() {
         let mut vpn = iface("wg0", "10.200.0.2");
         vpn.is_p2p = true;
@@ -350,10 +380,7 @@ mod tests {
         for last in 1..=6 {
             interfaces.push(iface("en0", &format!("240e:36a:8320:1f00:000{last}::1")));
         }
-        let mut out = vec![
-            "116.207.111.111:22745".parse().unwrap(),
-            active,
-        ];
+        let mut out = vec!["116.207.111.111:22745".parse().unwrap(), active];
         append(&mut out, "[::]:57863".parse().unwrap(), 1, &interfaces);
 
         assert_eq!(out[1], active);

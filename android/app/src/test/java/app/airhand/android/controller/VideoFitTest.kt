@@ -5,6 +5,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VideoFitTest {
+    @Test fun viewportLimitsOnlyAutoAndKeepsTheSourceAspectRatio() {
+        val phone = VideoFit.Viewport(2400, 1080)
+        assertEquals(1080, phone.limit(3840, 2160, 0, true))
+        assertEquals(720, phone.limit(3840, 2160, 720, true))
+        assertEquals(0, phone.limit(3840, 2160, 0, false))
+        assertEquals(1440, phone.limit(3840, 2160, 1440, false))
+        assertEquals(607, phone.limit(2160, 3840, 1440, true))
+        assertEquals(360, VideoFit.Viewport(320, 180).limit(1920, 1080, 0, true))
+        assertEquals(0, phone.limit(1280, 720, 0, true))
+        assertEquals(1440, phone.limit(0, 0, 1440, true))
+        val zoom = phone.copy(zoom = 1.2f)
+        assertEquals(1440, zoom.limit(3840, 2160, 1080, true))
+        assertEquals(1440, zoom.limit(3840, 2160, 0, true))
+        assertEquals(0, zoom.limit(3840, 2160, 0, false))
+    }
+
     private val landscape4k = { w: Int, h: Int -> w <= 4096 && h <= 2304 }
 
     private val blocks1080p = { w: Int, h: Int -> w <= 4096 && h <= 4096 && ((w + 15) / 16) * ((h + 15) / 16) <= 8160 }

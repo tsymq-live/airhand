@@ -13,6 +13,17 @@ use tokio::sync::watch;
 
 use super::{POLL, hash, retry_write, sequence, with_clipboard};
 
+#[cfg(any(windows, test))]
+mod dibv5;
+
+pub(super) fn read() -> Result<ImageData<'static>, arboard::Error> {
+    match with_clipboard(|c| c.get_image()) {
+        #[cfg(windows)]
+        Err(arboard::Error::ConversionFailure) => dibv5::read(),
+        result => result,
+    }
+}
+
 const MAX_SIDE: usize = 16_384;
 const MAX_RGBA: usize = 64 << 20;
 const READ_CHUNK_TIMEOUT: Duration = Duration::from_secs(30);

@@ -5,13 +5,37 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 object VideoFit {
+    /** 使用视图的物理像素，不使用收到的帧大小，否则改变传输尺寸又会触发下一次请求。 */
+    data class Viewport(val width: Int, val height: Int, val zoom: Float = 1f) {
+        fun limit(srcW: Int, srcH: Int, cap: Int, auto: Boolean): Int {
+            val short = min(srcW, srcH)
+            if (short <= 0 || width <= 0 || height <= 0) return cap
+            if (zoom > 1f) {
+                val need = zoomMaxShort(srcW, srcH, width * zoom, height * zoom)
+                return if (auto && cap == 0) need else looser(cap, need)
+            }
+            if (!auto) return cap
+            val scale = min(width.toDouble() / srcW, height.toDouble() / srcH)
+            if (scale >= 1) return cap
+            return stricter(cap, max(MIN_SHORT, (short * scale + 1e-6).toInt()))
+        }
+    }
+
+    /** 缩到这么小还放不下，多半是解码器报的能力不对：不再缩，照原样 */
     private const val MIN_SHORT = 360
     private const val STEP = 8
 
+    /** 放大时要的分辨率按这几档（和画质设置里的分辨率一样）往上取，再往上就是原始分辨率 */
     private val ZOOM_STEPS = intArrayOf(720, 1080, 1440, 2160)
 
+    /** 放大不到这个比例就不再要更高的一档（和桌面控制台的 fit.ts 的 SNAP 一样） */
     private const val SNAP = 1.04f
 
+    /**
+     * 双指放大之后要的短边上限：对方的屏幕 `srcW`×`srcH`（像素）整个画面放大到 `shownW`×`shownH`（本机像素）时，
+     * 画面不用再被放大的分辨率。按档位往上取，免得手指每动一点都让对方重建编码器；
+     * 够到对方屏幕的短边就是原始分辨率（0）
+     */
     fun zoomMaxShort(srcW: Int, srcH: Int, shownW: Float, shownH: Float): Int {
         val short = min(srcW, srcH)
         if (short <= 0 || !(shownW > 0f && shownH > 0f)) return 0

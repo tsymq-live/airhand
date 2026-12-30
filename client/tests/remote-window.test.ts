@@ -667,7 +667,7 @@ test("能力配置不全局禁用 internal-toggle-maximize，远控窗口支持�
   assert.equal(mainPerms.includes("core:window:allow-start-dragging"), true);
 
   const remoteCap = parsed.get("remote.json")!;
-  assert.deepEqual(remoteCap.windows, ["remote"]);
+  assert.deepEqual(remoteCap.windows, ["remote", "session-tool-*"]);
   const remotePerms = remoteCap.permissions ?? [];
   assert.equal(remotePerms.includes("core:window:allow-start-dragging"), true);
   assert.equal(remotePerms.includes("core:window:allow-toggle-maximize"), true);

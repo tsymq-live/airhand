@@ -567,6 +567,7 @@ impl Rate {
 pub struct Flow {
     state: Mutex<FlowState>,
     cv: Condvar,
+    recovery: Mutex<Option<std::task::Waker>>,
 }
 
 impl Flow {
@@ -599,9 +600,23 @@ impl Flow {
         (seq, reference)
     }
 
+    pub fn set_recovery_waker(&self, wake: std::task::Waker) {
+        *self.recovery.lock().unwrap() = Some(wake);
+    }
+
     pub fn lost(&self, decoded: u32) -> bool {
-        let abandoned = self.state.lock().unwrap().lost(decoded, Instant::now());
+        self.lost_at(decoded, Instant::now())
+    }
+
+    fn lost_at(&self, decoded: u32, now: Instant) -> bool {
+        let abandoned = self.state.lock().unwrap().lost(decoded, now);
         self.cv.notify_all();
+        if abandoned {
+            let wake = self.recovery.lock().unwrap().clone();
+            if let Some(wake) = wake {
+                wake.wake();
+            }
+        }
         abandoned
     }
 
@@ -620,6 +635,8 @@ impl Flow {
         self.cv.notify_all();
     }
     pub fn wake(&self) {
+        // 与 wait_until 的最后一次 stop 检查同步，避免遗漏取消通知。
+        let _guard = self.state.lock().unwrap();
         self.cv.notify_all();
     }
     pub fn wait_window(&self, fps: u8, stop: &AtomicBool, timeout: Duration) -> bool {
@@ -654,6 +671,7 @@ impl Flow {
         self.state.lock().unwrap().sent.wrapping_add(1)
     }
     pub fn stopped(&self) {
+        self.recovery.lock().unwrap().take();
         self.state.lock().unwrap().stopped();
         self.cv.notify_all();
     }
@@ -774,7 +792,17 @@ mod tests {
 
     #[test]
     fn lost_frames_free_the_window() {
+        use std::sync::Arc;
+        #[derive(Default)]
+        struct Signal(AtomicBool);
+        impl std::task::Wake for Signal {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
         let f = Flow::default();
+        let signal = Arc::new(Signal::default());
+        f.set_recovery_waker(signal.clone().into());
         let stop = AtomicBool::new(false);
         let window = f.state.lock().unwrap().window_bytes();
         let mut seqs = Vec::new();
@@ -784,11 +812,16 @@ mod tests {
         }
         assert!(!f.wait_room(window / 4, &stop, Duration::ZERO));
         f.ack(seqs[0], Some(1));
+        // 控制端解到了第 2 帧（它的确认还在路上），之后的等不到了。编码器不能控制长期参考帧，只能编关键帧：
+        // 第一次报告先不管（重传多半还在路上），在途的帧照样等着
         assert!(!f.lost(seqs[1]));
         assert!(!f.recovering());
+        assert!(!signal.0.load(Ordering::Acquire));
         assert_eq!(f.state.lock().unwrap().inflight(), 3);
+        // 控制端重报了：第 3、4 帧作废
         let again = Instant::now() + crate::refs::KEY_REPEAT_MIN;
-        assert!(f.state.lock().unwrap().lost(seqs[1], again));
+        assert!(f.lost_at(seqs[1], again));
+        assert!(signal.0.load(Ordering::Acquire));
         assert_eq!(f.state.lock().unwrap().inflight(), 1);
         assert_eq!(f.state.lock().unwrap().pending_bytes, window / 4);
         assert!(f.recovering());

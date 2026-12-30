@@ -222,6 +222,8 @@ fn run(
     let mut settings = *ctrl.settings.lock().unwrap();
     let mut draw = settings.draw_cursor;
     let mut sub = screen.subscribe(settings.fps, settings.max_short, draw);
+    let mut recovery = sub.recovery();
+    ctrl.flow.set_recovery_waker(recovery.clone().into());
     let mut enc: Option<Encoder> = None;
     let mut hw_failures = 0u32;
     let mut gpu_failures = 0u32;
@@ -292,6 +294,8 @@ fn run(
                         "switching the capture"
                     );
                     sub = screen.subscribe(settings.fps, settings.max_short, draw);
+                    recovery = sub.recovery();
+                    ctrl.flow.set_recovery_waker(recovery.clone().into());
                 }
                 (frame_seq, cursor_seq, shape_seq) = (0, 0, 0);
                 last_frame = None;
@@ -321,7 +325,12 @@ fn run(
             Duration::from_millis(40)
         };
         let slot = sub.slot();
-        let (fs, cs) = slot.wait_change(frame_seq, cursor_seq, wait, draw);
+        let (fs, cs) = slot.wait_interruptible(frame_seq, cursor_seq, wait, draw, || {
+            recovery.take() || ctrl.stop.load(Ordering::Acquire)
+        });
+        if ctrl.stop.load(Ordering::Acquire) {
+            break;
+        }
 
         if cs > cursor_seq {
             cursor_seq = cs;

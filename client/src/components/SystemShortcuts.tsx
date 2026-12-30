@@ -42,6 +42,20 @@ export function SystemShortcuts({ s, screen, fullscreen }: {
     return pageFullscreen(screen.ownerDocument).bind(screen, mode, setStatus);
   }, [screen, mode]);
 
+  // WebView2 长按 Esc 释放键盘锁时画布仍可保持焦点，原生钩子也需要解除。
+  useLayoutEffect(() => {
+    if (screen !== s.screen) return;
+    s.mainImmersive = fullscreen;
+    return () => { s.mainImmersive = false; };
+  }, [s, screen, fullscreen]);
+
+  const capture = mode !== "local" && (fullscreen || (mode === "focus" && status === "locked"));
+  useLayoutEffect(() => {
+    if (!WINDOWED) return;
+    s.setShortcutCapture(screen, capture);
+    return () => s.setShortcutCapture(screen, false);
+  }, [s, screen, capture]);
+
   if (fullscreen || mode !== "focus" || status === "off") return null;
   return status === "locked" ? (
     <span className="badge" role="status" title={t("shortcuts.hint")}><IconKeyboard size={15} />{t("shortcuts.locked")}</span>

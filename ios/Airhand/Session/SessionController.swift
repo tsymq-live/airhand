@@ -820,6 +820,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func layoutVideo() {
+        updateStreamViewport()
         clampOffset()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1113,7 +1114,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         offset.x += (focus.x - cx) * (1 - f)
         offset.y += (focus.y - cy) * (1 - f)
         layoutVideo()
-        zoomChanged()
     }
 
     func pan(_ dx: CGFloat, _ dy: CGFloat) {
@@ -1135,17 +1135,21 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         layoutVideo()
     }
 
-    private func zoomChanged() {
-        let r = contentRect
-        let s = view.window?.screen.scale ?? UIScreen.main.scale
-        session.setZoom(zoom > 1.05, shown: CGSize(width: r.width * s, height: r.height * s))
+    private func updateStreamViewport() {
+        guard let scale = view.window?.screen.scale else { return }
+        // Keyboard appearance should pan the picture without resizing the stream.
+        var size = view.bounds.size
+        if let nav = navHost, !nav.view.isHidden {
+            size.height -= 52 + view.safeAreaInsets.bottom
+        }
+        session.setViewport(size: CGSize(width: size.width * scale, height: size.height * scale),
+                            zoom: zoom > 1.05 ? zoom : 1)
     }
 
     func fitScreen() {
         zoom = 1
         offset = .zero
         layoutVideo()
-        zoomChanged()
     }
 
     func haptic() { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }

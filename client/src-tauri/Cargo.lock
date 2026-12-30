@@ -104,6 +104,7 @@ dependencies = [
  "bytes",
  "cap-std",
  "cc",
+ "clipboard-win",
  "dirs",
  "dispatch2",
  "fast_image_resize",

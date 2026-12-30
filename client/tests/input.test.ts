@@ -784,6 +784,12 @@ test("onCaptureChange 跟随 focus/blur、interactive、reset 与窗口 focus/bl
   input.interactive = true;
   assert.deepEqual(states, [true]);
 
+  // 长按 Esc 退出接管不一定触发 blur，再次点击后才恢复。
+  input.setNativeCaptureAllowed(false);
+  input.setNativeCaptureAllowed(false);
+  input.setNativeCaptureAllowed(true);
+  assert.deepEqual(states.splice(1), [false, true]);
+
   hasFocus = false;
   winHandlers.get("blur")!({});
   assert.deepEqual(states, [true, false]);

@@ -65,6 +65,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 riv-gpu = { git = "https://github.com/sqlpxc/riv", tag = "v0.1.2" }
 
 [target.'cfg(windows)'.dependencies]
+clipboard-win = "5"
 dirs = "7"
 # 注册表：虚拟显示器驱动的设置（src/host/virtual_display/device.rs）
 winreg = "0.56"

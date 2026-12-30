@@ -339,11 +339,22 @@ impl FrameSlot {
         timeout: Duration,
         drawn: bool,
     ) -> (u64, u64) {
+        self.wait_interruptible(frame_after, cursor_after, timeout, drawn, || false)
+    }
+
+    pub(super) fn wait_interruptible(
+        &self,
+        frame_after: u64,
+        cursor_after: u64,
+        timeout: Duration,
+        drawn: bool,
+        interrupted: impl Fn() -> bool,
+    ) -> (u64, u64) {
         let st = self.state.lock().unwrap();
         let (st, _) = self
             .cv
             .wait_timeout_while(st, timeout, |s| {
-                s.seq_of(drawn) <= frame_after && s.cursor.seq <= cursor_after
+                s.seq_of(drawn) <= frame_after && s.cursor.seq <= cursor_after && !interrupted()
             })
             .unwrap();
         (st.seq_of(drawn), st.cursor.seq)
@@ -471,7 +482,36 @@ pub struct Subscription {
     id: u64,
 }
 
+// 每个编码器独立消费恢复信号，不能让共享采集的另一会话抢走通知。
+pub(super) struct Recovery {
+    capture: Weak<CaptureShared>,
+    pending: AtomicBool,
+}
+
+impl Recovery {
+    pub(super) fn take(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+}
+
+impl std::task::Wake for Recovery {
+    fn wake(self: Arc<Self>) {
+        if let Some(shared) = self.capture.upgrade() {
+            let _guard = shared.slot.state.lock().unwrap();
+            self.pending.store(true, Ordering::Release);
+            shared.slot.cv.notify_all();
+        }
+    }
+}
+
 impl Subscription {
+    pub(super) fn recovery(&self) -> Arc<Recovery> {
+        Arc::new(Recovery {
+            capture: Arc::downgrade(&self.shared),
+            pending: AtomicBool::new(false),
+        })
+    }
+
     pub(super) fn index(&self) -> u8 {
         self.shared.index
     }
