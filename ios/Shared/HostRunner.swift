@@ -244,7 +244,6 @@ final class ScreenEncoder {
     // ReplayKit extensions have a small memory budget. Don't allocate a
     // second native-sized RGB predictor alongside the VT pools at 4K.
     private static let corePixels = 1_048_576
-    private var lastPts: CMTime = .invalid
     private var fps = 30
     private var maxShort = 1080
     private var kbps = 4000
