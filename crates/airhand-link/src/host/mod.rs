@@ -5,6 +5,7 @@ pub mod queue;
 pub mod session;
 mod streams;
 pub mod terminal;
+mod wake;
 mod write;
 
 use std::collections::HashMap;
@@ -513,9 +514,26 @@ where
         sig.tun_env,
     ));
     let (kick_tx, _) = watch::channel(ByeReason::Kicked);
+    let wake_supported = sig.wake_lan && cfg!(any(target_os="windows",target_os="macos",target_os="linux"));
+    let mut wake_enabled = wake_supported && sig.account.is_some();
+    let mut wake_interval = tokio::time::interval(Duration::from_secs(90));
+    wake_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut wake_jobs = JoinSet::new();
     let mut rekey_again = false;
     loop {
         tokio::select! {
+            _ = wake_interval.tick(), if wake_enabled && wake_jobs.is_empty() => {
+                wake_jobs.spawn_blocking(|| (None, wake::discover()));
+            }
+            Some(result) = wake_jobs.join_next(), if !wake_jobs.is_empty() => {
+                if let Ok((job,adapters)) = result && wake_enabled {
+                    let msg = match job {
+                        Some((request,target)) => ClientMsg::WakeResult { request, sent: wake::send(&target,&adapters) },
+                        None => ClientMsg::WakeReport { networks: adapters.into_iter().map(|a|a.network).collect() },
+                    };
+                    write_signal(&mut sig.send, &msg).await?;
+                }
+            }
             Some(latencies) = lat_rx.recv() => {
                 debug_reg.set_latencies(&latencies);
                 write_signal(&mut sig.send, &ClientMsg::ReportLatency { latencies }).await?;
@@ -580,11 +598,24 @@ where
                     }
                     info!(code, "the server changed this host's secret, old reconnect tokens are void");
                 }
+                Some(ServerMsg::WakeLan {request,target}) if wake_enabled => {
+                    // Recheck the gateway at dispatch: a laptop may have moved since the last report.
+                    if target.valid() && wake_jobs.len()<2 {
+                        wake_jobs.spawn_blocking(move || (Some((request,target)),wake::discover()));
+                    } else {
+                        write_signal(&mut sig.send,&ClientMsg::WakeResult{request,sent:false}).await?;
+                    }
+                }
                 Some(ServerMsg::DeviceUnbound { device_id }) => {
+                    wake_enabled=false;
+                    wake_jobs=JoinSet::new();
                     info!(%device_id, "server unbound this host from its account");
                     events.unbound(&device_id);
                 }
                 Some(ServerMsg::AuthResult { account }) => {
+                    wake_jobs=JoinSet::new();
+                    wake_enabled = wake_supported && account.is_some();
+                    wake_interval.reset_immediately();
                     events.auth_changed(account.as_ref());
                 }
                 Some(ServerMsg::SessionDebugRequest { req_id, session_id }) => {
@@ -614,6 +645,8 @@ where
             Some(cmd) = cmds.recv() => {
                 info!(?cmd, "command from the local user");
                 if cmd == HostCmd::RefreshAuth {
+                    wake_enabled=false;
+                    wake_jobs=JoinSet::new();
                     write_signal(
                         &mut sig.send,
                         &ClientMsg::Authenticate {

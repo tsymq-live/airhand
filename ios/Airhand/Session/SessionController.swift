@@ -196,6 +196,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var customInput: UIHostingController<KeyboardInputPanel>!
     private var customInputView: UIInputView!
     private var edgeRailHost: UIHostingController<RightQuickRail>!
+    private let scrollbarGrip = UIView()
+    private var scrollbarPosition = CGPoint(x: 1, y: 1)
+    private var scrollbarDragStart = CGPoint.zero
+    private var scrollbarTravel = CGSize.zero
     private var scrollbarHost: UIHostingController<VirtualScrollbarView>!
     private var mouseBarHost: UIHostingController<VirtualMouseBar>!
     private var lastScrollCompact: Bool?
@@ -355,6 +359,17 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         addChild(scrollbarHost)
         view.addSubview(scrollbarHost.view)
         scrollbarHost.didMove(toParent: self)
+        scrollbarGrip.isHidden = true
+        scrollbarGrip.backgroundColor = UIColor(white: 0.14, alpha: 0.94)
+        scrollbarGrip.layer.cornerRadius = 8
+        let gripMark = UIView(frame: CGRect(x: 12, y: 11, width: 16, height: 3))
+        gripMark.backgroundColor = UIColor.white.withAlphaComponent(0.7)
+        gripMark.layer.cornerRadius = 1.5
+        gripMark.isUserInteractionEnabled = false
+        scrollbarGrip.addSubview(gripMark)
+        scrollbarGrip.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(moveScrollbar(_:))))
+        view.addSubview(scrollbarGrip)
+
 
         mouseBarHost = UIHostingController(rootView: VirtualMouseBar(state: virtualMouse))
         mouseBarHost.view.backgroundColor = .clear
@@ -609,6 +624,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         edgeGrabber.isHidden = !showBall
         edgeRailHost.view.isHidden = !showRail
         scrollbarHost.view.isHidden = !showScroll
+        scrollbarGrip.isHidden = !showScroll
         mouseBarHost.view.isHidden = !showMouse
 
         if !showMouse { virtualMouse.releaseAll() }
@@ -651,21 +667,25 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         edgeGrabber.frame = CGRect(x: b.width - safe.right - grabW, y: max(area.minY + 4, area.midY - grabH / 2), width: grabW, height: grabH)
         edgeGrabberPill.frame = CGRect(x: grabW - 7, y: (grabH - 44) / 2, width: 4, height: 44)
 
-        let railW: CGFloat = 42
-        let railH: CGFloat = keyboardHeight > 0 ? 44 : (session.viewOnly ? 86 : 168)
+        let railW: CGFloat = 62
+        let desktopShortcuts = ![OsKind.android, .ios, .unknown].contains(session.os)
+        let railItems: CGFloat = keyboardHeight > 0 || session.viewOnly ? 1 : (desktopShortcuts ? 4 : 2)
+        let railH = railItems * 54 + (railItems - 1) * 2 + 16
         let scrollW: CGFloat = 30
         let scrollH: CGFloat = compact ? 122 : 152
-        let showScroll = !scrollbarHost.view.isHidden
+        let gripHeight: CGFloat = 26
+        let railY = max(area.minY + 4, area.minY + (usableBottom - area.minY - railH) / 2)
+        edgeRailHost.view.frame = CGRect(x: area.maxX - railW, y: railY, width: railW, height: railH)
 
-        if !app.settings.floatingBall {
-            let groupH = railH + (showScroll ? 10 + scrollH : 0)
-            let groupY = max(area.minY + 4, area.minY + (usableBottom - area.minY - groupH) / 2)
-            edgeRailHost.view.frame = CGRect(x: b.width - safe.right - railW, y: groupY, width: railW, height: railH)
-            scrollbarHost.view.frame = CGRect(x: b.width - safe.right - scrollW - 6, y: groupY + railH + 10, width: scrollW, height: scrollH)
-        } else {
-            edgeRailHost.view.frame = CGRect(x: b.width - safe.right - railW, y: area.midY - railH / 2, width: railW, height: railH)
-            scrollbarHost.view.frame = CGRect(x: b.width - safe.right - scrollW - 10, y: max(area.minY + 8, usableBottom - scrollH - 10), width: scrollW, height: scrollH)
-        }
+        let minX = area.minX + 8
+        let minY = area.minY + 8
+        scrollbarTravel = CGSize(width: max(0, area.maxX - railW - 50 - minX),
+                                  height: max(0, usableBottom - scrollH - gripHeight - minY))
+        let x = minX + scrollbarPosition.x * scrollbarTravel.width
+        let y = minY + scrollbarPosition.y * scrollbarTravel.height
+        scrollbarGrip.frame = CGRect(x: x, y: y, width: 40, height: gripHeight)
+        scrollbarGrip.isHidden = scrollbarHost.view.isHidden
+        scrollbarHost.view.frame = CGRect(x: x + 5, y: y + gripHeight, width: scrollW, height: scrollH)
 
         let intrinsicMouseW = mouseBarHost.view.intrinsicContentSize.width
         let mouseW = min(250, max(intrinsicMouseW.isFinite && intrinsicMouseW > 0 ? intrinsicMouseW : 204, 196))
@@ -673,10 +693,28 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         mouseBarHost.view.frame = CGRect(x: area.minX + 10, y: max(area.minY + 8, usableBottom - mouseH - 6), width: mouseW, height: mouseH)
     }
 
+    @objc private func moveScrollbar(_ gesture: UIPanGestureRecognizer) {
+        if gesture.state == .began { scrollbarDragStart = scrollbarPosition }
+        if gesture.state == .cancelled {
+            scrollbarPosition = scrollbarDragStart
+            layoutFloatingControls()
+            return
+        }
+        let delta = gesture.translation(in: view)
+        if scrollbarTravel.width > 0 {
+            scrollbarPosition.x = min(1, max(0, scrollbarDragStart.x + delta.x / scrollbarTravel.width))
+        }
+        if scrollbarTravel.height > 0 {
+            scrollbarPosition.y = min(1, max(0, scrollbarDragStart.y + delta.y / scrollbarTravel.height))
+        }
+        layoutFloatingControls()
+    }
+
     private func bringChromeToFront() {
         if let nav = navHost { view.bringSubviewToFront(nav.view) }
         view.bringSubviewToFront(edgeRailHost.view)
         view.bringSubviewToFront(scrollbarHost.view)
+        view.bringSubviewToFront(scrollbarGrip)
         view.bringSubviewToFront(mouseBarHost.view)
         view.bringSubviewToFront(edgeGrabber)
         view.bringSubviewToFront(menuButton)
@@ -688,7 +726,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     private func drawerWidth(for bounds: CGRect) -> CGFloat {
         let landscape = bounds.width > bounds.height
-        return min(360, bounds.width * (landscape ? 0.56 : 0.86))
+        return min(360, bounds.width * (landscape ? 0.48 : 0.86))
     }
 
     override func viewDidLayoutSubviews() {

@@ -22,6 +22,7 @@ pub struct OwnedDeviceView {
     #[serde(flatten)]
     pub device: OwnedDeviceRecord,
     pub online: bool,
+    pub wake_status: &'static str,
     pub active_sessions: usize,
     pub live_name: Option<String>,
     pub live_os: Option<String>,
@@ -35,6 +36,7 @@ pub async fn list_devices(
     let saved = state.store.list_saved_devices(&user.user_id).await?;
     let groups = state.store.list_device_groups(&user.user_id).await?;
     let live = state.broker.online_device_lives();
+    let targets = state.store.wake_networks(user.user_id.clone()).await?;
 
     let owned_views: Vec<OwnedDeviceView> = owned
         .into_iter()
@@ -43,12 +45,20 @@ pub async fn list_devices(
                 OwnedDeviceView {
                     device,
                     online: true,
+                    wake_status: "online",
                     active_sessions: l.active_sessions,
                     live_name: Some(l.name.clone()),
                     live_os: Some(l.os.clone()),
                 }
             } else {
                 OwnedDeviceView {
+                    wake_status: targets.get(&device.id).map_or("unsupported", |networks| {
+                        state
+                            .broker
+                            .wake_relay(&user.user_id, &device.id, networks, false)
+                            .err()
+                            .unwrap_or("ready")
+                    }),
                     device,
                     online: false,
                     active_sessions: 0,
@@ -79,6 +89,30 @@ pub struct BindDeviceRequest {
     prefs: Option<serde_json::Value>,
     group_id: Option<String>,
     preferred_node_id: Option<String>,
+}
+
+pub async fn wake_device(
+    State(state): State<HttpState>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    // No client-provided MAC, IP, port or relay ID is accepted.
+    let targets = state.store.wake_networks(user.user_id.clone()).await?;
+    let status = match state.broker.wake_relay(
+        &user.user_id,
+        &id,
+        targets.get(&id).ok_or_else(|| ApiError::not_found("device_not_found", "Device not found"))?,
+        true,
+    ) {
+        Err(reason) => reason,
+        Ok(Some(rx)) => match tokio::time::timeout(std::time::Duration::from_secs(8), rx).await {
+            Ok(Ok(true)) => "sent",
+            Ok(Ok(false)) => "failed",
+            _ => "timeout",
+        },
+        Ok(None) => "failed",
+    };
+    Ok(Json(serde_json::json!({"status":status})))
 }
 
 pub async fn bind_device(

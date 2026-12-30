@@ -96,7 +96,7 @@ impl AlipayConfig {
         fields.insert("sign_type".into(), "RSA2".into());
         fields.insert("timestamp".into(), alipay_timestamp());
         fields.insert("version".into(), "1.0".into());
-        fields.insert("biz_content".into(), serde_json::to_string(&biz_content).map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "payment_encoding_failed", "could not encode Alipay request"))?);
+        fields.insert("biz_content".into(), encode_biz_content(&biz_content));
         if let Some(url) = &self.notify_url { fields.insert("notify_url".into(), url.clone()); }
         let content = sign_content(&fields);
         let key = load_app_private_key(&self.private_key_der)?;
@@ -122,7 +122,9 @@ impl AlipayConfig {
         let fields = self.signed_fields(method, biz_content)?;
         let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()
             .map_err(|_| ApiError::new(StatusCode::BAD_GATEWAY, "alipay_unavailable", "could not create Alipay request client"))?;
-        let response = client.post(&self.gateway).form(&fields).send().await
+        let response = client.post(&self.gateway)
+            .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded; charset=UTF-8")
+            .form(&fields).send().await
             .map_err(|_| ApiError::new(StatusCode::BAD_GATEWAY, "alipay_unavailable", "Alipay is temporarily unavailable"))?;
         if !response.status().is_success() {
             return Err(ApiError::new(StatusCode::BAD_GATEWAY, "alipay_bad_response", "Alipay returned an unsuccessful HTTP status"));
@@ -170,7 +172,7 @@ pub struct ReturnQuery { out_trade_no: Option<String> }
 
 pub async fn list_paid_plans(State(state): State<HttpState>, AuthUser(_user): AuthUser) -> Result<Json<Value>, ApiError> {
     let plans = state.store.list_plans().await?;
-    let plans = plans.into_iter().map(|p| p.plan).filter(|p| p.enabled && !p.is_default && p.price_cents > 0).collect::<Vec<_>>();
+    let plans = plans.into_iter().map(|p| p.plan).filter(|p| p.enabled && !p.is_default && p.price_cents > 0 && p.currency == "CNY" && p.billing_period != crate::subscriptions::BillingPeriod::Free).collect::<Vec<_>>();
     Ok(Json(json!({ "plans": plans })))
 }
 
@@ -513,6 +515,35 @@ fn parse_amount_cents(value: &str) -> Option<i64> {
     if parts.next().is_some() || decimals.len() > 2 || decimals.chars().any(|c| !c.is_ascii_digit()) { return None; }
     let decimal = if decimals.is_empty() { 0 } else { decimals.parse::<i64>().ok()? * if decimals.len() == 1 { 10 } else { 1 } };
     units.checked_mul(100)?.checked_add(decimal)
+}
+
+// Escape non-ASCII code units before signing so the gateway receives an
+// ASCII JSON string and decodes the original Unicode when parsing biz_content.
+fn encode_biz_content(value: &Value) -> String {
+    use std::fmt::Write;
+    let json = value.to_string();
+    let mut encoded = String::with_capacity(json.len());
+    for unit in json.encode_utf16() {
+        if unit <= 0x7f {
+            encoded.push(unit as u8 as char);
+        } else {
+            write!(encoded, r"\u{unit:04x}").expect("writing to String cannot fail");
+        }
+    }
+    encoded
+}
+
+#[cfg(test)]
+#[test]
+fn biz_content_preserves_unicode_through_form_encoding() {
+    let content = json!({ "subject": r#"Airhand Plus 中文年付 "套装" 🚀"# });
+    let encoded = encode_biz_content(&content);
+    assert!(encoded.is_ascii());
+    let wire = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("biz_content", &encoded)
+        .finish();
+    let (_, gateway_value) = url::form_urlencoded::parse(wire.as_bytes()).next().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&gateway_value).unwrap(), content);
 }
 
 fn safe_subject(raw: &str) -> String {

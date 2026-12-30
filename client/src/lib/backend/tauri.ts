@@ -192,6 +192,7 @@ const account: AccountBackend = {
   payment: (action) => invoke("account_payment", { action }),
   openPortal: (upgrade = false) => invoke<void>("account_open_portal", { upgrade }),
   listDevices: () => invoke<CloudDevicesSnapshot>("cloud_list_devices"),
+  wakeOwned: (id) => invoke<import("../api").WakeResult>("cloud_wake_owned", { id }),
   updateOwned: (id, patch) => invoke<OwnedDevice>("cloud_update_owned", { id, patch }),
   unbindOwned: (id) => invoke<void>("cloud_unbind_owned", { id }),
   upsertSaved: (input: UpsertSavedDeviceInput) => invoke<CloudSavedDevice>("cloud_upsert_saved", { input }),

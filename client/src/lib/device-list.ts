@@ -185,3 +185,16 @@ export function filterAndSortQuickDevices(
 
   return out;
 }
+
+export const deviceSections = ["online", "saved", "offline"] as const;
+export type DeviceSection = typeof deviceSections[number];
+
+export function groupByPresence(rows: UnifiedDevice[], sessions: ReadonlyMap<string, unknown>) {
+  const sections: Record<DeviceSection, UnifiedDevice[]> = { online: [], saved: [], offline: [] };
+  for (const row of rows) {
+    if (row.online || sessions.has(row.code)) sections.online.push(row);
+    else if (row.online === false) sections.offline.push(row);
+    else sections.saved.push(row);
+  }
+  return sections;
+}

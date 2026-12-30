@@ -407,6 +407,13 @@ async fn cloud_devices_saved_devices_and_groups_crud() {
     assert!(bound["deviceToken"].as_str().unwrap().starts_with("ahd_"));
     let did = bound["device"]["id"].as_str().unwrap().to_string();
 
+    let wake = format!("/api/devices/owned/{did}/wake");
+    assert_eq!(jpost(&app, &wake, json!({}), None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(jpost(&app, &wake, json!({}), Some(&eve_auth)).await.0, StatusCode::NOT_FOUND);
+    let (status, reply) = jpost(&app, &wake, json!({"mac":"02:00:00:00:00:01"}), Some(&admin_auth)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["status"], "unsupported");
+
     assert_eq!(jpatch(&app, &format!("/api/devices/owned/{did}"), json!({ "alias": "Hijacked" }), Some(&eve_auth)).await.0, StatusCode::NOT_FOUND);
 
     let (st, patched) = jpatch(&app, &format!("/api/devices/owned/{did}"), json!({ "alias": "Home Rig", "groupId": null }), Some(&admin_auth)).await;

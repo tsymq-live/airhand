@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var confirmNewCode = false
     @State private var confirmForget = false
     @State private var confirmClear = false
+    @State private var showPaywall = false
     @State private var confirmSignOut = false
     @State private var showTips = false
     @State private var hostCode = SavedHostCode.load()
@@ -307,14 +308,15 @@ struct SettingsView: View {
                             Text(L.t("account_open_dashboard")).foregroundStyle(Theme.text)
                         }
                     }
-                    if let upgradeURL = URL(string: "\(base)/manage/account/upgrade") {
-                        Button { UIApplication.shared.open(upgradeURL) } label: {
-                            HStack(spacing: 12) {
-                                SettingsIconBadge(systemName: "sparkles", tint: Theme.accent, size: 28)
-                                Text(L.t("account_upgrade_plan")).foregroundStyle(Theme.text)
-                            }
-                        }
+                }
+                Button { showPaywall = true } label: {
+                    HStack(spacing: 12) {
+                        SettingsIconBadge(systemName: "sparkles", tint: Theme.accent, size: 28)
+                        Text(L.t("account_upgrade_plan")).foregroundStyle(Theme.text)
                     }
+                }
+                .fullScreenCover(isPresented: $showPaywall) {
+                    SubscriptionPaywall(account: acct)
                 }
                 Button(role: .destructive) { confirmSignOut = true } label: {
                     HStack(spacing: 12) {

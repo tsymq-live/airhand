@@ -176,6 +176,14 @@ An app session starts without streaming the desktop. It sends the list of window
 
 Click **Terminal** on connect or device list (or **⋮ More → Open terminal** on Android) to open a user-session shell (Windows ConPTY helper / macOS & Linux login shell; custom via `terminal_shell`) without streaming video. Paired/same-account auth only; toggle **Allow remote terminal** in tray. Survives 30-min drops (1 MiB backlog); `Ctrl+C` copies selection or sends SIGINT. Mobile clients render natively with up to 8 independent tabs per host across multiple hosts concurrently (`+` new tab, hold tab to rename, green dot for unread output, `Ctrl+Tab` / `Ctrl+Shift+Tab` on external keyboard; closing a home card ends all tabs for that host), sticky key bar, touch scroll, pinch font size, copy filter/selection sheet (Android also includes a multi-line local command editor with session history), and keyboard overlay without resizing the remote PTY.
 
+## Wake-on-LAN
+
+Update the server, controller and both desktop hosts. Bind both hosts to the same account and enable magic-packet wake in the target firmware and network driver. Let both hosts connect before putting the target to sleep. Keep another Windows, macOS or Linux host online on the same LAN. It can relay packets even if its own adapter cannot wake it.
+
+Choose **Wake** next to the offline computer in **My devices**. The controller can be outside the LAN. A sent receipt confirms a local UDP port 9 broadcast. Wait for the device to come online to confirm success. Try wired Ethernet and sleep first. Shutdown support depends on hardware and power settings. Linux detection requires readable `ethtool` wake settings. Wireless isolation and broadcast filtering can block delivery.
+
+Bound hosts report LAN identifiers derived from gateway MAC and private IPv4 subnet, plus wake-enabled adapter MACs over encrypted signaling. The server stores the last target report with the device record and removes it when the record is deleted.
+
 ## Language
 
 Supports **English** and **Simplified Chinese** (follows OS unless overridden in tray/console and saved to `config.toml` `language`). Remote/server notices render in your local language; logs are always English.

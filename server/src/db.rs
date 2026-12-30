@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use rusqlite::Connection;
 
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 pub fn open_and_migrate(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent() {
@@ -493,6 +493,14 @@ fn migrate(db: &Connection, wal: bool) -> Result<()> {
             );
             PRAGMA user_version = 13;
             COMMIT;"#,
+        )?;
+    }
+    if version < 14 {
+        db.execute_batch(
+            "BEGIN IMMEDIATE;
+            ALTER TABLE account_devices ADD COLUMN wake_json TEXT NOT NULL DEFAULT '[]';
+            PRAGMA user_version = 14;
+            COMMIT;",
         )?;
     }
     Ok(())

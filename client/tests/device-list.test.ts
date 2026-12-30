@@ -4,6 +4,7 @@ import type { CloudDevicesSnapshot, SavedDevice } from "../src/lib/api.ts";
 import {
   buildUnifiedDevices,
   filterAndSortQuickDevices,
+  groupByPresence,
   rowSessionOpts,
 } from "../src/lib/device-list.ts";
 
@@ -283,4 +284,16 @@ test("filterAndSortQuickDevices 按在线可连 > 已保存 > 已打开 > 离线
     filterAndSortQuickDevices(rows, { query: "ubuntu", groupId: "all", openCodes: new Set(), locale: "en" }).map((r) => r.code),
     ["200002"],
   );
+});
+
+test("presence sections keep saved devices separate and prefer an open desktop", () => {
+  const rows = buildUnifiedDevices({ signedIn: true, cloud: makeCloud(), devices: [], localIdentity: {} });
+  const offline = rows.find(row => row.online === false)!;
+  const normal = groupByPresence(rows, new Map());
+  assert.deepEqual(normal.saved, rows.filter(row => row.online === null));
+  assert.deepEqual(normal.online, rows.filter(row => row.online === true));
+  assert.deepEqual(normal.offline, rows.filter(row => row.online === false));
+  const active = groupByPresence(rows, new Map([[offline.code, {}]]));
+  assert.ok(active.online.includes(offline));
+  assert.ok(!active.offline.includes(offline));
 });

@@ -195,6 +195,8 @@ pub struct OwnedDevice<P = ()> {
     #[serde(default)]
     pub online: bool,
     #[serde(default)]
+    pub wake_status: String,
+    #[serde(default)]
     pub active_sessions: usize,
     #[serde(default)]
     pub live_name: Option<String>,

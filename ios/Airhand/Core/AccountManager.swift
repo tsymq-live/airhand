@@ -523,6 +523,12 @@ final class AccountManager {
         return parsed["ok"] ?? NSNull()
     }
 
+    func payment(_ action: String, fields: JSON = [:]) async throws -> JSON {
+        var request = fields
+        request["action"] = action
+        return try await rpcObj("payment", params: ["request": request])
+    }
+
     private func rpcObj(
         _ op: String,
         params: JSON = [:],

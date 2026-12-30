@@ -8,7 +8,7 @@ use airhand_link::wire::read_msg;
 use airhand_proto::handshake::MAX_MSG;
 use airhand_proto::signal::{
     AccountInfo, ClientMsg, ConnectError, NodeLatency, Peer, Reclaim, ResumeToken, ServerMsg,
-    SessionGrant,
+    SessionGrant, WakeNetwork,
 };
 use airhand_proto::{CODE_MAX, CODE_MIN, MAX_SIGNAL_MSG};
 use anyhow::{Result, bail};
@@ -69,7 +69,27 @@ pub(super) struct ControllerConn {
     pub(super) tx: SignalTx,
 }
 
+#[derive(Default)]
+struct WakeRelay {
+    networks: Vec<WakeNetwork>,
+    reported: Option<Instant>,
+    last_request: Option<Instant>,
+    pending: Option<(u64, tokio::sync::oneshot::Sender<bool>)>,
+}
+
+impl WakeRelay {
+    fn matches(&self, target: &WakeNetwork) -> bool {
+        target.valid()
+            && target.mac.is_some()
+            && self
+                .reported
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(220))
+            && self.networks.iter().any(|n| n.lan == target.lan)
+    }
+}
+
 pub(super) struct HostEntry {
+    wake: WakeRelay,
     conn_id: u64,
     pub(super) ready: bool,
     secrets: Secrets,
@@ -335,6 +355,54 @@ impl Broker {
                     }
                     let _ = host.tx.send(ServerMsg::AuthResult { account: info });
                 }
+                (ClientMsg::WakeReport { networks }, Some(c)) => {
+                    if networks.len() > 8 || !networks.iter().all(WakeNetwork::valid) {
+                        continue;
+                    }
+                    let account = {
+                        let mut hosts = self.hosts.lock();
+                        let Some(h) = hosts
+                            .get_mut(&c)
+                            .filter(|h| h.conn_id == conn_id && h.ready && !h.released)
+                        else {
+                            continue;
+                        };
+                        if h.wake
+                            .reported
+                            .is_some_and(|at| at.elapsed() < Duration::from_secs(10))
+                        {
+                            continue;
+                        }
+                        h.wake.networks = networks.clone();
+                        h.wake.reported = Some(Instant::now());
+                        h.account.clone()
+                    };
+                    if let Some(a) = account {
+                        let targets = networks.into_iter().filter(|n| n.mac.is_some()).collect();
+                        if let Err(e) = self
+                            .store
+                            .save_wake_networks(a.user_id, a.device_id, targets)
+                            .await
+                        {
+                            warn!("could not persist wake capabilities: {e:?}");
+                        }
+                    }
+                }
+                (ClientMsg::WakeResult { request, sent }, Some(c)) => {
+                    let mut hosts = self.hosts.lock();
+                    if let Some(h) = hosts.get_mut(&c)
+                        && h.conn_id == conn_id
+                        && h.account.is_some()
+                        && !h.released
+                        && h.wake
+                            .pending
+                            .as_ref()
+                            .is_some_and(|(id, _)| *id == request)
+                        && let Some((_, tx)) = h.wake.pending.take()
+                    {
+                        let _ = tx.send(sent);
+                    }
+                }
                 (ClientMsg::ReportLatency { latencies }, Some(c)) => {
                     self.update_host_latencies(conn_id, c, latencies);
                 }
@@ -379,6 +447,7 @@ impl Broker {
                 .get_mut(&code)
                 .filter(|h| h.conn_id == conn_id && !h.released)
             {
+                h.wake = WakeRelay::default();
                 let old = h.account.take();
                 if let Some(old_acct) = old
                     && next_acct.as_ref().map(|a| &a.device_id) != Some(&old_acct.device_id)
@@ -545,6 +614,7 @@ impl Broker {
         hosts.insert(
             code,
             HostEntry {
+                wake: WakeRelay::default(),
                 conn_id: host.conn_id,
                 ready: false,
                 secrets,
@@ -1243,6 +1313,64 @@ impl Broker {
             let oldest = waiting.remove(0);
             forget_waiter(&mut all, oldest, ctrl.conn_id);
         }
+    }
+
+    // Both the list and the POST handler check the current, authenticated host registry.
+    pub fn wake_relay(
+        &self,
+        user: &str,
+        device: &str,
+        targets: &[WakeNetwork],
+        dispatch: bool,
+    ) -> Result<Option<tokio::sync::oneshot::Receiver<bool>>, &'static str> {
+        let mut hosts = self.hosts.lock();
+        if targets.is_empty() {
+            return Err("unsupported");
+        }
+        if hosts.values().any(|h| {
+            h.ready && !h.released && h.account.as_ref().is_some_and(|a| a.device_id == device)
+        }) {
+            return Err("online");
+        }
+        let mut reason = "noRelay";
+        for h in hosts.values_mut() {
+            if !h.ready
+                || h.released
+                || !h
+                    .account
+                    .as_ref()
+                    .is_some_and(|a| a.user_id == user && a.device_id != device)
+            {
+                continue;
+            }
+            let Some(target) = targets.iter().find(|n| h.wake.matches(n)) else {
+                continue;
+            };
+            if !dispatch {
+                return Ok(None);
+            }
+            if h.wake
+                .last_request
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(10))
+            {
+                reason = "busy";
+                continue;
+            }
+            let request = rand::random();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if h.tx
+                .send(ServerMsg::WakeLan {
+                    request,
+                    target: target.clone(),
+                })
+                .is_ok()
+            {
+                h.wake.last_request = Some(Instant::now());
+                h.wake.pending = Some((request, tx));
+                return Ok(Some(rx));
+            }
+        }
+        Err(reason)
     }
 
     pub fn online_device_lives(&self) -> HashMap<String, OnlineDeviceLive> {

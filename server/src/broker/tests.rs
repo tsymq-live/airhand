@@ -3503,3 +3503,115 @@ async fn subscription_bandwidth_throttle_and_cross_account_file_limit_overrides(
     assert_eq!(carol_grant.file_limit, Some(0));
     assert!(matches!(next(&mut guest_host).await, ServerMsg::Incoming { file_limit: Some(0), .. }));
 }
+
+#[tokio::test]
+async fn wake_only_via_authenticated_same_lan_peer_with_receipt() {
+    use airhand_proto::signal::WakeNetwork;
+    let (broker, cfg) = start().await;
+    let (user, _) = mk_user(&broker, "wake-owner").await;
+    let (token, relay) = bind_dev(&broker, &user, "helper", "linux", Some("ab".repeat(32))).await;
+    let (_, target) = bind_dev(&broker, &user, "sleeping", "Windows", Some("cd".repeat(32))).await;
+    let network = WakeNetwork {
+        lan: [7; 32],
+        mac: Some([2, 1, 2, 3, 4, 5]),
+    };
+    broker
+        .store()
+        .save_wake_networks(user.clone(), target.id.clone(), vec![network.clone()])
+        .await
+        .unwrap();
+    assert!(
+        broker
+            .store()
+            .wake_networks("other".to_string())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let devices = broker.store().wake_networks(user.clone()).await.unwrap();
+    let targets = &devices[&target.id];
+    assert_eq!(
+        broker
+            .wake_relay(&user, &target.id, targets, true)
+            .unwrap_err(),
+        "noRelay"
+    );
+    let (mut host, _) = register(&with_token(&cfg, token), None).await;
+    assert!(host.wake_lan);
+    write_msg(
+        &mut host.send,
+        &ClientMsg::WakeReport {
+            networks: vec![WakeNetwork {
+                lan: network.lan,
+                mac: None,
+            }],
+        },
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while broker
+            .wake_relay(&user, &target.id, targets, false)
+            .is_err()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        broker
+            .wake_relay("other", &target.id, targets, true)
+            .unwrap_err(),
+        "noRelay"
+    );
+    assert_eq!(
+        broker
+            .wake_relay(&user, &relay.id, targets, true)
+            .unwrap_err(),
+        "online"
+    );
+    let other = WakeNetwork {
+        lan: [8; 32],
+        mac: network.mac,
+    };
+    assert_eq!(
+        broker
+            .wake_relay(&user, &target.id, &[other], true)
+            .unwrap_err(),
+        "noRelay"
+    );
+    let receipt = broker
+        .wake_relay(&user, &target.id, targets, true)
+        .unwrap()
+        .unwrap();
+    let ServerMsg::WakeLan {
+        request,
+        target: got,
+    } = next(&mut host).await
+    else {
+        panic!("expected wake command")
+    };
+    assert!(got == network);
+    write_msg(
+        &mut host.send,
+        &ClientMsg::WakeResult {
+            request,
+            sent: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), receipt)
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    assert_eq!(
+        broker
+            .wake_relay(&user, &target.id, targets, true)
+            .unwrap_err(),
+        "busy"
+    );
+}

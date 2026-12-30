@@ -122,6 +122,8 @@ pub struct ServerHello {
     pub account: Option<AccountInfo>,
     #[n(4)]
     pub relay_nodes: Vec<RelayNodeSummary>,
+    #[n(5)]
+    pub wake_lan: Option<bool>,
 }
 
 impl ServerHello {
@@ -132,6 +134,7 @@ impl ServerHello {
             api_url: None,
             account: None,
             relay_nodes: Vec::new(),
+            wake_lan: None,
         }
     }
 
@@ -151,8 +154,36 @@ impl ServerHello {
     }
 }
 
+/// Only devices with a confirmed magic-packet setting advertise a target MAC.
+/// Other adapters can still relay on their local broadcast domain.
+#[derive(Encode, Decode, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct WakeNetwork {
+    #[n(0)]
+    pub lan: [u8; 32],
+    #[n(1)]
+    pub mac: Option<[u8; 6]>,
+}
+
+impl WakeNetwork {
+    pub fn valid(&self) -> bool {
+        self.lan != [0; 32] && self.mac.is_none_or(|m| m != [0; 6] && m[0] & 1 == 0)
+    }
+}
+
 #[derive(Encode, Decode, Clone)]
 pub enum ClientMsg {
+    #[n(7)]
+    WakeReport {
+        #[n(0)]
+        networks: Vec<WakeNetwork>,
+    },
+    #[n(8)]
+    WakeResult {
+        #[n(0)]
+        request: u64,
+        #[n(1)]
+        sent: bool,
+    },
     #[n(0)]
     Register {
         #[n(0)]
@@ -208,6 +239,8 @@ pub enum ClientMsg {
 impl std::fmt::Debug for ClientMsg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::WakeReport { .. } => f.write_str("WakeReport"),
+            Self::WakeResult { sent, .. } => f.debug_tuple("WakeResult").field(sent).finish(),
             Self::Register {
                 reclaim,
                 keep,
@@ -299,6 +332,13 @@ impl ConnectOutcome {
 
 #[derive(Encode, Decode, Clone)]
 pub enum ServerMsg {
+    #[n(10)]
+    WakeLan {
+        #[n(0)]
+        request: u64,
+        #[n(1)]
+        target: WakeNetwork,
+    },
     #[n(0)]
     Registered {
         #[n(0)]
@@ -380,6 +420,7 @@ pub enum ServerMsg {
 impl std::fmt::Debug for ServerMsg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::WakeLan { .. } => f.write_str("WakeLan"),
             Self::Registered { code, .. } => f
                 .debug_struct("Registered")
                 .field("code", code)

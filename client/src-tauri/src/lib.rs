@@ -1909,6 +1909,15 @@ async fn cloud_list_devices(
 }
 
 #[tauri::command]
+async fn cloud_wake_owned(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<serde_json::Value, account::AccountError> {
+    state.ensure_unlocked_account()?;
+    run_account(&state, move |acct| acct.wake_owned(&id)).await
+}
+
+#[tauri::command]
 async fn cloud_update_owned(
     state: tauri::State<'_, AppState>,
     id: String,
@@ -3005,6 +3014,7 @@ pub fn run() {
             account_open_portal,
             account_payment,
             cloud_list_devices,
+            cloud_wake_owned,
             cloud_update_owned,
             cloud_unbind_owned,
             cloud_upsert_saved,

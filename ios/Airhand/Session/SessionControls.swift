@@ -339,7 +339,7 @@ struct RightQuickRail: View {
                 }
             }
         }
-        .frame(width: 78)
+        .frame(width: 62)
         .padding(.vertical, 8)
         .background(
             Color(red: 0.07, green: 0.07, blue: 0.08, opacity: 0.92),
@@ -389,7 +389,7 @@ struct RightQuickRail: View {
                     .multilineTextAlignment(.center)
                     .minimumScaleFactor(0.8)
             }
-                .frame(width: 70, height: 68)
+                .frame(width: 54, height: 54)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(active ? Theme.accent.opacity(0.85) : Color.clear)

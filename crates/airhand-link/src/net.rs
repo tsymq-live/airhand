@@ -217,6 +217,7 @@ pub struct DirectTransport {
 }
 
 pub struct Signal {
+    pub wake_lan: bool,
     pub conn: Connection,
     pub send: SendStream,
     pub recv: RecvStream,
@@ -747,6 +748,7 @@ async fn handshake(
         .into());
     }
     Ok(Signal {
+        wake_lan: resp.wake_lan == Some(true),
         conn,
         send,
         recv,

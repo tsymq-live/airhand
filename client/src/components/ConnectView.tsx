@@ -13,7 +13,7 @@ import {
 } from "../lib/actions";
 import { bestCodec } from "../lib/codec";
 import {
-  buildUnifiedDevices, cloudSavedTitle, ownedTitle, padCode, rowSessionOpts, type UnifiedDevice,
+  buildUnifiedDevices, deviceSections, groupByPresence, type DeviceSection, cloudSavedTitle, ownedTitle, padCode, rowSessionOpts, type UnifiedDevice,
 } from "../lib/device-list";
 import { UNLOCK_PIN_MAX_LEN, canQuickConnectFromRowEvent, deviceTitle, isValidUnlockPin } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
@@ -27,8 +27,8 @@ import { AccountButton } from "./AccountMenu";
 import { CopyButton, ServerIndicator } from "./AppMenu";
 import {
   DeviceOsIcon, IconAppWindow, IconAssist, IconBolt, IconClose,
-  IconFileTransfer, IconPortMapping, IconEye, IconEyeOff, IconFolder, IconGridFilled, IconInfo, IconLock, IconMonitor,
-  IconMoreVertical, IconPencil, IconPlay, IconRefresh, IconSearch, IconSettings,
+  IconFileTransfer, IconPortMapping, IconEye, IconEyeOff, IconFolder, IconGrid, IconInfo, IconLock, IconMonitor,
+  IconMoreVertical, IconPencil, IconChevron, IconCheck, IconPower, IconRefresh, IconSearch, IconSettings,
   IconShield, IconSort, IconSupport, IconTerminal, IconUser, IconWarn,
 } from "./Icons";
 import { Logo } from "./Logo";
@@ -38,7 +38,7 @@ import { BeingControlledBadge, WindowButtons } from "./TitleBar";
 const SettingsPage = lazy(() => import("./SettingsPage").then((m) => ({ default: m.SettingsPage })));
 const SupportPage = lazy(() => import("./SupportPage").then((m) => ({ default: m.SupportPage })));
 
-type SortMode = "default" | "name" | "status";
+type SortMode = "default" | "name";
 const DEVICE_BATCH = 30;
 
 function lastSeen(seconds: number) {
@@ -169,6 +169,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
   const [sortMode, setSortMode] = useState<SortMode>("default");
+  const [collapsed, setCollapsed] = useState<Partial<Record<DeviceSection, boolean>>>({});
   const [limit, setLimit] = useState(DEVICE_BATCH);
   const tableRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -217,7 +218,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
     for (const r of allRows) {
       if (r.groupId) map.set(r.groupId, (map.get(r.groupId) ?? 0) + 1);
     }
-    return { total: allRows.length, online: allRows.filter(r => r.online === true).length, map };
+    return { total: allRows.length, map };
   }, [allRows]);
 
   const filtered = useMemo(() => {
@@ -228,15 +229,20 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
       return !q || [r.title, r.hostname, r.os, r.code, fmtCode(r.code)].some((v) => v.toLowerCase().includes(q));
     });
     if (sortMode === "name") out.sort((a, b) => a.title.localeCompare(b.title, getLang() === "zh" ? "zh-CN" : "en"));
-    else if (sortMode === "status") {
-      const rank = (r: UnifiedDevice) => (r.code && openSessions.has(r.code)) ? 0 : r.online === true ? 1 : r.online === null ? 2 : 3;
-      out.sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title));
-    }
     return out;
-  }, [allRows, groupFilter, query, sortMode, openSessions]);
+  }, [allRows, groupFilter, query, sortMode]);
 
-  const visible = filtered.slice(0, limit);
-  const hasMore = filtered.length > limit;
+  useEffect(() => setCollapsed({}), [query, groupFilter]);
+  const sections = useMemo(() => groupByPresence(filtered, openSessions), [filtered, openSessions]);
+  // Only expanded rows consume the shared infinite-scroll budget.
+  let remaining = limit;
+  const visible = deviceSections.map(kind => {
+    const rows = sections[kind];
+    const items = collapsed[kind] ? [] : rows.slice(0, Math.max(0, remaining));
+    if (!collapsed[kind]) remaining -= rows.length;
+    return { kind, count: rows.length, items };
+  });
+  const hasMore = remaining < 0;
   useEffect(() => {
     setLimit(DEVICE_BATCH);
     tableRef.current?.scrollTo(0, 0);
@@ -291,13 +297,12 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
       <div className="dl-header">
         <span className="dl-header-icon"><IconMonitor size={22} /></span>
         <h1>{t("home.nav.devices")}</h1>
-        <span className="dl-summary">{t("home.summary", { online: groupCounts.online, total: groupCounts.total })}</span>
       </div>
 
       <div className="dl-search-row">
         <label className="dl-search-pill">
           <IconSearch size={17} />
-          <input value={query} placeholder={t("home.searchPlaceholder")} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQuery("")} />
+          <input value={query} aria-label={t("home.deviceSearch")} placeholder={t("home.deviceSearch")} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQuery("")} />
           {query && <button type="button" className="dl-search-clear" aria-label={t("connect.clear")} onClick={() => setQuery("")}><IconClose size={13} /></button>}
         </label>
         <button type="button" className="dl-refresh-btn" title={t("home.refresh")} aria-label={t("home.refresh")} onClick={() => void handleRefresh()}>
@@ -308,7 +313,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
       <div className="dl-groups-row">
         <div className="dl-groups-list">
           <button type="button" className={`dl-chip ${groupFilter === "all" ? "active" : ""}`} onClick={() => setGroupFilter("all")}>
-            <IconGridFilled size={14} /><span>{t("home.allDevices")}</span><span className="dl-chip-count">{groupCounts.total}</span>
+            <IconGrid size={14} /><span>{t("home.allDevices")}</span><span className="dl-chip-count">{groupCounts.total}</span>
           </button>
           {groups.map((g) => (
             <div key={g.id} className={`dl-chip-wrap ${groupFilter === g.id ? "active" : ""}`}>
@@ -393,45 +398,55 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
         ) : (
           <div className="dl-table" role="table" aria-label={t("home.nav.devices")}>
             <div className="dl-thead" role="row">
-              {(["name", "group", "status"] as const).map(col => (
-                <div key={col} className={`dl-th dl-col-${col}`} role="columnheader" aria-sort={sortMode === col ? "ascending" : undefined}>
-                  {col === "group" ? t("home.colGroup") : (
-                    <button type="button" className="dl-sort-btn" title={t("home.sortHint")} onClick={() => setSortMode(m => m === col ? "default" : col)}>
-                      {t(col === "name" ? "home.colName" : "home.colStatus")}<IconSort size={13} className={sortMode === col ? "active" : undefined} />
-                    </button>
-                  )}
-                </div>
-              ))}
+              <div className="dl-th dl-col-name" role="columnheader" aria-sort={sortMode === "name" ? "ascending" : "none"}>
+                <button type="button" className="dl-sort-btn" title={t("home.sortHint")} onClick={() => setSortMode(m => m === "name" ? "default" : "name")}>
+                  {t("home.colName")}<IconSort size={13} className={sortMode === "name" ? "active" : undefined} />
+                </button>
+              </div>
+              <div className="dl-th dl-col-group" role="columnheader">{t("home.colGroup")}</div>
               <div className="dl-th dl-col-act" role="columnheader">{t("home.colActions")}</div>
             </div>
-            <div className="dl-tbody" role="rowgroup">
-              {visible.length === 0 ? <div className="dl-no-match muted small">{t("devices.noMatch")}</div> : visible.map((row) => (
-                <DeviceTableRow
-                  key={row.key} row={row} session={row.code ? openSessions.get(row.code) : undefined}
-                  groups={groups} disabled={busy || !onlineServer} editing={editingRowKey === row.key} menuOpen={menuRowKey === row.key}
-                  onConnect={() => row.code && void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), rowSessionOpts(row))}
-                  onFiles={() => { setMenuRowKey(null); if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), tool: "files" }); }}
-                  onPorts={api.kind === "desktop" ? () => {
-                    setMenuRowKey(null);
-                    if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), tool: "ports" });
-                  } : undefined}
-                  onViewOnly={() => { setMenuRowKey(null); if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), viewOnly: true }); }}
-                  onApp={() => { setMenuRowKey(null); if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), application: true }); }}
-                  onTerminal={() => { setMenuRowKey(null); if (row.code) void openTerminal(row.code, rowSessionOpts(row)); }}
-                  onStartEdit={() => { setMenuRowKey(null); setEditingRowKey(row.key); }}
-                  onConfigurePin={() => { setMenuRowKey(null); setPinRow(row); }}
-                  onCommitEdit={(v) => commitRename(row, v)} onCancelEdit={() => setEditingRowKey(null)}
-                  onToggleMenu={() => setMenuRowKey((cur) => (cur === row.key ? null : row.key))}
-                  onCloseMenu={() => setMenuRowKey(null)}
-                  onMoveGroup={(gid) => {
-                    setMenuRowKey(null);
-                    if (row.source === "owned" && row.owned) void moveOwnedDeviceGroup(row.owned.id, gid).catch(onErrNotice);
-                    else if (row.source === "cloudSaved" && row.cloudSaved) void moveCloudSavedGroup(row.cloudSaved.id, gid).catch(onErrNotice);
-                  }}
-                  onRemove={() => removeRow(row)}
-                />
-              ))}
-            </div>
+            {!filtered.length && <div className="dl-no-match muted small">{t("devices.noMatch")}</div>}
+            {visible.map(({ kind, count, items }) => count > 0 && (
+              <div key={kind} className="dl-tbody" role="rowgroup">
+                <div role="row">
+                  <div role="cell" aria-colspan={3}>
+                    <button type="button" className={`dl-section ${kind}`} aria-expanded={!collapsed[kind]}
+                      onClick={() => setCollapsed(prev => ({ ...prev, [kind]: !prev[kind] }))}>
+                      <IconChevron size={14} />
+                      <strong>{t(`home.section.${kind}`)}</strong> ({count})
+                      <span>{t(collapsed[kind] ? "home.expand" : "home.collapse")}</span>
+                    </button>
+                  </div>
+                </div>
+                {items.map(row => (
+                  <DeviceTableRow
+                    onNotice={setNoticeText} key={row.key} row={row} session={row.code ? openSessions.get(row.code) : undefined}
+                    groups={groups} disabled={busy || !onlineServer} editing={editingRowKey === row.key} menuOpen={menuRowKey === row.key}
+                    onConnect={() => row.code && void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), rowSessionOpts(row))}
+                    onFiles={() => { setMenuRowKey(null); if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), tool: "files" }); }}
+                    onPorts={api.kind === "desktop" ? () => {
+                      setMenuRowKey(null);
+                      if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), tool: "ports" });
+                    } : undefined}
+                    onViewOnly={() => { setMenuRowKey(null); if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), viewOnly: true }); }}
+                    onApp={() => { setMenuRowKey(null); if (row.code) void openSession(row.code, row.local?.quality ?? presetSettings(DEFAULT_PRESET, codec), { ...rowSessionOpts(row), application: true }); }}
+                    onTerminal={() => { setMenuRowKey(null); if (row.code) void openTerminal(row.code, rowSessionOpts(row)); }}
+                    onStartEdit={() => { setMenuRowKey(null); setEditingRowKey(row.key); }}
+                    onConfigurePin={() => { setMenuRowKey(null); setPinRow(row); }}
+                    onCommitEdit={(v) => commitRename(row, v)} onCancelEdit={() => setEditingRowKey(null)}
+                    onToggleMenu={() => setMenuRowKey((cur) => (cur === row.key ? null : row.key))}
+                    onCloseMenu={() => setMenuRowKey(null)}
+                    onMoveGroup={(gid) => {
+                      setMenuRowKey(null);
+                      if (row.source === "owned" && row.owned) void moveOwnedDeviceGroup(row.owned.id, gid).catch(onErrNotice);
+                      else if (row.source === "cloudSaved" && row.cloudSaved) void moveCloudSavedGroup(row.cloudSaved.id, gid).catch(onErrNotice);
+                    }}
+                    onRemove={() => removeRow(row)}
+                  />
+                ))}
+              </div>
+            ))}
             {hasMore && <div ref={endRef} className="dl-end" aria-hidden />}
           </div>
         )}
@@ -443,9 +458,10 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
 }
 
 function DeviceTableRow({
-  row, session, groups, disabled, editing, menuOpen, onConnect, onFiles, onPorts, onViewOnly, onApp, onTerminal,
+  onNotice, row, session, groups, disabled, editing, menuOpen, onConnect, onFiles, onPorts, onViewOnly, onApp, onTerminal,
   onStartEdit, onConfigurePin, onCommitEdit, onCancelEdit, onToggleMenu, onCloseMenu, onMoveGroup, onRemove,
 }: {
+  onNotice: (message: string) => void;
   row: UnifiedDevice; session: RemoteSession | undefined; groups: DeviceGroup[];
   disabled: boolean; editing: boolean; menuOpen: boolean;
   onConnect: () => void; onFiles: () => void; onPorts?: () => void; onViewOnly: () => void; onApp: () => void; onTerminal: () => void; onStartEdit: () => void; onConfigurePin: () => void;
@@ -454,17 +470,31 @@ function DeviceTableRow({
 }) {
   const t = useT();
   useSession(session);
+  const [waking, setWaking] = useState(false);
+  const wakeStatus = row.owned?.wakeStatus;
+  const canWake = wakeStatus === "ready" && !!api.account && !waking;
+  const wake = async () => {
+    if (!canWake || !api.account) return;
+    setWaking(true);
+    try {
+      const { status } = await api.account.wakeOwned(row.id);
+      onNotice(t(`home.wake.${status}`));
+      if (status !== "sent") void loadCloudDevices();
+    } catch (err) {
+      onNotice(accountErrorText(err));
+    } finally {
+      setWaking(false);
+    }
+  };
   const validCode = /^[1-9]\d{5}$/.test(row.code);
   const canConnect = session ? true : !disabled && validCode && row.online !== false;
   const canStart = !disabled && validCode && row.online !== false;
   const rowConnectHint = canConnect && !editing ? t(session ? "home.doubleClickSwitch" : "home.doubleClickConnect") : undefined;
 
+  const [groupOpen, setGroupOpen] = useState(false);
   const group = groups.find(g => g.id === row.groupId)?.name;
   const rtt = session?.state === "live" ? session.stats.rttMs : null;
   const seen = row.online === false && !session ? row.owned?.lastSeenAt : null;
-  const statusKind = session
-    ? (session.state === "live" ? "online" : session.state === "closed" ? "offline" : "busy")
-    : (row.online === true ? "online" : row.online === false ? "offline" : "saved");
   const statusLabel = session
     ? (session.state === "live" ? t("home.statusOpen") : sessionStateText(session))
     : (row.online === true ? t("cloud.online") : row.online === false ? t("cloud.offline") : t("home.statusSaved"));
@@ -474,7 +504,8 @@ function DeviceTableRow({
       className={`dl-tr ${row.online === false && !session ? "is-offline" : ""} ${canConnect && !editing ? "can-connect" : ""}`}
       role="row"
       tabIndex={canConnect && !editing ? 0 : undefined}
-      title={rowConnectHint}
+      title={[rowConnectHint, statusLabel, rtt != null && Math.round(rtt) + " ms",
+        seen && t("home.lastSeen", { time: lastSeen(seen) })].filter(Boolean).join(" · ")}
       onDoubleClick={(e) => {
         if (canQuickConnectFromRowEvent(e.target, { canConnect, editing, menuOpen })) onConnect();
       }}
@@ -503,30 +534,46 @@ function DeviceTableRow({
             <>
               <div className="dl-title-line">
                 <span className="dl-name-text" title={[row.hostname, row.os, row.code && fmtCode(row.code), rowConnectHint].filter(Boolean).join(" · ")}>{row.title}</span>
-                {row.hostname && row.hostname !== row.title && <span className="dl-host" title={row.hostname}>{row.hostname}</span>}
                 {row.local?.unlockPin && <span className="dl-pin-badge" title={t("devices.unlockPinBadge")} aria-label={t("devices.unlockPinBadge")}><IconLock size={12} /></span>}
               </div>
-              {row.code && <span className="dl-code-hint mono">{fmtCode(row.code)}<CopyDeviceCode code={row.code} /></span>}
             </>
           )}
         </div>
       </div>
 
       <div className="dl-td dl-col-group" role="cell">
-        {group ? <span title={group}>{group}</span> : "—"}
+        {row.source === "local" || !groups.length ? "—" : (
+          <div className="menu-anchor dl-group-anchor">
+            <button type="button" className="dl-group-tag" aria-expanded={groupOpen}
+              title={t("cloud.moveGroup")} aria-label={t("cloud.moveGroup") + " · " + (group || t("home.noGroup"))}
+              onClick={() => setGroupOpen(v => !v)}>{group || "—"}</button>
+            {groupOpen && (
+              <Popover className="dropdown left dl-group-popup" onClose={() => setGroupOpen(false)}>
+                {[...groups, { id: null, name: t("home.noGroup") }].map(g => (
+                  <button type="button" key={g.id ?? "none"} className="dd-item" aria-pressed={row.groupId === g.id}
+                    onClick={() => { setGroupOpen(false); if (g.id !== row.groupId) onMoveGroup(g.id); }}>
+                    <span>{g.name}</span>{row.groupId === g.id && <IconCheck size={16} />}
+                  </button>
+                ))}
+              </Popover>
+            )}
+          </div>
+        )}
       </div>
-      <div className="dl-td dl-col-status" role="cell">
-        <span className={`dl-status ${statusKind}`}><span className="dl-status-dot" /><span>{statusLabel}</span></span>
-        {rtt != null && <small>{Math.round(rtt)} ms</small>}
-        {seen != null && seen > 0 && <small title={new Date(seen * 1000).toLocaleString()}>{t("home.lastSeen", { time: lastSeen(seen) })}</small>}
-      </div>
-
       <div className="dl-td dl-col-act" role="cell">
-        <DeviceActions disabled={!canStart} onFiles={onFiles} onPorts={onPorts} onApp={isWindowsOrUnknownOs(row.os) ? onApp : undefined}
+        <DeviceActions compact disabled={!canStart} onFiles={onFiles} onPorts={onPorts} onApp={isWindowsOrUnknownOs(row.os) ? onApp : undefined}
           onViewOnly={onViewOnly} onTerminal={onTerminal} />
-        <button type="button" className="dl-connect-btn" disabled={!canConnect} onClick={onConnect}>
-          <IconPlay size={11} /><span>{t(session ? "home.switch" : "home.connect")}</span>
-        </button>
+        {row.online === false && !session ? (
+          <span title={t(wakeStatus === "ready" ? "home.wake.ready" : wakeStatus === "noRelay" ? "home.wake.noRelay" : "home.wake.unsupported")}>
+            <button type="button" disabled={!canWake} aria-busy={waking} className="dl-connect-btn" onClick={() => void wake()}>
+              {waking ? <span className="spinner tiny" /> : <IconPower size={14} />}{t("home.wake")}
+            </button>
+          </span>
+        ) : (
+          <button type="button" className="dl-connect-btn" disabled={!canConnect} onClick={onConnect}>
+            {t(session ? "home.switch" : "connect.desktop")}
+          </button>
+        )}
         <div className="menu-anchor">
           <button type="button" className={`dl-more-btn ${menuOpen ? "on" : ""}`} title={t("home.more")} aria-label={t("home.more")} aria-expanded={menuOpen} onClick={onToggleMenu}>
             <IconMoreVertical size={16} />

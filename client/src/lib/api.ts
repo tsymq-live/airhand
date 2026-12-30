@@ -908,7 +908,10 @@ export interface BrowserLoginPoll {
   state: AccountState | null;
 }
 
+export type WakeResult = { status: "sent" | "online" | "noRelay" | "busy" | "failed" | "unsupported" | "timeout" };
+
 export interface OwnedDevice {
+  wakeStatus?: "ready" | "online" | "noRelay" | "unsupported";
   id: string;
   userId: string;
   ownerUsername: string;
@@ -1143,6 +1146,7 @@ export interface AccountBackend {
   payment(action: PaymentAction): Promise<PaymentResult>;
   openPortal(upgrade?: boolean): Promise<void>;
   listDevices(): Promise<CloudDevicesSnapshot>;
+  wakeOwned(id: string): Promise<WakeResult>;
   updateOwned(id: string, patch: UpdateDevicePatch): Promise<OwnedDevice>;
   unbindOwned(id: string): Promise<void>;
   upsertSaved(input: UpsertSavedDeviceInput): Promise<CloudSavedDevice>;

@@ -499,6 +499,7 @@ class WebConsole extends ConsoleLink implements Backend {
       window.open(`${url.replace(/\/+$/, "")}/manage${upgrade ? "/account/upgrade" : ""}`, "_blank", "noopener,noreferrer");
     },
     listDevices: () => accountFetch<CloudDevicesSnapshot>("devices"),
+    wakeOwned: (id) => this.accountJson<import("../api").WakeResult>(`devices/owned/${encodeURIComponent(id)}/wake`, "POST"),
     updateOwned: (id, patch: UpdateDevicePatch) => this.accountJson<OwnedDevice>(`devices/owned/${encodeURIComponent(id)}`, "PATCH", patch),
     unbindOwned: (id) => this.accountJson<void>(`devices/owned/${encodeURIComponent(id)}`, "DELETE"),
     upsertSaved: (input: UpsertSavedDeviceInput) => this.accountJson<CloudSavedDevice>("devices/saved", "POST", input),

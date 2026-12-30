@@ -916,6 +916,11 @@ impl AccountManager {
         Ok(self.authed_json(Method::GET, "/api/devices", None)?.1)
     }
 
+    pub fn wake_owned(&self, id: &str) -> Result<serde_json::Value, AccountError> {
+        let id = validate_path_segment(id)?;
+        Ok(self.authed_json(Method::POST, &format!("/api/devices/owned/{id}/wake"), None)?.1)
+    }
+
     pub fn update_owned(
         &self,
         id: &str,

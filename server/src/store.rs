@@ -2479,6 +2479,40 @@ impl Store {
         .await
     }
 
+    pub async fn save_wake_networks(
+        &self,
+        user: String,
+        device: String,
+        networks: Vec<airhand_proto::signal::WakeNetwork>,
+    ) -> StoreResult<()> {
+        let json = serde_json::to_string(&networks).expect("fixed-size network fields");
+        self.db_task(move |conn| {
+            conn.execute("UPDATE account_devices SET wake_json=?1 WHERE user_id=?2 AND id=?3 AND wake_json<>?1",params![json,user,device])?;
+            Ok(())
+        }).await
+    }
+
+    pub async fn wake_networks(
+        &self,
+        user: String,
+    ) -> StoreResult<HashMap<String, Vec<airhand_proto::signal::WakeNetwork>>> {
+        self.db_task(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id,wake_json FROM account_devices WHERE user_id=?1",
+            )?;
+            let rows = stmt.query_map([user], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            let mut devices = HashMap::new();
+            for row in rows {
+                let (id, json) = row?;
+                devices.insert(id, serde_json::from_str(&json).unwrap_or_default());
+            }
+            Ok(devices)
+        })
+        .await
+    }
+
     pub async fn record_device_registered(
         &self,
         device_id: &str,

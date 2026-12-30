@@ -106,6 +106,7 @@ async fn host_auth_hello_refresh_and_unbound() {
         assert_eq!(client_hello.auth_token.as_deref(), Some("ahd_tok_1"));
 
         let server_hello = ServerHello {
+            wake_lan: None,
             version: SIGNAL_VERSION,
             file_limit: None,
             api_url: Some("https://relay.test:8443".into()),
@@ -235,6 +236,7 @@ async fn controller_meta_and_device_status_handlers() {
         assert_eq!(client_hello.auth_token.as_deref(), Some("ahs_tok_1"));
 
         let server_hello = ServerHello {
+            wake_lan: None,
             version: SIGNAL_VERSION,
             file_limit: None,
             api_url: Some("https://relay.test:8443".into()),

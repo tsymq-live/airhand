@@ -518,10 +518,13 @@ impl Broker {
             _ => (None, None, None),
         };
 
-        let hello = ServerHello::new(self.settings.file_limit())
+        let mut hello = ServerHello::new(self.settings.file_limit())
             .with_api_url(self.settings.public_api_url())
             .with_account(account_info)
             .with_relay_nodes(self.nodes.healthy_summaries());
+        if role == Role::Host {
+            hello.wake_lan = Some(true);
+        }
         write_msg(&mut send, &hello).await?;
         info!(%peer, conn_id, ?role, %name, %os, version, authenticated = host_account.is_some() || ctrl_account.is_some(), "client connected");
 

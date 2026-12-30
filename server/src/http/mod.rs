@@ -638,6 +638,7 @@ pub fn router_with_static(state: HttpState, static_root: Option<PathBuf>) -> Rou
         .route("/api/account/payments/return", get(payments::payment_return))
         .route("/api/admin/payments/orders/{out_trade_no}/refund", get(payments::admin_refund_query).post(payments::admin_refund))
         .route("/api/devices", get(devices::list_devices))
+        .route("/api/devices/owned/{id}/wake", post(devices::wake_device))
         .route("/api/devices/bind", post(devices::bind_device))
         .route(
             "/api/devices/owned/{id}",

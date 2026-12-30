@@ -758,7 +758,7 @@ async function pushCloudDevicePrefsNow(
     if (typeof accountBackend.updateOwned !== "function") return;
     const updated = await accountBackend.updateOwned(owned.id, { prefs: patchCloudPrefs(owned.prefs, snap.prefs) });
     if (!sameSession()) return;
-    patchCloud((c) => ({ ownedDevices: c.ownedDevices.map((d) => (d.id === owned.id ? { ...d, ...updated } : d)) }));
+    patchCloud((c) => ({ ownedDevices: c.ownedDevices.map((d) => (d.id === owned.id ? { ...d, ...updated, online: d.online, wakeStatus: d.wakeStatus } : d)) }));
     return;
   }
   const saved = findCloudSaved(st.cloud, snap.code, snap.hostKey);
@@ -910,7 +910,7 @@ function syncSavedToCloud(
               if (latest) {
                 store.setCloud({
                   ...latest,
-                  ownedDevices: latest.ownedDevices.map((d) => (d.id === owned.id ? { ...d, ...updated } : d)),
+                  ownedDevices: latest.ownedDevices.map((d) => (d.id === owned.id ? { ...d, ...updated, online: d.online, wakeStatus: d.wakeStatus } : d)),
                 });
               }
             })
@@ -1168,7 +1168,14 @@ export async function refreshCloudDevicesIfStale(maxAgeMs = 5000): Promise<void>
 
 export function initAccount(): () => void {
   let disposed = false;
-  const unStatus = api.onDeviceStatus((u) => store.applyDeviceStatus(u));
+  let wakeRefresh: ReturnType<typeof setTimeout> | undefined;
+  const unStatus = api.onDeviceStatus((u) => {
+    store.applyDeviceStatus(u);
+    // Give a newly connected helper time to report its network adapters.
+    if (!store.get().cloud?.ownedDevices.some(d => !d.online && d.wakeStatus)) return;
+    clearTimeout(wakeRefresh);
+    wakeRefresh = setTimeout(() => { if (!disposed) void loadCloudDevices(); }, u.online ? 6000 : 500);
+  });
   const accountBackend = api.account;
   if (!accountBackend) return unStatus;
   const applyState = (next: AccountState) => {
@@ -1194,6 +1201,7 @@ export function initAccount(): () => void {
     .catch((e) => console.warn("can't load account state", e));
   return () => {
     disposed = true;
+    clearTimeout(wakeRefresh);
     unStatus();
     unChanged();
     unMeta();
@@ -1330,7 +1338,7 @@ export async function refreshAccountState(): Promise<AccountState | null> {
 async function updateOwnedField(id: string, patch: UpdateDevicePatch) {
   if (!api.account) return;
   const updated = await api.account.updateOwned(id, patch);
-  patchCloud((c) => ({ ownedDevices: c.ownedDevices.map((d) => (d.id === id ? { ...d, ...updated } : d)) }));
+  patchCloud((c) => ({ ownedDevices: c.ownedDevices.map((d) => (d.id === id ? { ...d, ...updated, online: d.online, wakeStatus: d.wakeStatus } : d)) }));
 }
 
 async function updateSavedField(id: string, patch: UpdateDevicePatch) {
