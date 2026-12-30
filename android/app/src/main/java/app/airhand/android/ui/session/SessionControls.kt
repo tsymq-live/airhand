@@ -130,6 +130,9 @@ internal object VirtualScrollMath {
     }
 }
 
+internal val wheelWidth = 42.dp
+internal fun wheelHeight(compact: Boolean) = if (compact) 138.dp else 166.dp
+
 @Composable
 internal fun VirtualScrollbar(
     speedPercent: Int,
@@ -144,8 +147,8 @@ internal fun VirtualScrollbar(
     var thumbOffsetPx by remember(compact, density) { mutableFloatStateOf(0f) }
     var dragging by remember(compact, density) { mutableStateOf(false) }
 
-    val width = 42.dp
-    val totalHeight = if (compact) 138.dp else 166.dp
+    val width = wheelWidth
+    val totalHeight = wheelHeight(compact)
     val buttonHeight = if (compact) 32.dp else 36.dp
     val thumbHeight = if (compact) 30.dp else 38.dp
     val maxTravelPx = with(density) {

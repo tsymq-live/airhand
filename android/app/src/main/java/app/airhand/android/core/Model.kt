@@ -7,15 +7,23 @@ enum class Codec(val id: Int, val wire: String, val mime: String, val label: Str
     H264(0, "h264", "video/avc", "H.264"),
     H265(1, "h265", "video/hevc", "H.265 / HEVC"),
     AV1(2, "av1", "video/av01", "AV1"),
-    // Desktop-only wire IDs. Never advertise them as Android hardware decoders.
     AV1_HIGH(3, "av1High", "", "AV1 4:4:4"),
     RIV(4, "riv", "", "RIV");
+
+    val rivBit get() = when (this) {
+        AV1 -> 4
+        H265 -> 8
+        H264 -> 16
+        else -> 0
+    }
 
     companion object {
         fun fromWire(s: String?): Codec? = entries.firstOrNull { it.wire.equals(s, ignoreCase = true) }
         fun fromId(id: Int): Codec? = entries.firstOrNull { it.id == id }
 
-        val PRIORITY = listOf(AV1, H265, H264)
+        val VIDEO = listOf(AV1, H265, H264)
+        val ANDROID = listOf(RIV) + VIDEO
+        val PRIORITY = ANDROID
     }
 }
 
@@ -34,6 +42,7 @@ data class Quality(
     val maxShort: Int,
     val adaptive: Boolean = true,
     val codec: Codec = Codec.H264,
+    val rivVideoMask: Int = 0,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("fps", fps)
@@ -41,6 +50,7 @@ data class Quality(
         .put("maxShort", maxShort)
         .put("adaptive", adaptive)
         .put("codec", codec.wire)
+        .apply { if (codec == Codec.RIV) put("rivVideoMask", rivVideoMask) }
 
     companion object {
         fun parse(o: JSONObject?): Quality? {

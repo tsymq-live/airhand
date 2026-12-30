@@ -58,6 +58,33 @@ pub(crate) fn classify_encoder_failure(
     FailureAction::RecreateSoftware
 }
 
+// RIV 的画布和视频层独立恢复，不把视频层故障记入普通编码器黑名单。
+#[derive(Default)]
+struct RivRecovery {
+    failed_source: Option<u64>,
+    hardware_failed: bool,
+    lossless: bool,
+}
+
+impl RivRecovery {
+    fn failed(&mut self, hardware: bool, source: Option<u64>) {
+        if let Some(id) = source {
+            self.failed_source = Some(id);
+        } else if hardware {
+            self.hardware_failed = true;
+        } else {
+            self.lossless = true;
+        }
+    }
+
+    fn prepare(&self, settings: &mut QualitySettings, source: Option<u64>) -> (bool, bool) {
+        if self.lossless {
+            settings.riv_video_mask = 0;
+        }
+        (!self.hardware_failed, source.is_none() || source != self.failed_source)
+    }
+}
+
 pub struct Pipeline {
     ctrl: Arc<Ctrl>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -225,6 +252,7 @@ fn run(
     let mut recovery = sub.recovery();
     ctrl.flow.set_recovery_waker(recovery.clone().into());
     let mut enc: Option<Encoder> = None;
+    let mut riv_recovery = RivRecovery::default();
     let mut hw_failures = 0u32;
     let mut gpu_failures = 0u32;
     let mut non_h264_failures = 0u32;
@@ -255,6 +283,7 @@ fn run(
         let cur_gpu_gen = super::gpu::generation();
         if cur_gpu_gen != gpu_gen {
             gpu_gen = cur_gpu_gen;
+            riv_recovery = RivRecovery::default();
             hw_failures = 0;
             gpu_failures = 0;
             non_h264_failures = 0;
@@ -273,7 +302,11 @@ fn run(
             ver = v;
             let prev_short = settings.max_short;
             let prev_codec = settings.codec;
+            let prev_mask = settings.riv_video_mask;
             settings = *ctrl.settings.lock().unwrap();
+            if settings.codec != prev_codec || settings.riv_video_mask != prev_mask {
+                riv_recovery = RivRecovery::default();
+            }
             if settings.codec != prev_codec {
                 non_h264_failures = 0;
                 empty_outputs = 0;
@@ -420,6 +453,12 @@ fn run(
 
         let mut force = ctrl.force_key.swap(false, Ordering::AcqRel);
         let mut effective_settings = settings;
+        let source = frame.gpu.as_ref().map(|g| g.source());
+        let (allow_hw, allow_gpu) = if settings.codec == Codec::Riv {
+            riv_recovery.prepare(&mut effective_settings, source)
+        } else {
+            (hw_failures < 3, gpu_failures < 2)
+        };
         if local_blacklisted.contains(&effective_settings.codec) {
             effective_settings.codec = Codec::H264;
         }
@@ -434,8 +473,8 @@ fn run(
                 &frame,
                 &effective_settings,
                 ctrl.flow.bitrate_kbps(),
-                hw_failures < 3,
-                gpu_failures < 2,
+                allow_hw,
+                allow_gpu,
                 stream == 0,
             ) {
                 Ok(e) => {
@@ -571,6 +610,48 @@ fn run(
                         force,
                         "encoder repeatedly returned empty output, recreating the encoder"
                     );
+                    if failed_codec == Codec::Riv {
+                        riv_recovery.failed(hardware, source.filter(|_| uses_gpu));
+                    } else {
+                        match classify_encoder_failure(
+                            failed_codec,
+                            hardware,
+                            uses_gpu,
+                            !encoded_any_for_current,
+                            &mut non_h264_failures,
+                        ) {
+                            FailureAction::RetryOnCpu => gpu_failures += 1,
+                            FailureAction::BlacklistCodec(c) => {
+                                if !local_blacklisted.contains(&c) {
+                                    local_blacklisted.push(c);
+                                }
+                                if stream == 0 {
+                                    super::encoder::blacklist_codec(c);
+                                }
+                                gpu_failures = 0;
+                            }
+                            FailureAction::CountH264Failure => hw_failures += 1,
+                            FailureAction::Recreate | FailureAction::RecreateSoftware => {}
+                        }
+                    }
+                    drop_encoder(&mut enc);
+                    empty_outputs = 0;
+                    encoded_any_for_current = false;
+                    ctrl.force_key.store(true, Ordering::Release);
+                }
+            }
+            Err(err) => {
+                let failed_codec = e.info().codec;
+                let uses_gpu = e.uses_gpu();
+                let hardware = e.info().hardware;
+                warn!(
+                    ?failed_codec,
+                    gpu = uses_gpu,
+                    "encoding failed, recreating the encoder: {err:#}"
+                );
+                if failed_codec == Codec::Riv {
+                    riv_recovery.failed(hardware, source.filter(|_| uses_gpu));
+                } else {
                     match classify_encoder_failure(
                         failed_codec,
                         hardware,
@@ -591,43 +672,6 @@ fn run(
                         FailureAction::CountH264Failure => hw_failures += 1,
                         FailureAction::Recreate | FailureAction::RecreateSoftware => {}
                     }
-                    drop_encoder(&mut enc);
-                    empty_outputs = 0;
-                    encoded_any_for_current = false;
-                    ctrl.force_key.store(true, Ordering::Release);
-                }
-            }
-            Err(err) => {
-                let failed_codec = e.info().codec;
-                let uses_gpu = e.uses_gpu();
-                let hardware = e.info().hardware;
-                warn!(
-                    ?failed_codec,
-                    gpu = uses_gpu,
-                    "encoding failed, recreating the encoder: {err:#}"
-                );
-                if failed_codec == Codec::Riv {
-                    if uses_gpu { gpu_failures = 2; } else { settings.riv_video_mask = 0; }
-                }
-                match classify_encoder_failure(
-                    failed_codec,
-                    hardware,
-                    uses_gpu,
-                    !encoded_any_for_current,
-                    &mut non_h264_failures,
-                ) {
-                    FailureAction::RetryOnCpu => gpu_failures += 1,
-                    FailureAction::BlacklistCodec(c) => {
-                        if !local_blacklisted.contains(&c) {
-                            local_blacklisted.push(c);
-                        }
-                        if stream == 0 {
-                            super::encoder::blacklist_codec(c);
-                        }
-                        gpu_failures = 0;
-                    }
-                    FailureAction::CountH264Failure => hw_failures += 1,
-                    FailureAction::Recreate | FailureAction::RecreateSoftware => {}
                 }
                 drop_encoder(&mut enc);
                 empty_outputs = 0;
@@ -689,6 +733,21 @@ mod tests {
         assert!(empty_output_failed(6, true));
         assert!(!empty_output_failed(7, false));
         assert!(empty_output_failed(8, false));
+    }
+
+    #[test]
+    fn riv_falls_back_per_source_then_to_software_and_lossless() {
+        let mut state = RivRecovery::default();
+        let mut q = QualitySettings { codec: Codec::Riv, riv_video_mask: 28, ..Default::default() };
+        state.failed(true, Some(12));
+        assert_eq!(state.prepare(&mut q, Some(12)), (true, false));
+        assert_eq!(state.prepare(&mut q, Some(13)), (true, true));
+        state.failed(true, None);
+        assert_eq!(state.prepare(&mut q, None), (false, true));
+        assert_eq!(q.riv_video_mask, 28);
+        state.failed(false, None);
+        state.prepare(&mut q, None);
+        assert_eq!((q.codec, q.riv_video_mask), (Codec::Riv, 0));
     }
 
     #[test]

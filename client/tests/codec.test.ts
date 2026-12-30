@@ -390,3 +390,10 @@ test("macOS WKWebView / Safari UA 优先按 HVCC 探测 H.265，Chrome on macOS 
   }
 });
 
+
+test("RIV is preferred when available and falls back for legacy hosts", () => {
+  assert.equal(bestCodec(["h264", "av1", "riv"]), "riv");
+  assert.equal(bestCodec(["h264", "av1", "riv"], ["h264", "riv"]), "riv");
+  assert.equal(bestCodec(["h264", "av1", "riv"], ["h264", "av1"]), "av1");
+  assert.equal(bestCodec(["h264"], ["h264", "riv"]), "h264");
+});

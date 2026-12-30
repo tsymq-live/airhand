@@ -145,13 +145,12 @@ struct VirtualScrollbarView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 0)
+                DragGesture(minimumDistance: 9)
                     .onChanged { value in
                         if !dragging {
                             dragging = true
-                            lastDragY = value.location.y
+                            lastDragY = value.startLocation.y
                             wheelAcc = 0
-                            return
                         }
                         let prev = lastDragY ?? value.location.y
                         let dy = value.location.y - prev

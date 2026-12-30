@@ -237,6 +237,14 @@ final class ScreenEncoder {
     private var rotatedSize: (Int, Int) = (0, 0)
     private var encodeSize: (w: Int, h: Int) = (0, 0)
     private var codec: Codec = .h264
+    private var riv = false
+    private var exact = false
+    private var coreAnnounced = false
+    private var forceVideo = false
+    // ReplayKit extensions have a small memory budget. Don't allocate a
+    // second native-sized RGB predictor alongside the VT pools at 4K.
+    private static let corePixels = 1_048_576
+    private var lastPts: CMTime = .invalid
     private var fps = 30
     private var maxShort = 1080
     private var kbps = 4000
@@ -283,7 +291,7 @@ final class ScreenEncoder {
     }
 
     static let codecs: [Codec] = {
-        var c: [Codec] = [.h264]
+        var c: [Codec] = [.riv, .h264]
         var list: CFArray?
         if VTCopyVideoEncoderList(nil, &list) == noErr,
            let entries = list as? [[String: Any]],
@@ -372,11 +380,14 @@ final class ScreenEncoder {
 
     private func applyTick() {
         guard let t = Native.hostTick(host), let j = Json.parse(t) else { return }
-        let nc = Codec.fromWire(j.str("codec")) ?? .h264
+        let requested = Codec.fromWire(j.str("codec")) ?? .h264
+        let hybrid = requested == .riv
+        let nc = hybrid ? (Codec.fromWire(j.str("rivVideo")) ?? .riv) : requested
         let nf = max(1, j.int("fps") ?? 30)
         let nm = j.int("maxShort") ?? 1080
         let nk = max(200, j.int("kbps") ?? 4000)
-        if nc != codec || nf != fps || nm != maxShort {
+        if nc != codec || hybrid != riv || nf != fps || nm != maxShort {
+            riv = hybrid
             codec = Self.codecs.contains(nc) ? nc : .h264
             fps = nf
             maxShort = nm
@@ -396,6 +407,9 @@ final class ScreenEncoder {
         Log.debug("encoder invalidated")
         if let s = session { VTCompressionSessionInvalidate(s) }
         session = nil
+        exact = false
+        coreAnnounced = false
+        forceVideo = false
         forceKey = true
     }
 
@@ -406,19 +420,28 @@ final class ScreenEncoder {
         if now - lastFrameAt < 1 / Double(fps) - 0.004 { return }
         guard Native.hostWaitWindow(host, 0) else { return }
         guard let prepared = prepare(image, orientation) else { return }
+        let sparse = now - lastFrameAt > 0.06
         lastFrameAt = now
+        lastPts = pts.isNumeric ? pts : CMClockGetTime(CMClockGetHostTimeClock())
         last = prepared
         refinements = 0
-        encode(prepared, pts: pts)
+        encode(prepared, pts: lastPts, trial: sparse && exact)
     }
 
+    /// 画面停下来 200 ms 后把最后一帧再编几次：编码器只补残差，几帧之内文字就清楚了
     private func refineStill() {
-        guard active, !paused, let last, refinements < 6, CACurrentMediaTime() - lastFrameAt > 0.2 else { return }
+        let elapsed = CACurrentMediaTime() - lastFrameAt
+        guard active, !paused, let last, elapsed > 0.2 else { return }
         applyTick()
+        guard forceKey || (refinements < (riv ? 1 : 6) && !exact) else { return }
         guard Native.hostWaitWindow(host, 0) else { return }
         refinements += 1
-        encode(last, pts: CMClockGetTime(CMClockGetHostTimeClock()))
+        // Stay on the ReplayKit timeline even when it has a different epoch
+        // from the host clock. Late video callbacks predate this refinement.
+        let pts = CMTimeAdd(lastPts, CMTime(seconds: elapsed, preferredTimescale: 1_000_000))
+        encode(last, pts: pts, trial: riv && !forceKey)
     }
+
 
     private func prepare(_ src: CVPixelBuffer, _ o: CGImagePropertyOrientation) -> CVPixelBuffer? {
         var buf = src
@@ -456,7 +479,13 @@ final class ScreenEncoder {
             invalidate()
         }
         let short = min(w, h)
-        let scale = maxShort > 0 && maxShort < short ? Double(maxShort) / Double(short) : 1
+        var scale = maxShort > 0 && maxShort < short ? Double(maxShort) / Double(short) : 1
+        if riv {
+            scale = min(scale, 4096 / Double(w), 2304 / Double(h))
+            if codec == .riv {
+                scale = min(scale, sqrt(Double(Self.corePixels) / Double(w * h)))
+            }
+        }
         let tw = max(16, Int((Double(w) * scale / 2).rounded()) * 2), th = max(16, Int((Double(h) * scale / 2).rounded()) * 2)
         if (tw, th) != (encodeSize.w, encodeSize.h) {
             encodeSize = (tw, th)
@@ -504,7 +533,7 @@ final class ScreenEncoder {
         }
         var (made, st) = create(codec, lowLatency: codec == .h264)
         if made == nil, codec == .h264 { (made, st) = create(.h264, lowLatency: false) }
-        if made == nil, codec != .h264 {
+        if made == nil, codec != .h264, !riv {
             Log.warn("can't create the \(codec.label) encoder (\(st)), falling back to H.264")
             codec = .h264
             (made, st) = create(.h264, lowLatency: true)
@@ -512,6 +541,7 @@ final class ScreenEncoder {
         }
         guard let s = made else {
             Log.warn("can't create the \(codec.label) encoder: \(st)")
+            if riv { codec = .riv }
             lastCreateFailure = CACurrentMediaTime()
             return nil
         }
@@ -530,7 +560,8 @@ final class ScreenEncoder {
         setBitrate(s)
         VTCompressionSessionPrepareToEncodeFrames(s)
         Native.hostCall(host, Json.string(["op": "encoder", "info": [
-            "codec": codec.wire, "name": "VideoToolbox", "hardware": true, "width": w, "height": h,
+            "codec": riv ? Codec.riv.wire : codec.wire,
+            "name": riv ? "RIV / VideoToolbox \(codec.short)" : "VideoToolbox", "hardware": true, "width": w, "height": h,
         ]]))
         return s
     }
@@ -541,13 +572,41 @@ final class ScreenEncoder {
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_DataRateLimits, value: limits)
     }
 
-    private func encode(_ buf: CVPixelBuffer, pts: CMTime) {
-        if session == nil { session = makeSession() }
+    private func core(_ buf: CVPixelBuffer, _ pts: CMTime) -> Bool {
+        let (w, h) = encodeSize
+        guard CVPixelBufferGetWidth(buf) == w, CVPixelBufferGetHeight(buf) == h,
+              CVPixelBufferGetPixelFormatType(buf) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+              CVPixelBufferLockBaseAddress(buf, .readOnly) == kCVReturnSuccess else { return false }
+        defer { CVPixelBufferUnlockBaseAddress(buf, .readOnly) }
+        if codec == .riv && !coreAnnounced {
+            Native.hostCall(host, Json.string(["op": "encoder", "info": [
+                "codec": "riv", "name": "RIV / Lossless", "hardware": false, "width": w, "height": h,
+            ]]))
+            coreAnnounced = true
+        }
+        return ah_host_riv_screen(host,
+            CVPixelBufferGetBaseAddressOfPlane(buf, 0)?.assumingMemoryBound(to: UInt8.self), Int32(CVPixelBufferGetBytesPerRowOfPlane(buf, 0)),
+            CVPixelBufferGetBaseAddressOfPlane(buf, 1)?.assumingMemoryBound(to: UInt8.self), Int32(CVPixelBufferGetBytesPerRowOfPlane(buf, 1)),
+            Int32(w), Int32(h), Int64(pts.seconds * 1_000_000), forceKey, codec == .riv)
+    }
+
+    private func encode(_ buf: CVPixelBuffer, pts: CMTime, trial: Bool) {
+        if session == nil && codec != .riv { session = makeSession() }
+        if riv && (codec == .riv || (trial && encodeSize.w * encodeSize.h <= Self.corePixels)) {
+            if core(buf, pts) {
+                exact = true
+                forceKey = false
+                forceVideo = true
+                return
+            }
+        }
+        exact = false
         guard let s = session else { return }
         var props: [CFString: Any] = [:]
-        if forceKey {
+        if forceKey || forceVideo {
             props[kVTEncodeFrameOptionKey_ForceKeyFrame] = true
             forceKey = false
+            forceVideo = false
         }
         let codec = self.codec
         let host = self.host

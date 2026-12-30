@@ -8,7 +8,7 @@ use riv_hybrid::{Size, VideoSet};
 use windows::Win32::Graphics::Direct3D11::ID3D11VideoProcessorOutputView;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
-use super::{EncodedFrame, GpuFrame, Output, SOFTWARE_VIDEO, VideoEncoder, session_id};
+use super::{EncodedFrame, GpuFrame, Output, VideoEncoder, session_id};
 use crate::host::{capture::Rotation, encoder::mf::VideoBlit};
 
 pub(super) struct GpuEncoder {
@@ -33,8 +33,8 @@ impl GpuEncoder {
         // D3dSource 开启多线程保护。RIV 独占计算着色器槽位。
         let device = unsafe { Device::attach_shared(frame.d3d().device().clone(), size)? };
         let config = StreamConfig {
-            // 软件后端能提供对方支持的视频时，先尝试该后端；否则允许纯无损。
-            require_video: !SOFTWARE_VIDEO.intersection(decoders).is_empty(),
+            // 适配器无法编码时继续尝试本机其他视频后端。
+            require_video: !decoders.is_empty(),
             ..StreamConfig::new(session_id(), fps.into(), kbps, decoders)
         };
         let stream = Stream::open_auto(device, config)?;
@@ -189,7 +189,8 @@ mod tests {
         for (hw, gpu) in [(false, true), (true, false)] {
             let fallback = Encoder::new(&frame, &settings, 8000, hw, gpu, false)?;
             assert_eq!(fallback.info().codec, Codec::Riv);
-            assert!(!fallback.uses_gpu() && !fallback.info().hardware);
+            assert!(!fallback.uses_gpu());
+            assert_eq!(fallback.info().hardware, hw && crate::host::encoder::has_hardware(Codec::H264));
         }
         let mut enc = Encoder::new(&frame, &settings, 8000, true, true, false)?;
         assert!(enc.uses_gpu() && enc.info().hardware, "{}", enc.info().name);

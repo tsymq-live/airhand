@@ -236,6 +236,12 @@ final class ProtocolTests: XCTestCase {
 final class CodecTests: XCTestCase {
     func testInitialCodecUsesTheSamePreferenceAsHello() {
         let local: [Codec] = [.h264, .h265, .av1]
+        XCTAssertEqual(RemoteSession.preferredCodec(local: local + [.riv], preferred: nil), .riv)
+        XCTAssertEqual(RemoteSession.preferredCodec(local: local + [.riv], preferred: .h264), .h264)
+        XCTAssertEqual(RemoteSession.preferredCodec(local: local + [.riv], host: local, preferred: nil), .av1)
+        XCTAssertEqual(Codec(rawValue: 4), .riv)
+        XCTAssertEqual(Codec.fromWire("riv"), .riv)
+        XCTAssertEqual(local.reduce(UInt8(0)) { $0 | $1.rivBit }, 28)
         XCTAssertEqual(RemoteSession.preferredCodec(local: local, preferred: nil), .av1)
         XCTAssertEqual(RemoteSession.preferredCodec(local: local, preferred: .h265), .h265)
         XCTAssertEqual(RemoteSession.preferredCodec(local: [.h264, .h265], preferred: .av1), .h265)

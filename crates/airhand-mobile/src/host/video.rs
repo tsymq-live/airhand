@@ -13,11 +13,16 @@ use serde_json::json;
 use tokio::sync::mpsc;
 use tracing::{debug, info};
 
+use super::riv;
 use crate::queue::Queue;
+use riv_hybrid::{Size, VideoSet};
 
 pub const QUEUE: usize = airhand_link::flow::MAX_WINDOW as usize;
 
 pub struct VideoHub {
+    encoder: Mutex<riv::Encoder>,
+    encoders: VideoSet,
+    supports_riv: bool,
     st: Mutex<State>,
     cv: Condvar,
     events: Arc<Queue<String>>,
@@ -57,14 +62,18 @@ pub struct Tick {
     pub fps: u8,
     pub max_short: u16,
     pub codec: Codec,
+    pub riv_video: Option<Codec>,
     pub kbps: u32,
     pub key: bool,
 }
 
 impl VideoHub {
-    pub fn new(events: Arc<Queue<String>>) -> Self {
+    pub fn new(events: Arc<Queue<String>>, codecs: &[Codec]) -> Self {
         let settings = QualitySettings::default();
         Self {
+            encoder: Mutex::default(),
+            encoders: riv::supported(codecs),
+            supports_riv: codecs.contains(&Codec::Riv),
             st: Mutex::new(State {
                 sessions: HashMap::new(),
                 settings,
@@ -84,6 +93,9 @@ impl VideoHub {
     }
 
     fn report_active(&self, active: bool) {
+        if !active && let Ok(mut encoder) = self.encoder.try_lock() {
+            *encoder = Default::default();
+        }
         info!(active, "video wanted");
         self.events
             .push(json!({ "type": "video", "active": active }).to_string());
@@ -95,7 +107,12 @@ impl VideoHub {
         if settings.video_paused {
             return self.remove(id);
         }
-        let settings = settings.sanitized();
+        let mut settings = settings.sanitized();
+        if settings.codec == Codec::Riv && !self.supports_riv {
+            settings.codec = Codec::H264;
+            settings.riv_video_mask = 0;
+        }
+
         let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         let first = st.sessions.is_empty();
         if let Some(o) = st.sessions.get_mut(&id) {
@@ -243,6 +260,7 @@ impl VideoHub {
             fps: st.settings.fps,
             max_short: st.settings.max_short,
             codec: st.settings.codec,
+            riv_video: riv::Format::new(st.settings, self.encoders).and_then(riv::Format::layer),
             kbps,
             key,
         })
@@ -283,14 +301,106 @@ impl VideoHub {
         width: u16,
         height: u16,
     ) {
-        let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
-        if config {
-            st.config = data.to_vec();
-            return;
-        }
+        let mut encoder = self.encoder.lock().unwrap();
+        let mut st = self.st.lock().unwrap();
         if st.sessions.is_empty() {
+            *encoder = Default::default();
             return;
         }
+        let format = riv::Format::new(st.settings, self.encoders);
+        if format.is_some_and(|f| f.layer() != Some(codec)) {
+            return;
+        }
+        if config {
+            st.config.clear();
+            st.config.extend_from_slice(data);
+            return;
+        }
+        if let Some(format) = format {
+            let config = st.prefix(codec, key, data);
+            let frame = Size::new(width.into(), height.into())
+                .and_then(|size| encoder.hardware(format, size, capture_us, key, config, data));
+            match frame {
+                Ok(Some(packet)) => self.publish(
+                    &mut st,
+                    &packet.data,
+                    packet.key,
+                    capture_us,
+                    Codec::Riv,
+                    width,
+                    height,
+                ),
+                Ok(None) => {}
+                Err(_) => st.force_key = true,
+            }
+        } else {
+            self.publish(&mut st, data, key, capture_us, codec, width, height);
+        }
+    }
+
+    /// True means a desktop update or HOLD. False lets the platform encode
+    /// the same sample with its hardware codec instead, if one was negotiated.
+    pub fn screen(
+        &self,
+        src: riv::Pixels<'_>,
+        width: u16,
+        height: u16,
+        capture_us: u64,
+        key: bool,
+        only_core: bool,
+    ) -> bool {
+        let Ok(size) = Size::new(width.into(), height.into()) else {
+            return false;
+        };
+        let mut encoder = self.encoder.lock().unwrap();
+        let (format, kbps, version) = {
+            let st = self.st.lock().unwrap();
+            let Some(mut format) = riv::Format::new(st.settings, self.encoders) else {
+                return false;
+            };
+            if only_core {
+                format.video = None;
+            }
+            if st.sessions.is_empty() {
+                *encoder = Default::default();
+                return false;
+            }
+            (format, st.kbps(), st.version)
+        };
+        let result = encoder.screen(format, size, capture_us, key, kbps, src);
+        let mut st = self.st.lock().unwrap();
+        if st.version != version || st.sessions.is_empty() {
+            *encoder = Default::default();
+            st.force_key = true;
+            return false;
+        }
+        match result {
+            Ok(Some(packet)) => self.publish(
+                &mut st,
+                &packet.data,
+                packet.key,
+                capture_us,
+                Codec::Riv,
+                width,
+                height,
+            ),
+            Ok(None) => {}
+            Err(_) => return false,
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn publish(
+        &self,
+        st: &mut State,
+        data: &[u8],
+        key: bool,
+        capture_us: u64,
+        codec: Codec,
+        width: u16,
+        height: u16,
+    ) {
         st.last_codec = Some(codec);
         st.last_width = width;
         st.last_height = height;
@@ -307,11 +417,7 @@ impl VideoHub {
             capture_us,
             reference: (!key && previous != 0).then_some(previous),
         };
-        let config: &[u8] = if key && codec != Codec::AV1 && !has_parameter_sets(data, codec) {
-            &st.config
-        } else {
-            &[]
-        };
+        let config = st.prefix(codec, key, data);
         let bytes = Bytes::from(media::frame(&header.encode(), &[config, data]));
         let mut want_key = false;
         let mut closed = Vec::new();
@@ -373,7 +479,6 @@ impl VideoHub {
             st.merge_settings();
             had_sessions && st.sessions.is_empty()
         };
-        drop(st);
         if became_empty {
             self.report_active(false);
             self.cv.notify_all();
@@ -448,6 +553,7 @@ impl VideoHub {
     }
 
     pub fn reset_config(&self) {
+        *self.encoder.lock().unwrap() = Default::default();
         self.st
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -495,6 +601,14 @@ fn has_parameter_sets(data: &[u8], codec: Codec) -> bool {
 }
 
 impl State {
+    fn prefix(&self, codec: Codec, key: bool, data: &[u8]) -> &[u8] {
+        if key && matches!(codec, Codec::H264 | Codec::H265) && !has_parameter_sets(data, codec) {
+            &self.config
+        } else {
+            &[]
+        }
+    }
+
     fn merge_settings(&mut self) {
         let mut all = self.sessions.values().map(|o| o.settings);
         let Some(mut s) = all.next() else { return };
@@ -509,17 +623,24 @@ impl State {
             if s.codec != other.codec {
                 s.codec = Codec::H264;
             }
+            s.riv_video_mask &= other.riv_video_mask;
         }
         if self.settings != s {
+            self.force_key |= self.settings.codec != s.codec
+                || self.settings.riv_video_mask != s.riv_video_mask
+                || self.settings.fps != s.fps;
             self.settings = s;
             self.version = self.version.wrapping_add(1);
             info!(?s, "shared quality settings updated");
         }
+        // 共享的编码器按合并后的码率编：每个会话都按它估计（码率变了从它重新开始，新加入的会话也是）
         for o in self.sessions.values_mut() {
             o.flow.set_target(s.bitrate_kbps, s.adaptive);
         }
     }
 
+    /// 共享的编码器该用的码率：还在接收的会话里估计得最高的，慢的观看者不能把其它人的画质一起拉低
+    /// （它跳帧，恢复后从关键帧重新加入）
     fn kbps(&self) -> u32 {
         let receiving = self.sessions.values().filter(|o| !o.need_key);
         receiving
@@ -545,7 +666,147 @@ mod tests {
 
     fn hub() -> (VideoHub, Arc<Queue<String>>) {
         let events = Arc::new(Queue::new(64));
-        (VideoHub::new(events.clone()), events)
+        (VideoHub::new(events.clone(), &[Codec::H264]), events)
+    }
+
+    #[test]
+    fn riv_intersects_viewers_and_preserves_native_access_units() {
+        let hub = VideoHub::new(
+            Arc::new(Queue::new(64)),
+            &[Codec::Riv, Codec::H265, Codec::H264],
+        );
+        let (a, mut rx) = mpsc::channel(QUEUE);
+        let (b, _rx) = mpsc::channel(QUEUE);
+        let quality = |mask: VideoSet| QualitySettings {
+            codec: Codec::Riv,
+            riv_video_mask: mask.bits(),
+            ..Default::default()
+        };
+        hub.set_settings(1, &a, quality(VideoSet::ALL));
+        assert_eq!(hub.tick().unwrap().riv_video, Some(Codec::H265));
+        hub.set_settings(2, &b, quality(VideoSet::H264));
+        let t = hub.tick().unwrap();
+        assert_eq!(
+            (t.codec, t.riv_video, t.key),
+            (Codec::Riv, Some(Codec::H264), true)
+        );
+        hub.push(&[1], true, false, 0, Codec::H265, 320, 256);
+        assert!(rx.try_recv().is_err(), "old hardware callback");
+        let sps = [0, 0, 1, 0x67, 4, 5];
+        let idr = [0, 0, 1, 0x65, 1];
+        hub.push(&sps, false, true, 0, Codec::H264, 320, 256);
+        let mut decoder = crate::riv::Decoder::default();
+        for i in 1..=2 {
+            hub.push(&idr, i == 1, false, i, Codec::H264, 320, 256);
+            let bytes = rx.try_recv().unwrap();
+            let h = VideoHeader::decode(&bytes[4..]).unwrap();
+            assert_eq!(
+                (h.codec, h.key, h.reference),
+                (Codec::Riv, i == 1, (i == 2).then_some(1))
+            );
+            let data = media::payload(&bytes[4..]).unwrap();
+            let u = decoder.decode(h.key, 320, 256, 16, data).unwrap();
+            assert_eq!(
+                &data[u[10] as usize..][..u[11] as usize],
+                if h.key {
+                    [sps.as_slice(), &idr].concat()
+                } else {
+                    idr.to_vec()
+                }
+            );
+            hub.ack(1, h.seq, None);
+            hub.ack(2, h.seq, None);
+        }
+        hub.set_settings(2, &b, quality(VideoSet::NONE));
+        let t = hub.tick().unwrap();
+        assert_eq!((t.codec, t.riv_video, t.key), (Codec::Riv, None, true));
+        hub.push(&idr, true, false, 3, Codec::H264, 320, 256);
+        assert!(rx.try_recv().is_err());
+        hub.remove(2);
+        assert_eq!(hub.tick().unwrap().riv_video, Some(Codec::H265));
+    }
+
+    #[test]
+    fn riv_gl_uses_top_left_origin_and_holds_without_consuming_sequences() {
+        let hub = VideoHub::new(Arc::new(Queue::new(64)), &[Codec::Riv, Codec::H264]);
+        let (tx, mut rx) = mpsc::channel(QUEUE);
+        hub.set_settings(
+            1,
+            &tx,
+            QualitySettings {
+                codec: Codec::Riv,
+                riv_video_mask: 16,
+                ..Default::default()
+            },
+        );
+        hub.tick();
+        let mut gl = vec![0; 320 * 256 * 4];
+        let mut decoder = crate::riv::Decoder::default();
+        let top = 255 * 320 * 4;
+        gl[top..top + 3].copy_from_slice(&[1, 2, 3]);
+        let send = |data: &[u8], t| hub.screen(riv::Pixels::Gl(data), 320, 256, t, false, false);
+        assert!(send(&gl, 100));
+        let first = decode(&rx.try_recv().unwrap());
+        decoder.decode(true, 320, 256, 16, &first.data).unwrap();
+        assert_eq!(&decoder.pixels()[..4], &[1, 2, 3, 255]);
+        assert!(send(&gl, 101));
+        hub.push(&[1], true, false, 99, Codec::H264, 320, 256);
+        assert!(rx.try_recv().is_err());
+        gl[top] = 15;
+        assert!(send(&gl, 102));
+        let next = decode(&rx.try_recv().unwrap());
+        assert_eq!(
+            (first.key, next.seq, next.key),
+            (true, first.seq + 1, false)
+        );
+        decoder.decode(false, 320, 256, 16, &next.data).unwrap();
+        assert_eq!(&decoder.pixels()[..4], &[15, 2, 3, 255]);
+        hub.push(&[7], true, false, 103, Codec::H264, 320, 256);
+        let video = decode(&rx.try_recv().unwrap());
+        assert!(video.key);
+        let u = decoder.decode(true, 320, 256, 16, &video.data).unwrap();
+        assert_eq!(u[11], 1);
+    }
+
+    #[test]
+    fn riv_nv12_accepts_padded_replaykit_planes_and_idle_refresh() {
+        let hub = VideoHub::new(Arc::new(Queue::new(64)), &[Codec::Riv]);
+        let (tx, mut rx) = mpsc::channel(QUEUE);
+        hub.set_settings(
+            1,
+            &tx,
+            QualitySettings {
+                codec: Codec::Riv,
+                ..Default::default()
+            },
+        );
+        let y = vec![217; 384 * 256];
+        let uv = vec![128; 384 * 128];
+        let mut decoder = crate::riv::Decoder::default();
+        for t in 0..2 {
+            assert!(hub.screen(
+                riv::Pixels::Nv12 {
+                    y: &y,
+                    y_stride: 384,
+                    uv: &uv,
+                    uv_stride: 384
+                },
+                320,
+                256,
+                t,
+                true,
+                true
+            ));
+            let packet = decode(&rx.try_recv().unwrap());
+            assert!(packet.key);
+            decoder.decode(true, 320, 256, 0, &packet.data).unwrap();
+            assert_eq!(decoder.pixels().len(), 320 * 256 * 4);
+            for p in decoder.pixels().as_chunks::<4>().0 {
+                // Full-range YUV to RGB conversion rounds differently on SIMD backends.
+                assert!(p[..3].iter().all(|&c| c.abs_diff(217) <= 1));
+                assert_eq!(p[3], 255);
+            }
+        }
     }
 
     struct Frame {
@@ -597,13 +858,17 @@ mod tests {
         assert!(v.key);
         assert_eq!(
             v.data,
-            [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 9]
+            [
+                0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65, 9
+            ]
         );
         hub.push(&[0, 0, 0, 1, 0x41, 9], false, false, 3, Codec::H264, 8, 8);
         let v2 = decode(&rx.try_recv().unwrap());
         assert_eq!(v2.seq, v.seq + 1);
         hub.push(
-            &[0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65],
+            &[
+                0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 3, 0, 0, 0, 1, 0x65,
+            ],
             true,
             false,
             4,
@@ -947,7 +1212,7 @@ mod tests {
     #[test]
     fn resubscribe_does_not_duplicate_active_event() {
         let events = Arc::new(Queue::new(16));
-        let hub = VideoHub::new(events.clone());
+        let hub = VideoHub::new(events.clone(), &[Codec::H264]);
         let (tx1, _rx1) = mpsc::channel(4);
         hub.set_settings(1, &tx1, QualitySettings::default());
         assert_eq!(
@@ -963,7 +1228,7 @@ mod tests {
     #[test]
     fn closed_session_is_pruned_and_emits_inactive_on_push() {
         let events = Arc::new(Queue::new(16));
-        let hub = VideoHub::new(events.clone());
+        let hub = VideoHub::new(events.clone(), &[Codec::H264]);
         let (tx1, rx1) = mpsc::channel(4);
         let (tx2, rx2) = mpsc::channel(4);
         hub.set_settings(
@@ -992,7 +1257,15 @@ mod tests {
         );
 
         drop(rx1);
-        hub.push(b"\x00\x00\x00\x01\x67", true, false, 10, Codec::H264, 1280, 720);
+        hub.push(
+            b"\x00\x00\x00\x01\x67",
+            true,
+            false,
+            10,
+            Codec::H264,
+            1280,
+            720,
+        );
         {
             let st = hub.st.lock().unwrap();
             assert_eq!(st.sessions.len(), 1);
@@ -1002,7 +1275,15 @@ mod tests {
         assert!(events.pop(Duration::ZERO).is_none());
 
         drop(rx2);
-        hub.push(b"\x00\x00\x00\x01\x67", true, false, 20, Codec::H264, 1280, 720);
+        hub.push(
+            b"\x00\x00\x00\x01\x67",
+            true,
+            false,
+            20,
+            Codec::H264,
+            1280,
+            720,
+        );
         assert!(hub.st.lock().unwrap().sessions.is_empty());
         assert_eq!(
             events.pop(Duration::ZERO).unwrap(),

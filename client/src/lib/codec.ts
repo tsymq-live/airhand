@@ -519,9 +519,9 @@ export function hevcProbeStatus(): string {
   return hevcStatus;
 }
 
-export const CODEC_PRIORITY: readonly Codec[] = ["av1", "h265", "h264"];
+export const CODEC_PRIORITY: readonly Codec[] = ["riv", "av1", "h265", "h264"];
 
-export const CODEC_CHOICES: readonly Codec[] = [...CODEC_PRIORITY, "av1High", "riv"];
+export const CODEC_CHOICES: readonly Codec[] = [...CODEC_PRIORITY, "av1High"];
 
 export function codecUsable(c: Codec, decoders: Codec[], hostCodecs?: Codec[]): boolean {
   return (c === "h264" && !decoders.includes("riv")) || (decoders.includes(c) && (hostCodecs?.includes(c) ?? CODEC_PRIORITY.includes(c)));
@@ -529,7 +529,7 @@ export function codecUsable(c: Codec, decoders: Codec[], hostCodecs?: Codec[]): 
 
 export function bestCodec(decoders: Codec[], hostCodecs?: Codec[]): Codec {
   return CODEC_PRIORITY.find((c) => codecUsable(c, decoders, hostCodecs))
-    ?? (decoders.includes("riv") && (!hostCodecs || hostCodecs.includes("riv")) ? "riv" : "h264");
+    ?? "h264";
 }
 
 export function matchedDecoderProfiles(): DecoderProfiles {

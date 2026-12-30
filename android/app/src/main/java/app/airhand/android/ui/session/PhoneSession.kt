@@ -26,6 +26,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -744,44 +747,51 @@ internal fun FloatingWheel(
     val move by rememberUpdatedState(onMove)
     val currentX by rememberUpdatedState(x)
     val currentY by rememberUpdatedState(y)
+    val view = LocalView.current
     BoxWithConstraints(
         Modifier.fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets(bottom = bottomInset)))
             .padding(start = 8.dp, end = 72.dp, top = 8.dp, bottom = 8.dp),
     ) {
-        val height = if (compact) 174.dp else 202.dp
-        if (maxHeight >= height && maxWidth >= 42.dp) {
-            val travelX = with(density) { (maxWidth - 42.dp).toPx() }
+        val height = wheelHeight(compact)
+        if (maxHeight >= height && maxWidth >= wheelWidth) {
+            val travelX = with(density) { (maxWidth - wheelWidth).toPx() }
             val travelY = with(density) { (maxHeight - height).toPx() }
-            Column(
-                Modifier.offset { IntOffset((x * travelX).roundToInt(), (y * travelY).roundToInt()) },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(
-                    Modifier.size(42.dp, 36.dp)
-                        .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
-                        .background(Color(0xE6232935))
-                        .pointerInput(travelX, travelY) {
-                            var px = 0f
-                            var py = 0f
-                            detectDragGestures(onDragStart = {
-                                px = currentX * travelX
-                                py = currentY * travelY
-                            }) { change, delta ->
-                                change.consume()
+            VirtualScrollbar(
+                speedPercent = speed, compact = compact, onWheel = onWheel,
+                modifier = Modifier
+                    .offset { IntOffset((x * travelX).roundToInt(), (y * travelY).roundToInt()) }
+                    .pointerInput(travelX, travelY) {
+                        awaitEachGesture {
+                            // Observe without consuming so ordinary swipes and arrow taps stay immediate.
+                            val down = awaitFirstDown(false, PointerEventPass.Initial)
+                            val slop = viewConfiguration.touchSlop
+                            val movedOrReleased = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                var waiting = true
+                                while (waiting) {
+                                    val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull()
+                                    waiting = change != null && change.id == down.id && change.pressed &&
+                                        (change.position - down.position).getDistance() < slop
+                                }
+                                true
+                            }
+                            if (movedOrReleased != null) return@awaitEachGesture
+                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            var px = currentX * travelX
+                            var py = currentY * travelY
+                            while (true) {
+                                val changes = awaitPointerEvent(PointerEventPass.Initial).changes
+                                changes.forEach { it.consume() }
+                                val change = changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                val delta = change.position - change.previousPosition
                                 px = (px + delta.x).coerceIn(0f, travelX)
                                 py = (py + delta.y).coerceIn(0f, travelY)
                                 move(if (travelX > 0) px / travelX else currentX, if (travelY > 0) py / travelY else currentY)
                             }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        repeat(2) { Box(Modifier.size(18.dp, 2.dp).background(Color.White.copy(alpha = 0.8f), CircleShape)) }
-                    }
-                }
-                VirtualScrollbar(speedPercent = speed, compact = compact, onWheel = onWheel)
-            }
+                        }
+                    },
+            )
         }
     }
 }

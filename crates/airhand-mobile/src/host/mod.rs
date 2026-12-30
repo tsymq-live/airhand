@@ -1,4 +1,6 @@
 pub mod audio;
+mod riv;
+pub use riv::Pixels;
 mod session;
 pub mod video;
 
@@ -226,7 +228,7 @@ impl Host {
                 os: cfg.link.os.clone(),
                 version: cfg.version,
                 displays: cfg.displays,
-                codecs: cfg.codecs,
+                codecs: cfg.codecs.clone(),
                 encoder: None,
                 input: cfg.input,
                 touch: cfg.touch,
@@ -234,7 +236,7 @@ impl Host {
                 capture_failure: None,
                 platform: cfg.platform,
             }),
-            video: video::VideoHub::new(events.clone()),
+            video: video::VideoHub::new(events.clone(), &cfg.codecs),
             audio: audio::AudioHub::new(events.clone()),
             events,
             broadcast,

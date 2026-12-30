@@ -14,6 +14,8 @@ import android.view.Surface
 import androidx.core.graphics.createBitmap
 import app.airhand.android.core.Codec
 import app.airhand.android.core.DecoderStats
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -40,21 +42,33 @@ internal class VideoBuffers {
     }
 }
 
-class VideoPacket internal constructor(
+/** 一帧画面（`airhand_link` 的视频包去掉头），确认回调至多执行一次。 */
+class VideoPacket private constructor(
     private val header: Media.Video,
     val data: ByteArray,
     size: Int,
     private var owner: VideoBuffers?,
     private var acknowledge: ((Int, Int) -> Unit)?,
+    val offset: Int,
 ) {
+    internal constructor(header: Media.Video, data: ByteArray, size: Int, owner: VideoBuffers?,
+                         acknowledge: ((Int, Int) -> Unit)?) :
+        this(header, data, size, owner, acknowledge, Media.payload(data, size))
+
     val key get() = header.key
     val codec get() = header.codec
     val width get() = header.width
     val height get() = header.height
     val ptsUs get() = header.captureUs
-    val offset = Media.payload(data, size)
     val length = size - offset
     var decodeDeadlineNs = 0L
+
+    /** Borrow the compressed range until the enclosing packet is finished. */
+    internal fun layer(codec: Codec, u: IntArray): VideoPacket {
+        val start = offset + u[10]
+        return VideoPacket(header.copy(codec = codec, width = u[6], height = u[7], key = u[9] != 0),
+            data, start + u[11], null, null, start)
+    }
 
     fun ack() {
         val send = acknowledge ?: return
@@ -126,11 +140,25 @@ internal class DecodeTimes : LinkedHashMap<Long, Long>() {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Long>?) = size > 32
 }
 
+/**
+ * 硬件解码（MediaCodec 异步模式），支持按音频播放时钟定时显示到 Surface（SurfaceView）。
+ *
+ * * 低延迟模式送入解码器后确认；音画同步模式在有界等待队列中确认，避免主动等待被误判为网络拥塞；
+ * * 格式 / 分辨率变了、解码出错、Surface 换了：重建解码器，从下一个关键帧开始（主动向被控端要关键帧）；
+ * * 没有 Surface（应用在后台）时收到的帧直接确认、丢掉；
+ * * 画面尺寸超出本机解码器的能力（例如竖屏手机的 1080×2400 之于只到 1080p 的电视）：照样试着解码，
+ *   同时通过 `onTooLarge` 让会话请对方缩小画面。
+ *
+ * `onStats`：现在用的解码器和一帧解码要多久（画面上方的状态信息用）。解码器建好、关掉时马上报（关掉时是 null），
+ * 之后解出画面时最多 [STATS_EVERY_MS] 报一次；在解码线程上调用。
+ */
 class VideoDecoder(
     private val sync: AvSync,
     private val requestKeyframe: () -> Unit,
     private val onError: (Codec, String) -> Unit,
-    private val rejected: (Codec) -> Boolean = { false },
+    private val rejected: (Codec) -> Boolean,
+    private val rivMask: () -> Int,
+    private val onLayerError: (Codec) -> Unit,
     private val onTooLarge: (Codec, Int, Int) -> Unit = { _, _, _ -> },
     private val onStats: (DecoderStats?) -> Unit = {},
 ) {
@@ -138,12 +166,16 @@ class VideoDecoder(
     private val handler = Handler(thread.looper)
 
     private var surface: Surface? = null
+    private var surfaceSize = 0 to 0
+    private val _rivBufferSize = MutableStateFlow<Pair<Int, Int>?>(null)
+    internal val rivBufferSize = _rivBufferSize.asStateFlow()
+    private val resizeTimeout = Runnable {
+        if (surface?.isValid == true) fail("RIV surface resize timed out")
+    }
     private var codec: MediaCodec? = null
+    private var riv: RivRenderer? = null
+    private var badRivKeys = 0
     private var config: Triple<Codec, Int, Int>? = null
-    private var currentCodec: Codec? = null
-    private var decodedForCodec = 0
-    private var usingLowLatency = false
-    private val skipLowLatency = HashSet<Codec>()
 
     /** 已交给 Surface 的帧数。只在解码线程递增，电视按需读取，不逐帧通知界面。 */
     @Volatile internal var surfaceFrames = 0L
@@ -157,7 +189,11 @@ class VideoDecoder(
     private var lastKeyRequest = 0L
     private var released = false
     private var decodeAvgNs = 0L
-    private val decoding = DecodeTimes()
+    private var currentCodec: Codec? = null
+    private var decodedForCodec = 0
+    private var usingLowLatency = false
+    private val skipLowLatency = HashSet<Codec>()
+    private val decodeTimes = DecodeTimes()
     private var feedAtNs = Long.MAX_VALUE
     private val feedTask = Runnable {
         feedAtNs = Long.MAX_VALUE
@@ -193,16 +229,25 @@ class VideoDecoder(
         }
     }
 
+    /** 开关改变、声音结束：重新计算等待时间，让画面及时恢复低延迟。 */
     fun refreshTiming() {
         handler.post { feed() }
     }
 
-    fun setSurface(s: Surface?) {
-        val wait = s == null && Thread.currentThread() !== thread
-        val latch = if (wait) CountDownLatch(1) else null
+    fun setSurface(s: Surface?, width: Int, height: Int) {
+        val latch = if (s == null && Thread.currentThread() !== thread) CountDownLatch(1) else null
         val posted = handler.post {
             try {
-                if (released || surface === s) return@post
+                if (released) return@post
+                surfaceSize = width to height
+                if (surface === s) {
+                    // setFixedSize 不换 Surface。继续处理队列里的首帧，不重置参考链或再要关键帧。
+                    if (surfaceSize == _rivBufferSize.value) {
+                        handler.removeCallbacks(resizeTimeout)
+                        feed()
+                    }
+                    return@post
+                }
                 surface = s
                 releaseCodec()
                 if (s != null) askKeyframe(force = true)
@@ -210,17 +255,17 @@ class VideoDecoder(
                 latch?.countDown()
             }
         }
-        if (posted && latch != null) {
-            runCatching { latch.await(1500, TimeUnit.MILLISECONDS) }
-        }
+        if (posted && latch != null) runCatching { latch.await(1500, TimeUnit.MILLISECONDS) }
     }
 
     fun submit(p: VideoPacket) {
         if (!handler.post { onPacket(p) }) p.finish(confirm = false)
     }
 
+    /** 会话断了重连：之前排队的帧属于旧会话，丢掉（不再确认），从关键帧重新开始 */
     fun resetStream() {
         handler.post {
+            badRivKeys = 0
             releaseCodec(confirm = false)
         }
     }
@@ -253,7 +298,7 @@ class VideoDecoder(
             return
         }
         val c = config
-        val changed = c == null || codec == null || c.first != p.codec || (p.key && (c.second != p.width || c.third != p.height))
+        val changed = c == null || c.first != p.codec || (p.key && (c.second != p.width || c.third != p.height))
         if (changed) {
             if (!p.key) {
                 pending.clear()
@@ -265,7 +310,19 @@ class VideoDecoder(
                 Log.w(TAG, "${p.codec.label} ${p.width}x${p.height} is beyond what ${decoderInfo(p.codec)?.name} supports")
                 onTooLarge(p.codec, p.width, p.height)
             }
-            if (!configure(p)) {
+            if (p.codec == Codec.RIV) {
+                // Surface 在 Rust 校验记录前就要分配，先按 RIV Core 画布上限检查包头。
+                if (p.width !in 1..4096 || p.height !in 1..2304) {
+                    p.finish()
+                    rivFailed(null, true, "invalid RIV canvas ${p.width}x${p.height}")
+                    return
+                }
+                releaseCodec(nextRivSize = p.width to p.height)
+                config = Triple(p.codec, p.width, p.height)
+                if (surfaceSize != _rivBufferSize.value) {
+                    handler.postDelayed(resizeTimeout, DecodeWatchdog.TIMEOUT_MS)
+                }
+            } else if (!configure(p)) {
                 p.finish()
                 return
             }
@@ -284,6 +341,10 @@ class VideoDecoder(
         if (waiting) handler.removeCallbacks(retryTask)
         if (synced) sync.onVideo(p.ptsUs, arrivalNs, decodeAvgNs)
         p.decodeDeadlineNs = arrivalNs + 500_000_000L
+        if (p.codec == Codec.RIV) {
+            feed()
+            return
+        }
         startup?.input(p.length)
         // 连一个空闲输入槽都不给的解码器，不能等到 queueInputBuffer 后才开始计时。
         if (watchdog.input(SystemClock.elapsedRealtime()) && !watching) {
@@ -293,6 +354,24 @@ class VideoDecoder(
     }
 
     private fun feed() {
+        _rivBufferSize.value?.let { size ->
+            // EGL 在创建窗口时取缓冲区大小。等 UI 确认尺寸再提交，静止桌面可能只有这一帧。
+            if (surfaceSize != size || pending.size == 0) return
+            val target = surface?.takeIf { it.isValid } ?: return
+            val renderer = riv ?: try {
+                RivRenderer(target, handler, sync, size.first, size.second, ::rivPresented, ::rivFailed)
+                    .also { riv = it }
+            } catch (e: Exception) {
+                releaseCodec()
+                decoderFailed(Codec.RIV, "RIV display: $e")
+                return
+            }
+            while (pending.size > 0 && !renderer.busy && renderer === riv) {
+                if (sync.enabled && waitForAudio(pending.first())) return
+                renderer.submit(pending.removeFirst(), rivMask())
+            }
+            return
+        }
         val mc = codec ?: return
         while (pending.size > 0 && freeInputs.isNotEmpty()) {
             if (sync.enabled && waitForAudio(pending.first())) return
@@ -305,7 +384,7 @@ class VideoDecoder(
                     throw IllegalStateException("frame of ${p.length} bytes doesn't fit the ${buf.capacity()} byte input buffer")
                 }
                 buf.put(p.data, p.offset, p.length)
-                decoding[p.ptsUs] = System.nanoTime()
+                decodeTimes[p.ptsUs] = System.nanoTime()
                 mc.queueInputBuffer(idx, 0, p.length, p.ptsUs, if (p.key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             } catch (e: Exception) {
                 Log.w(TAG, "can't queue a frame: $e")
@@ -315,6 +394,32 @@ class VideoDecoder(
             }
             p.finish()
         }
+    }
+
+    private fun rivPresented(layer: Codec?, elapsed: Long, async: Boolean) {
+        surfaceFrames++
+        badRivKeys = 0
+        decodeAvgNs = if (decodeAvgNs == 0L) elapsed else decodeAvgNs + (elapsed - decodeAvgNs) / 10
+        val now = SystemClock.elapsedRealtime()
+        if (active == null || now - statsAt >= STATS_EVERY_MS) {
+            statsAt = now
+            active = DecoderStats(Codec.RIV, layer?.let { "RIV / ${it.label}" } ?: "RIV Core",
+                layer?.let { decoderInfo(it)?.let(::isHardware) } == true, decodeAvgNs / 1_000_000f)
+            onStats(active)
+        }
+        if (async) feed()
+    }
+
+    private fun rivFailed(layer: Codec?, key: Boolean, why: String) {
+        Log.w(TAG, "RIV: $why")
+        releaseCodec()
+        if (released || surface?.isValid != true) return
+        // Missing deltas need a refresh, not a codec change. A failed hardware
+        // layer removes only that decoder; the lossless path remains usable.
+        if (layer != null) onLayerError(layer)
+        else if (key && ++badRivKeys >= 2) onError(Codec.RIV, why)
+        askKeyframe(force = layer != null)
+        retryKeyframe()
     }
 
     /** 播放时钟可能变化，最多等 20 ms 就重看。已有更早的唤醒时不反复扫描 Handler 队列重排任务。 */
@@ -460,7 +565,12 @@ class VideoDecoder(
         return false
     }
 
-    private fun releaseCodec(confirm: Boolean = true) {
+    private fun releaseCodec(confirm: Boolean = true, nextRivSize: Pair<Int, Int>? = null) {
+        handler.removeCallbacks(resizeTimeout)
+        riv?.release(confirm)
+        riv = null
+        _rivBufferSize.value = nextRivSize
+        config = null
         pending.clear(confirm)
         handler.removeCallbacks(feedTask)
         feedAtNs = Long.MAX_VALUE
@@ -471,7 +581,7 @@ class VideoDecoder(
         samplePending = false
         watching = false
         watchdog.reset()
-        decoding.clear()
+        decodeTimes.clear()
         decodeAvgNs = 0
         if (active != null) {
             active = null
@@ -479,7 +589,6 @@ class VideoDecoder(
         }
         val mc = codec ?: return
         codec = null
-        config = null
         freeInputs.clear()
         runCatching { mc.stop() }
         runCatching { mc.release() }
@@ -496,7 +605,7 @@ class VideoDecoder(
             if (codec !== this@VideoDecoder.codec) return
             try {
                 val now = System.nanoTime()
-                decoding.remove(info.presentationTimeUs)?.let { sent ->
+                decodeTimes.remove(info.presentationTimeUs)?.let { sent ->
                     val elapsed = (now - sent).coerceIn(0, 500_000_000)
                     decodeAvgNs = if (decodeAvgNs == 0L) elapsed else decodeAvgNs + (elapsed - decodeAvgNs) / 10
                     val a = active
@@ -508,9 +617,9 @@ class VideoDecoder(
                 }
                 val render = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 &&
                     (info.size > 0 || (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0)
-                if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) decodedForCodec++
                 if (render && sync.enabled) codec.releaseOutputBuffer(index, sync.renderTimeNs(info.presentationTimeUs, now))
                 else codec.releaseOutputBuffer(index, render)
+                if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) decodedForCodec++
                 if (render) surfaceFrames++
                 if (render && !waitForRender) watchdog.progress()
                 if (render && startup != null && !samplePending) {
@@ -534,27 +643,48 @@ class VideoDecoder(
 
     companion object {
         private const val TAG = "airhand"
-
         private const val STATS_EVERY_MS = 500L
 
+        internal fun formats(p: VideoPacket): Pair<MediaFormat, MediaFormat> {
+            // MediaFormat(MediaFormat) requires API 29; build each variant independently.
+            val parameterSets = csd(p)
+            fun basic() = MediaFormat.createVideoFormat(p.codec.mime, p.width, p.height).apply {
+                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, (p.width * p.height * 3 / 2).coerceAtLeast(p.length * 2))
+                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+                parameterSets.forEachIndexed { i, b -> setByteBuffer("csd-$i", ByteBuffer.wrap(b)) }
+            }
+            val lowLatency = basic().apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                setInteger(MediaFormat.KEY_PRIORITY, 0)
+                setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
+                setInteger("vendor.qti-ext-dec-picture-order.enable", 1)
+                setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-req", 1)
+                setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
+                setInteger("vendor.low-latency.enable", 1)
+            }
+            return lowLatency to basic()
+        }
+
+        /** 从关键帧里取出参数集，作为 csd-0 / csd-1（有的解码器只认这种方式） */
         fun csd(p: VideoPacket): List<ByteArray> {
-            if (p.codec == Codec.AV1) return emptyList() // OBU，不是 Annex-B
-            val nals = AnnexB.split(p.data, p.offset, p.length)
+            fun split() = AnnexB.split(p.data, p.offset, p.length)
             val start = byteArrayOf(0, 0, 0, 1)
             fun nal(r: IntRange) = start + p.data.copyOfRange(r.first, r.last + 1)
             return when (p.codec) {
                 Codec.H264 -> {
+                    val nals = split()
                     val sps = nals.firstOrNull { (p.data[it.first].toInt() and 0x1f) == 7 }
                     val pps = nals.firstOrNull { (p.data[it.first].toInt() and 0x1f) == 8 }
                     if (sps != null && pps != null) listOf(nal(sps), nal(pps)) else emptyList()
                 }
                 Codec.H265 -> {
-                    val vps = nals.firstOrNull { ((p.data[it.first].toInt() shr 1) and 0x3f) == 32 }
-                    val sps = nals.firstOrNull { ((p.data[it.first].toInt() shr 1) and 0x3f) == 33 }
-                    val pps = nals.firstOrNull { ((p.data[it.first].toInt() shr 1) and 0x3f) == 34 }
-                    if (vps != null && sps != null && pps != null) listOf(nal(vps) + nal(sps) + nal(pps)) else emptyList()
+                    val ps = split().filter { ((p.data[it.first].toInt() shr 1) and 0x3f) in 32..34 }
+                    if (ps.size >= 3) listOf(ps.fold(ByteArray(0)) { acc, r -> acc + nal(r) }) else emptyList()
                 }
-                Codec.AV1, Codec.AV1_HIGH, Codec.RIV -> emptyList()
+                Codec.AV1, Codec.AV1_HIGH -> emptyList() // OBU，不是 Annex-B
+                Codec.RIV -> error("unwrap RIV before configuring MediaCodec")
             }
         }
 
@@ -564,8 +694,9 @@ class VideoDecoder(
 
         private class Decoder(val info: MediaCodecInfo, val caps: MediaCodecInfo.VideoCapabilities?)
 
+        /** 解码各种格式用的解码器：硬件优先，跳过只能用于加密 / 隧道播放的 */
         private val decoders: Map<Codec, Decoder?> by lazy {
-            Codec.PRIORITY.associateWith { c ->
+            Codec.VIDEO.associateWith { c ->
                 val all = infos.mapNotNull { i ->
                     if (i.isEncoder) return@mapNotNull null
                     val type = i.supportedTypes.firstOrNull { it.equals(c.mime, ignoreCase = true) } ?: return@mapNotNull null
@@ -582,6 +713,7 @@ class VideoDecoder(
 
         fun decoderInfo(c: Codec): MediaCodecInfo? = decoders[c]?.info
 
+        /** 本机解码器支不支持这个尺寸（不知道时算支持）。有的解码器要求 16 对齐，对齐之后也试一次 */
         fun fits(c: Codec, w: Int, h: Int): Boolean {
             // 放大/转屏时 fitMaxShort 可能连续试几百个尺寸，复用枚举解码器时拿到的能力表。
             val caps = decoders[c]?.caps ?: return true
@@ -589,10 +721,12 @@ class VideoDecoder(
             return ok(w, h) || ok((w + 15) / 16 * 16, (h + 15) / 16 * 16)
         }
 
+        /** 对方屏幕 `w`×`h`：本机解码器放得下的短边上限（放得下 `maxShort` 时原样返回，0 = 不限） */
         fun fitMaxShort(c: Codec, w: Int, h: Int, maxShort: Int): Int = VideoFit.maxShort(w, h, maxShort) { a, b -> fits(c, a, b) }
 
+        /** 本机能硬件解码的格式（H.264 只要有解码器就算） */
         val decodable: List<Codec> by lazy {
-            Codec.PRIORITY.filter { c ->
+            listOf(Codec.RIV) + Codec.VIDEO.filter { c ->
                 decoderInfo(c)?.let { c == Codec.H264 || isHardware(it) } == true
             }.ifEmpty { listOf(Codec.H264) }
         }
@@ -603,9 +737,10 @@ class VideoDecoder(
     }
 }
 
+/** Annex-B 码流（起始码分隔的 NAL 单元） */
 object AnnexB {
+    /** 各个 NAL 单元（不含起始码）在 `data` 里的范围 */
     fun split(data: ByteArray, offset: Int, length: Int): List<IntRange> {
-        if (offset < 0 || length <= 0 || offset > data.size - length) return emptyList()
         val out = ArrayList<IntRange>()
         val end = offset + length
         var start = -1

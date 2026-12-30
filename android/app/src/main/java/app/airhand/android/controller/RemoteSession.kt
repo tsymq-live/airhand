@@ -449,6 +449,8 @@ class RemoteSession(
         requestKeyframe = { command { Commands.keyframe(it) } },
         onError = ::onDecoderError,
         rejected = { selection.rejected(it) },
+        rivMask = { selection.rivMask },
+        onLayerError = ::onLayerError,
         onTooLarge = { c, w, h -> onTooLarge(c, w, h) },
         onStats = {
             decoderStats.value = it
@@ -963,7 +965,20 @@ class RemoteSession(
     }
 
     private fun currentSettings(): Quality {
-        val q = quality.value.let { it.copy(maxShort = decodableMaxShort(it)) }
+        val base = quality.value
+        val short = decodableMaxShort(base)
+        var mask = if (base.codec == Codec.RIV) selection.rivMask else 0
+        if (mask != 0) {
+            displays.value.firstOrNull { it.index == currentDisplay.value }?.let { d ->
+                val sizes = VideoFit.sizes(d.width, d.height, short)
+                for (layer in Codec.VIDEO) {
+                    if (mask and layer.rivBit != 0 && sizes.any { (w, h) -> !VideoDecoder.fits(layer, w, h) }) {
+                        mask = mask and layer.rivBit.inv()
+                    }
+                }
+            }
+        }
+        val q = base.copy(maxShort = short, rivVideoMask = mask)
         return if (background) q.copy(fps = minOf(q.fps, BACKGROUND_FPS)) else q
     }
 
@@ -974,7 +989,14 @@ class RemoteSession(
                 val auto = q.maxShort > 0 && Preset.match(q) != null
                 s = it.limit(d.width, d.height, s, auto)
             }
-            s = VideoDecoder.fitMaxShort(q.codec, d.width, d.height, s)
+            val mask = selection.rivMask
+            s = if (q.codec == Codec.RIV && mask != 0) {
+                // Do not shrink a 4K desktop merely because one of several
+                // video decoders is 1080p-only. Filter that layer instead.
+                VideoFit.maxShort(d.width, d.height, s) { w, h ->
+                    Codec.VIDEO.any { c -> mask and c.rivBit != 0 && VideoDecoder.fits(c, w, h) }
+                }
+            } else VideoDecoder.fitMaxShort(q.codec, d.width, d.height, s)
         }
         frameLimit?.let { (c, limit) -> if (c == q.codec) s = VideoFit.stricter(s, limit) }
         return s
@@ -1012,7 +1034,9 @@ class RemoteSession(
         return true
     }
 
-    fun setSurface(surface: Surface?) = decoder.setSurface(surface)
+    internal val rivBufferSize get() = decoder.rivBufferSize
+
+    fun setSurface(surface: Surface?, width: Int, height: Int) = decoder.setSurface(surface, width, height)
 
     internal val surfaceFrames get() = decoder.surfaceFrames
 
@@ -1051,6 +1075,13 @@ class RemoteSession(
     @Synchronized
     private fun negotiate(host: List<Codec>) {
         quality.value = quality.value.copy(codec = pickCodec(host))
+        refreshSettings()
+    }
+
+    @Synchronized
+    private fun onLayerError(codec: Codec) {
+        if (closed || background || sid < 0 || quality.value.codec != Codec.RIV) return
+        selection.rejectLayer(codec)
         refreshSettings()
     }
 

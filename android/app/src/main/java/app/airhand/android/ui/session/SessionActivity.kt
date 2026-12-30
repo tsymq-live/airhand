@@ -189,6 +189,7 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
         lifecycleScope.launch {
             s.clipboardIn.collect { Toast.makeText(this@SessionActivity, R.string.clipboard_received, Toast.LENGTH_SHORT).show() }
         }
+        lifecycleScope.launch { s.rivBufferSize.collect(view::setRivBufferSize) }
         val pads = startGamepads(s)
         setContent {
             AirhandTheme(dark = true) {
@@ -358,8 +359,8 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
         return super.dispatchGenericMotionEvent(ev)
     }
 
-    override fun onSurface(surface: Surface?) {
-        session?.setSurface(surface)
+    override fun onSurface(surface: Surface?, width: Int, height: Int) {
+        session?.setSurface(surface, width, height)
     }
 
     override fun onViewport(width: Int, height: Int, zoom: Float, fit: Boolean) {

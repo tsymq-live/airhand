@@ -713,3 +713,108 @@ mod tests {
         }
     }
 }
+
+use airhand_mobile::riv::Decoder as AhRiv;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ah_riv_new() -> *mut AhRiv {
+    Box::into_raw(Box::default())
+}
+
+/// # Safety
+/// `decoder` is null or the unique live result of ah_riv_new, used on its serial queue.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ah_riv_free(decoder: *mut AhRiv) {
+    if !decoder.is_null() {
+        drop(unsafe { Box::from_raw(decoder) });
+    }
+}
+
+/// # Safety
+/// `decoder` is exclusive. `packet` is readable for `len` bytes; `update`
+/// holds 12 i32s and `pixels` receives a borrow until the next decode/free.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ah_riv_decode(
+    decoder: *mut AhRiv,
+    packet: *const u8,
+    len: usize,
+    key: bool,
+    w: i32,
+    h: i32,
+    mask: u8,
+    update: *mut i32,
+    pixels: *mut *const u8,
+) -> bool {
+    guard(false, || {
+        let Some(d) = (unsafe { decoder.as_mut() }) else {
+            return false;
+        };
+        if packet.is_null()
+            || pixels.is_null()
+            || update.is_null()
+            || len > airhand_proto::media::MAX_VIDEO_PACKET
+        {
+            return false;
+        }
+        let Ok(fields) = d.decode(key, w as usize, h as usize, mask, unsafe {
+            bytes(packet, len)
+        }) else {
+            return false;
+        };
+        let rgba = d.pixels();
+        unsafe {
+            std::ptr::copy_nonoverlapping(fields.as_ptr(), update, fields.len());
+            pixels.write(if rgba.is_empty() {
+                std::ptr::null()
+            } else {
+                rgba.as_ptr()
+            });
+        }
+        true
+    })
+}
+
+/// # Safety
+/// `y` and `uv` are locked full-range NV12 planes, readable for height
+/// and height/2 rows respectively, with the specified byte strides.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ah_host_riv_screen(
+    h: i64,
+    y: *const u8,
+    y_stride: i32,
+    uv: *const u8,
+    uv_stride: i32,
+    width: i32,
+    height: i32,
+    capture_us: i64,
+    key: bool,
+    only_core: bool,
+) -> bool {
+    let Some(host) = host(h) else { return false };
+    if !(1..=4096).contains(&width)
+        || !(1..=2304).contains(&height)
+        || (width | height) & 1 != 0
+        || y.is_null()
+        || uv.is_null()
+        || !(width..=65536).contains(&y_stride)
+        || !(width..=65536).contains(&uv_stride)
+    {
+        return false;
+    }
+    let src = airhand_mobile::host::Pixels::Nv12 {
+        y: unsafe { bytes(y, (y_stride * height) as usize) },
+        y_stride: y_stride as u32,
+        uv: unsafe { bytes(uv, (uv_stride * height / 2) as usize) },
+        uv_stride: uv_stride as u32,
+    };
+    guard(false, || {
+        host.video_hub().screen(
+            src,
+            width as u16,
+            height as u16,
+            capture_us.max(0) as u64,
+            key,
+            only_core,
+        )
+    })
+}

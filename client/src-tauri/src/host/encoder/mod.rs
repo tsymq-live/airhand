@@ -10,7 +10,7 @@ pub(crate) mod mf;
 pub(crate) mod nvenc;
 #[cfg(any(windows, target_os = "linux"))]
 mod av1_high;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod riv;
 mod software;
 #[cfg(target_os = "macos")]
@@ -298,7 +298,9 @@ pub fn available_codecs() -> Vec<Codec> {
         #[allow(unused_mut)]
         let mut list = vec![Codec::H264];
         #[cfg(any(windows, target_os = "linux"))]
-        list.extend([Codec::AV1High, Codec::Riv]);
+        list.push(Codec::AV1High);
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        list.push(Codec::Riv);
         #[allow(unused_mut)]
         let mut had_timeout = false;
         if !super::gpu::is_software() {
@@ -575,6 +577,13 @@ fn probe_hardware(codec: Codec) -> ProbeOutcome {
     }
 }
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn has_hardware(codec: Codec) -> bool {
+    !super::gpu::is_software()
+        && !is_codec_blacklisted(codec)
+        && matches!(probe_hardware(codec), ProbeOutcome::Supported)
+}
+
 #[cfg(windows)]
 fn hardware_encoder(
     codec: Codec,
@@ -713,13 +722,10 @@ impl Encoder {
         }
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if s.codec == Codec::Riv {
-            #[cfg(any(windows, target_os = "linux"))]
-            {
-                inner = Some(riv::open(size(s.codec), s.fps, kbps, gpu.filter(|_| allow_hw),
-                    riv_hybrid::VideoSet::from_bits(s.riv_video_mask))?);
-            }
-            #[cfg(not(any(windows, target_os = "linux")))]
-            bail!("RIV requires BGRA capture");
+            inner = Some(riv::open(
+                size(s.codec), s.fps, kbps, gpu.filter(|_| allow_hw),
+                riv_hybrid::VideoSet::from_bits(s.riv_video_mask), allow_hw,
+            )?);
         }
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if allow_hw && inner.is_none() {

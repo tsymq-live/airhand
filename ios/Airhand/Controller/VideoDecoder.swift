@@ -3,6 +3,7 @@ import CoreMedia
 import Foundation
 import VideoToolbox
 
+/// 一帧画面（媒体包，负载从 `offset` 开始）。确认至多执行一次
 final class VideoPacket {
     let seq: UInt32
     let key: Bool
@@ -36,11 +37,25 @@ final class VideoPacket {
     var length: Int { data.count - offset }
 }
 
+/// 硬件解码（VideoToolbox），解完马上显示（AVSampleBufferDisplayLayer，标记为立即显示，不排队等时钟）。
+///
+/// * 低延迟模式送进解码器后确认；音画同步模式在有界等待队列里确认（主动等待不能被当成网络拥塞）；
+/// * 格式 / 分辨率 / 参数集变了、解码出错、回到前台：重建解码器，从下一个关键帧开始（主动要关键帧）；
+/// * 没有画面视图（不在屏幕上）时收到的帧直接确认、丢掉。
+/// 和 Android 的 VideoDecoder.kt 是同一套规则。
 final class VideoDecoder {
     private let queue = DispatchQueue(label: "airhand.decode", qos: .userInteractive)
     private let sync: AvSync
     private let requestKeyframe: () -> Void
     private let onTooLarge: (Codec, Int, Int) -> Void
+    private let onRivError: (Codec?) -> Void
+    private var activeCodec: Codec?
+    private var shownForCodec = 0
+    private var unshownFailures = 0
+    var onCodecFailed: ((Codec) -> Void)?
+    private var riv: RivCanvas?
+    private var enabledLayers = VideoDecoder.rivMask
+    private var badRivKeys = 0
 
     private var layer: AVSampleBufferDisplayLayer?
     private var session: VTDecompressionSession?
@@ -55,27 +70,34 @@ final class VideoDecoder {
     private var decodeAvgNs: Int64 = 0
     private var feedScheduled = false
     private var failures = 0
-    private var activeCodec: Codec?
-    private var shownForCodec = 0
-    private var unshownFailures = 0
     private var displaySerial: UInt64 = 0
     private var lastDisplayed: UInt64 = 0
     /// 每次挂上显示层都等它自己的第一帧，和 layer 一起在解码队列上更新。
-    var onCodecFailed: ((Codec) -> Void)?
     private var onFirstFrame: (() -> Void)?
 
-    init(sync: AvSync, requestKeyframe: @escaping () -> Void, onTooLarge: @escaping (Codec, Int, Int) -> Void) {
+    init(sync: AvSync, requestKeyframe: @escaping () -> Void, onTooLarge: @escaping (Codec, Int, Int) -> Void,
+         onRivError: @escaping (Codec?) -> Void = { _ in }) {
         self.sync = sync
         self.requestKeyframe = requestKeyframe
         self.onTooLarge = onTooLarge
+        self.onRivError = onRivError
     }
 
+    /// 本机能硬件解码的格式（H.264 总是可以）
     static let decodable: [Codec] = {
-        var out: [Codec] = [.h264]
+        var out: [Codec] = [.riv, .h264]
         if VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) { out.append(.h265) }
         if VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) { out.append(.av1) }
         return out
     }()
+    static let rivMask = decodable.reduce(UInt8(0)) { $0 | $1.rivBit }
+
+    func retryRiv() {
+        queue.async {
+            self.enabledLayers = Self.rivMask
+            self.badRivKeys = 0
+        }
+    }
 
     /// 画面视图换了（出现、消失）。换了就从关键帧重新开始
     func setLayer(_ l: AVSampleBufferDisplayLayer?, onFirstFrame: (() -> Void)? = nil) {
@@ -92,8 +114,10 @@ final class VideoDecoder {
 
     func submit(_ p: VideoPacket) { queue.async { self.onPacket(p) } }
 
+    /// 开关音画同步、声音结束：重新计算等待时间
     func refreshTiming() { queue.async { self.feed() } }
 
+    /// 会话断了重连：之前排队的帧属于旧会话，丢掉（不再确认），从关键帧重新开始
     func resetStream() {
         queue.async {
             self.pending.removeAll()
@@ -103,6 +127,7 @@ final class VideoDecoder {
         }
     }
 
+    /// 回到前台：系统可能已经让解码器失效了，从关键帧重新开始
     func restart() {
         queue.async {
             self.dropPending()
@@ -142,8 +167,12 @@ final class VideoDecoder {
             p.ack()
             return
         }
-        let params = p.key ? VideoDecoder.parameterSets(p) : []
+        let params = p.key && p.codec != .riv ? VideoDecoder.parameterSets(p) : []
         let changed: Bool = {
+            if p.codec == .riv {
+                return riv == nil || riv?.width != p.width || riv?.height != p.height
+            }
+            if riv != nil { return true }
             guard let c = config, session != nil else { return true }
             if c.codec != p.codec { return true }
             return p.key && (c.w != p.width || c.h != p.height || (!params.isEmpty && params != c.params))
@@ -156,7 +185,15 @@ final class VideoDecoder {
                 return
             }
             dropPending()
-            guard configure(p, params) else {
+            releaseSession()
+            if p.codec == .riv {
+                guard let canvas = RivCanvas(p) else {
+                    p.ack()
+                    onRivError(nil)
+                    return
+                }
+                riv = canvas
+            } else if !configure(p, params) {
                 p.ack()
                 return
             }
@@ -188,7 +225,7 @@ final class VideoDecoder {
 
     private func feed() {
         while let first = pending.first {
-            guard session != nil else { return }
+            guard session != nil || riv != nil else { return }
             let now = Clock.nowNs
             let due = min(first.deadlineNs, sync.decodeTimeNs(hostUs: first.ptsUs, nowNs: now, decodeNs: decodeAvgNs))
             let wait = due - now
@@ -204,21 +241,63 @@ final class VideoDecoder {
             }
             pending.removeFirst()
             pendingBytes -= first.length
-            decode(first)
+            if let riv {
+                decodeRiv(first, riv)
+            } else {
+                decode(first)
+            }
             first.ack()
         }
     }
 
+    // ───────────────────────────── 解码 ─────────────────────────────
+
+    private func decodeRiv(_ p: VideoPacket, _ canvas: RivCanvas) {
+        let start = Clock.nowNs
+        let image = canvas.apply(p, mask: enabledLayers) { inner -> CVPixelBuffer? in
+            if inner.key {
+                guard self.configure(inner, Self.parameterSets(inner)) else { return nil }
+            }
+            guard let session = self.session, let format = self.format, let sample = self.makeSample(inner, format) else { return nil }
+            var picture: CVPixelBuffer?
+            // No asynchronous or temporal-processing flags: commit one complete
+            // picture before advancing either of the two prediction chains.
+            let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) {
+                status, flags, buffer, _, _ in
+                if status == noErr && !flags.contains(.frameDropped) { picture = buffer }
+            }
+            return status == noErr ? picture : nil
+        }
+        guard let image else {
+            if let layer = canvas.failedLayer {
+                enabledLayers &= ~layer.rivBit
+                onRivError(layer)
+            } else if p.key {
+                badRivKeys += 1
+                if badRivKeys == 2 { onRivError(nil) }
+            }
+            fail("RIV: missing refresh or incomplete picture")
+            return
+        }
+        if !canvas.hasVideo && session != nil { releaseHardware() }
+        badRivKeys = 0
+        failures = 0
+        let elapsed = max(0, Clock.nowNs - start)
+        decodeAvgNs = decodeAvgNs == 0 ? elapsed : decodeAvgNs + (elapsed - decodeAvgNs) / 10
+        show(image, pts: p.ptsUs)
+    }
+
     private func configure(_ p: VideoPacket, _ params: [Data]) -> Bool {
-        if activeCodec != p.codec {
+        if riv == nil && activeCodec != p.codec {
             activeCodec = p.codec
             shownForCodec = 0
             unshownFailures = 0
         }
-        releaseSession()
+        releaseHardware()
         var fmt: CMVideoFormatDescription?
         var status: OSStatus = -1
         switch p.codec {
+        case .riv: return false
         case .h264:
             guard params.count == 2 else { Log.warn("H.264 keyframe without SPS/PPS"); return false }
             status = withPointers(params) { ptrs, sizes in
@@ -270,7 +349,7 @@ final class VideoDecoder {
     }
 
     private func noteConfigureFailure(_ c: Codec) {
-        if shownForCodec == 0 {
+        if riv == nil && shownForCodec == 0 {
             unshownFailures += 1
             if c != .h264 && unshownFailures >= 3 {
                 onCodecFailed?(c)
@@ -284,6 +363,12 @@ final class VideoDecoder {
     }
 
     private func releaseSession() {
+        riv = nil
+        releaseHardware()
+    }
+
+    private func releaseHardware() {
+        // 换格式或重连后可能仍是同一个显示层，旧流的定时显示也必须作废。
         lastDisplayed = displaySerial
         if let s = session {
             VTDecompressionSessionInvalidate(s)
@@ -326,7 +411,7 @@ final class VideoDecoder {
     private func fail(_ why: String) {
         failures += 1
         let c = activeCodec
-        let unshown = shownForCodec == 0
+        let unshown = riv == nil && shownForCodec == 0
         if unshown { unshownFailures += 1 }
         Log.warn("video decoder: \(why)")
         dropPending()
@@ -356,6 +441,7 @@ final class VideoDecoder {
         displaySerial += 1
         let serial = displaySerial
         let enqueue = {
+            // 声音停了或时钟调整后，新帧可能先到显示时间，不能再倒退到旧帧。
             guard serial > self.lastDisplayed, self.layer === layer else { return }
             self.lastDisplayed = serial
             let r = layer.sampleBufferRenderer
@@ -375,10 +461,13 @@ final class VideoDecoder {
         enqueue()
     }
 
+    // ───────────────────────────── 码流 ─────────────────────────────
+
     private func makeSample(_ p: VideoPacket, _ fmt: CMVideoFormatDescription) -> CMSampleBuffer? {
         let payload: Data = p.data.withUnsafeBytes { raw in
             let b = UnsafeRawBufferPointer(rebasing: raw[p.offset...])
             switch p.codec {
+            case .riv: return Data()
             case .h264, .h265: return AnnexB.toLengthPrefixed(b, codec: p.codec)
             case .av1: return AV1.stripTemporalDelimiters(b)
             }
@@ -399,10 +488,12 @@ final class VideoDecoder {
         return sample
     }
 
+    /// 关键帧里的参数集：H.264 是 SPS、PPS，HEVC 是 VPS、SPS、PPS，AV1 是序列头 OBU
     static func parameterSets(_ p: VideoPacket) -> [Data] {
         p.data.withUnsafeBytes { raw -> [Data] in
             let b = UnsafeRawBufferPointer(rebasing: raw[p.offset...])
             switch p.codec {
+            case .riv: return []
             case .h264:
                 let nals = AnnexB.split(b)
                 guard let sps = nals.first(where: { b[$0.lowerBound] & 0x1f == 7 }),
@@ -432,7 +523,9 @@ private func withPointers(_ sets: [Data], _ f: (UnsafePointer<UnsafePointer<UInt
     return ptrs.withUnsafeBufferPointer { pp in sizes.withUnsafeBufferPointer { ss in f(pp.baseAddress!, ss.baseAddress!) } }
 }
 
+/// Annex-B 码流（起始码分隔的 NAL 单元）
 enum AnnexB {
+    /// 各个 NAL 单元（不含起始码）的范围
     static func split(_ b: UnsafeRawBufferPointer) -> [Range<Int>] {
         var out: [Range<Int>] = []
         let n = b.count
@@ -455,6 +548,7 @@ enum AnnexB {
         return out
     }
 
+    /// 换成 4 字节长度前缀（VideoToolbox 要的格式），参数集和分隔符不放进去（在格式描述里）
     static func toLengthPrefixed(_ b: UnsafeRawBufferPointer, codec: Codec) -> Data {
         var out = Data(capacity: b.count + 16)
         for r in split(b) {
@@ -469,7 +563,9 @@ enum AnnexB {
     }
 }
 
+/// AV1：OBU 码流（低开销格式，带长度字段）
 enum AV1 {
+    /// 各个 OBU：(类型, 整个 OBU 的范围)
     static func obus(_ b: UnsafeRawBufferPointer) -> [(type: UInt8, range: Range<Int>)] {
         var out: [(UInt8, Range<Int>)] = []
         var i = 0

@@ -138,13 +138,25 @@ impl Frame {
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn nv12_to_bgra(
     (w, h): (u32, u32),
     (y, y_stride): (&[u8], usize),
     (uv, uv_stride): (&[u8], usize),
     scratch: &mut Vec<u8>,
     out: &mut [u8],
+) -> Result<()> {
+    nv12_to_color((w, h), (y, y_stride), (uv, uv_stride), scratch, out, false)
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn nv12_to_color(
+    (w, h): (u32, u32),
+    (y, y_stride): (&[u8], usize),
+    (uv, uv_stride): (&[u8], usize),
+    scratch: &mut Vec<u8>,
+    out: &mut [u8],
+    rgb: bool,
 ) -> Result<()> {
     use yuvutils_rs::{YuvBiPlanarImage, YuvConversionMode, YuvRange, YuvStandardMatrix};
     let (uv_row, uv_h) = ((w as usize).div_ceil(2) * 2, (h as usize).div_ceil(2));
@@ -174,10 +186,15 @@ pub(crate) fn nv12_to_bgra(
         width: w,
         height: h,
     };
-    yuvutils_rs::yuv_nv12_to_bgra(
+    let convert = if rgb {
+        yuvutils_rs::yuv_nv12_to_rgb
+    } else {
+        yuvutils_rs::yuv_nv12_to_bgra
+    };
+    convert(
         &img,
         out,
-        w * 4,
+        w * if rgb { 3 } else { 4 },
         YuvRange::Limited,
         YuvStandardMatrix::Bt709,
         YuvConversionMode::Balanced,
@@ -1023,6 +1040,11 @@ mod tests {
         );
         super::nv12_to_bgra((w, h), (&py, 64), (&puv, 64), &mut scratch, &mut got).unwrap();
         assert_eq!(got, want);
+        let mut rgb = vec![0; (w * h * 3) as usize];
+        super::nv12_to_color((w, h), (&py, 64), (&puv, 64), &mut scratch, &mut rgb, true).unwrap();
+        for (pixel, bgra) in rgb.chunks_exact(3).zip(want.chunks_exact(4)) {
+            assert_eq!(pixel, [bgra[2], bgra[1], bgra[0]]);
+        }
         let px = |x: usize| &want[x * 4..x * 4 + 4];
         let near = |p: &[u8], bgr: [u8; 3]| p[..3].iter().zip(bgr).all(|(a, b)| a.abs_diff(b) <= 3);
         assert!(near(px(0), [0, 0, 255]), "red: {:?}", px(0));

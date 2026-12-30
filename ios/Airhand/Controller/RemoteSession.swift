@@ -195,7 +195,8 @@ final class RemoteSession {
         }
         decoder = VideoDecoder(sync: sync, requestKeyframe: { [weak self] in
             self?.command { Commands.keyframe($0) }
-        }, onTooLarge: { [weak self] c, w, h in self?.onTooLarge(c, w, h) })
+        }, onTooLarge: { [weak self] c, w, h in self?.onTooLarge(c, w, h) },
+           onRivError: { [weak self] layer in self?.rivError(layer) })
         decoder.onCodecFailed = { [weak self] c in self?.onCodecFailed(c) }
         sender = InputSender { [weak self] events in
             guard let self, !self.viewOnly else { return }
@@ -839,6 +840,7 @@ final class RemoteSession {
     private func currentSettings() -> Quality {
         var q = quality
         q.maxShort = decodableMaxShort(q)
+        q.rivVideoMask = q.codec == .riv ? rivMask : 0
         if background { q.fps = 2 } else if hidden { q.fps = min(q.fps, 5) }
         return q
     }
@@ -921,6 +923,7 @@ final class RemoteSession {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: w)
     }
 
+    @ObservationIgnored private var rivMask = VideoDecoder.rivMask
     private var failedDecoders: Set<Codec> = []
 
     var usableCodecs: [Codec] {
@@ -955,7 +958,25 @@ final class RemoteSession {
         }
     }
 
+    private func rivError(_ layer: Codec?) {
+        main {
+            guard self.quality.codec == .riv else { return }
+            if let layer {
+                self.rivMask &= ~layer.rivBit
+                self.refreshSettings()
+            } else {
+                self.onCodecFailed(.riv)
+            }
+        }
+    }
+
     func setCodec(_ c: Codec?) {
+        if c == .riv || c == nil {
+            failedDecoders.remove(.riv)
+            rivMask = VideoDecoder.rivMask
+            decoder.retryRiv()
+            refreshSettings()
+        }
         preferredCodec = c?.wire ?? ""
         if let host = hello?.codecs {
             let next = pickCodec(host)

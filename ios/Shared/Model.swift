@@ -1,19 +1,41 @@
 import Foundation
 
 enum Codec: Int, CaseIterable, Codable, Identifiable {
-    case h264 = 0, h265 = 1, av1 = 2
+    case h264 = 0, h265 = 1, av1 = 2, riv = 4
 
     var id: Int { rawValue }
-    var wire: String { ["h264", "h265", "av1"][rawValue] }
-    var label: String { ["H.264", "H.265 / HEVC", "AV1"][rawValue] }
-    var short: String { ["H.264", "HEVC", "AV1"][rawValue] }
+    var wire: String {
+        switch self {
+        case .h264: return "h264"
+        case .h265: return "h265"
+        case .av1: return "av1"
+        case .riv: return "riv"
+        }
+    }
+    var label: String { self == .h265 ? "H.265 / HEVC" : short }
+    var short: String {
+        switch self {
+        case .h264: return "H.264"
+        case .h265: return "HEVC"
+        case .av1: return "AV1"
+        case .riv: return "RIV"
+        }
+    }
+    var rivBit: UInt8 {
+        switch self {
+        case .av1: return 4
+        case .h265: return 8
+        case .h264: return 16
+        case .riv: return 0
+        }
+    }
 
     static func fromWire(_ s: String?) -> Codec? {
         guard let s else { return nil }
         return allCases.first { $0.wire.caseInsensitiveCompare(s) == .orderedSame }
     }
 
-    static let priority: [Codec] = [.av1, .h265, .h264]
+    static let priority: [Codec] = [.riv, .av1, .h265, .h264]
 }
 
 struct Quality: Equatable, Codable {
@@ -22,6 +44,7 @@ struct Quality: Equatable, Codable {
     var maxShort: Int
     var adaptive = true
     var codec: Codec = .h264
+    var rivVideoMask: UInt8 = 0
 
     enum CodingKeys: String, CodingKey {
         case fps
@@ -64,7 +87,9 @@ struct Quality: Equatable, Codable {
     }
 
     var json: JSON {
-        ["fps": fps, "bitrateKbps": kbps, "maxShort": maxShort, "adaptive": adaptive, "codec": codec.wire]
+        var result: JSON = ["fps": fps, "bitrateKbps": kbps, "maxShort": maxShort, "adaptive": adaptive, "codec": codec.wire]
+        if codec == .riv { result["rivVideoMask"] = Int(rivVideoMask) }
+        return result
     }
 
     static func parse(_ o: JSON?) -> Quality? {

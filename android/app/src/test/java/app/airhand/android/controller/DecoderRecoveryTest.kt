@@ -2,6 +2,7 @@ package app.airhand.android.controller
 
 import app.airhand.android.controller.DecodeWatchdog.Action
 import app.airhand.android.core.Codec
+import app.airhand.android.core.Quality
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -12,15 +13,31 @@ class DecoderRecoveryTest {
     private val selection = CodecSelection(host)
     private val watch = DecodeWatchdog()
 
-    @Test fun desktopOnlyCodecsAreRecognizedButNeverAdvertised() {
-        assertEquals(Codec.AV1_HIGH, Codec.fromId(3))
-        assertEquals(Codec.RIV, Codec.fromId(4))
-        assertTrue(selection.available(listOf(Codec.AV1_HIGH, Codec.RIV)).isEmpty())
+    @Test fun onlyRivAdvertisesTheMeasuredMask() {
+        val q = Quality(30, 4_000, 1080, codec = Codec.RIV, rivVideoMask = selection.rivMask)
+        assertEquals("riv", q.toJson().getString("codec"))
+        assertEquals(28, q.toJson().getInt("rivVideoMask"))
+        assertEquals(0, q.copy(rivVideoMask = 0).toJson().getInt("rivVideoMask"))
+        assertFalse(q.copy(codec = Codec.H264).toJson().has("rivVideoMask"))
     }
 
-    @Test
-    fun handshakeAndReconnectUseTheSamePriorityAndRespectFailures() {
-        assertEquals(Codec.AV1, selection.pick(host, null))
+    @Test fun rivNegotiatesOnlyTheLocalVideoLayersAndCanStayLossless() {
+        assertEquals(listOf(Codec.RIV, Codec.AV1, Codec.H265, Codec.H264), selection.available(host))
+        assertFalse(Codec.AV1_HIGH in Codec.ANDROID)
+        assertEquals(Codec.RIV, selection.pick(host, Codec.AV1_HIGH))
+        assertEquals(28, selection.rivMask)
+        Codec.VIDEO.forEach { selection.rejectLayer(it) }
+        assertEquals(0, selection.rivMask)
+        assertEquals(Codec.RIV, selection.pick(host, null))
+        selection.retry(Codec.RIV)
+        assertEquals(28, selection.rivMask)
+        assertEquals(16, CodecSelection(listOf(Codec.RIV, Codec.H264)).rivMask)
+        assertEquals(Codec.H264, selection.pick(listOf(Codec.AV1_HIGH, Codec.H264), null))
+    }
+
+    @Test fun handshakeAndReconnectUseTheSamePriorityAndRespectFailures() {
+        assertEquals(Codec.RIV, selection.pick(host, null))
+        assertEquals(Codec.AV1, selection.reject(Codec.RIV, host))
         assertEquals(Codec.H264, selection.pick(host, Codec.H264))
         assertEquals(Codec.H265, selection.reject(Codec.AV1, host))
         assertTrue(selection.rejected(Codec.AV1))
@@ -33,8 +50,7 @@ class DecoderRecoveryTest {
         assertEquals(Codec.AV1, selection.pick(host, Codec.AV1))
     }
 
-    @Test
-    fun fallbackRequiresBothEndsAndNeverUpgradesAFailedPreference() {
+    @Test fun fallbackRequiresBothEndsAndNeverUpgradesAFailedPreference() {
         assertEquals(Codec.H264, selection.reject(Codec.H265, host))
         assertEquals(Codec.H264, selection.pick(host, Codec.H265))
         val noHevc = listOf(Codec.AV1, Codec.H264)
@@ -42,8 +58,7 @@ class DecoderRecoveryTest {
         assertEquals(Codec.H264, CodecSelection(host).reject(Codec.AV1, noHevc))
     }
 
-    @Test
-    fun singleKeyframeAndContinuousInputBothTimeOutWithoutOutput() {
+    @Test fun singleKeyframeAndContinuousInputBothTimeOutWithoutOutput() {
         for (count in listOf(1, 60)) {
             watch.reset()
             repeat(count) { watch.input(it * 20L) }
@@ -54,8 +69,7 @@ class DecoderRecoveryTest {
         }
     }
 
-    @Test
-    fun idleSurfaceChangeAndLateOutputDoNotTriggerFallback() {
+    @Test fun idleSurfaceChangeAndLateOutputDoNotTriggerFallback() {
         watch.input(0)
         watch.progress()
         assertEquals(Action.STOP, watch.check(5000))
@@ -103,8 +117,7 @@ class DecoderRecoveryTest {
         assertEquals(998L, times.remove(998 * 33_333L))
     }
 
-    @Test
-    fun transientBlackAndStaticBlackAreNotProofOfDecoderFailure() {
+    @Test fun transientBlackAndStaticBlackAreNotProofOfDecoderFailure() {
         val blank = intArrayOf(0xff000000.toInt(), 0xff030402.toInt())
         val check = Av1StartupCheck()
         check.input(25000)
@@ -120,8 +133,7 @@ class DecoderRecoveryTest {
         assertEquals(Av1StartupCheck.Action.DONE, working.sample(blank + 0xff123456.toInt()))
     }
 
-    @Test
-    fun blackDespiteRenderingAndNewKeyframeIsAFailure() {
+    @Test fun blackDespiteRenderingAndNewKeyframeIsAFailure() {
         val check = Av1StartupCheck()
         val blank = intArrayOf(0xff000000.toInt())
         check.input(10000)

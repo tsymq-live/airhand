@@ -64,6 +64,14 @@ impl GpuFrame {
         thread_local! {
             static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
         }
+        SCRATCH.with(|s| self.read_color(out, &mut s.borrow_mut(), false))
+    }
+
+    pub(crate) fn read_rgb(&self, out: &mut [u8], scratch: &mut Vec<u8>) -> Result<()> {
+        self.read_color(out, scratch, true)
+    }
+
+    fn read_color(&self, out: &mut [u8], scratch: &mut Vec<u8>, rgb: bool) -> Result<()> {
         let pb = &*self.buffer;
         let ro = CVPixelBufferLockFlags::ReadOnly;
         if unsafe { CVPixelBufferLockBaseAddress(pb, ro) } != 0 {
@@ -89,7 +97,7 @@ impl GpuFrame {
         };
         match (plane(0), plane(1)) {
             (Some(y), Some(uv)) => {
-                SCRATCH.with(|s| super::nv12_to_bgra(self.size(), y, uv, &mut s.borrow_mut(), out))
+                super::nv12_to_color(self.size(), y, uv, scratch, out, rgb)
             }
             _ => Err(anyhow!("the frame has no pixel data")),
         }

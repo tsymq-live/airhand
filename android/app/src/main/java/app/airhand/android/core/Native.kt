@@ -7,6 +7,18 @@ object Native {
         System.loadLibrary("airhand_android")
     }
 
+    /** 仅限独占的解码线程。pixels 只读，只能在下一次 decode/reset 前同步上传。 */
+    @JvmStatic external fun rivDecode(
+        data: ByteArray, offset: Int, len: Int, key: Boolean,
+        width: Int, height: Int, mask: Int, update: IntArray,
+    ): Boolean
+    @JvmStatic external fun rivPixels(): ByteBuffer?
+    @JvmStatic external fun rivReset()
+
+    @JvmStatic external fun hostRivScreen(
+        handle: Long, pixels: ByteBuffer, width: Int, height: Int, captureUs: Long, key: Boolean, onlyCore: Boolean,
+    ): Boolean
+
     @JvmStatic external fun init(logFilter: String)
     @JvmStatic external fun protocolVersion(): Int
 

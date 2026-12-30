@@ -9,6 +9,16 @@
 extern "C" {
 #endif
 
+typedef struct AhRiv AhRiv;
+AhRiv *ah_riv_new(void);
+void ah_riv_free(AhRiv *decoder);
+bool ah_riv_decode(AhRiv *decoder, const uint8_t *packet, size_t len, bool key,
+                   int32_t w, int32_t h, uint8_t mask, int32_t *update, const uint8_t **pixels);
+
+bool ah_host_riv_screen(int64_t h, const uint8_t *y, int32_t y_stride, const uint8_t *uv,
+                        int32_t uv_stride, int32_t width, int32_t height, int64_t capture_us,
+                        bool key, bool only_core);
+
 typedef void (*ah_log_fn)(int32_t level, const char *msg);
 
 void ah_init(const char *filter, ah_log_fn log);
