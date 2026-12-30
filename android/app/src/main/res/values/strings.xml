@@ -385,6 +385,8 @@
     <string name="decoder_fallback">%1$s decoding failed. Switched to %2$s for this session.</string>
     <string name="decoder_failed">Cannot decode %1$s. Try a lower resolution in Quality.</string>
     <string name="menu_keyboard">Keyboard</string>
+    <string name="controls_leave">Leave</string>
+    <string name="controls_rotate">Rotate</string>
     <string name="remote_controls_operations">Controls</string>
     <string name="remote_controls_show_desktop">Show desktop</string>
     <string name="remote_controls_all_windows">Show all windows</string>

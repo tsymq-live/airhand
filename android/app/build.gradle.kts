@@ -47,6 +47,9 @@ val rustAbis = (setting("airhand.abis", "AIRHAND_ABIS") ?: "arm64-v8a,armeabi-v7
 val keystore = setting("airhand.keystore", "AIRHAND_KEYSTORE")?.let { file(it) }
 val prebuiltJniLibs = setting("airhand.prebuiltJniLibs", "AIRHAND_PREBUILT_JNI_LIBS")?.let { file(it) }
 
+// ./gradlew -Pairhand.renderControls=true :app:testDebugUnitTest --tests '*ControlsRenderTest'
+val renderControls = providers.gradleProperty("airhand.renderControls").orNull == "true"
+
 android {
     namespace = "app.airhand.android"
     compileSdk {
@@ -115,11 +118,18 @@ android {
         abortOnError = true
         fatal += "NewApi"
     }
+    if (renderControls) sourceSets["test"].kotlin.srcDir("src/renderTest/kotlin")
     testOptions {
+        unitTests.isIncludeAndroidResources = renderControls
         unitTests.isReturnDefaultValues = true
         unitTests.all { test ->
             val repo = rootProject.projectDir.parentFile
             test.systemProperty("airhand.repo", repo.absolutePath)
+            if (renderControls) {
+                val snapshots = layout.buildDirectory.dir("reports/controls")
+                test.systemProperty("airhand.snapshots", snapshots.get().asFile.absolutePath)
+                test.outputs.dir(snapshots)
+            }
             test.inputs.files(
                 repo.resolve("crates/airhand-link/src/problem.rs"),
                 repo.resolve("crates/airhand-link/src/controller/session.rs"),
@@ -187,6 +197,7 @@ dependencies {
     implementation(libs.androidx.compose.material.icons)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
+    if (renderControls) testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation(libs.junit)
     testImplementation(libs.json)
 }

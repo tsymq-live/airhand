@@ -376,6 +376,8 @@
     <string name="decoder_fallback">%1$s 解码失败，本次连接已切换到 %2$s。</string>
     <string name="decoder_failed">%1$s 解码失败，请尝试在「画质」里降低分辨率。</string>
     <string name="menu_keyboard">键盘</string>
+    <string name="controls_leave">断开</string>
+    <string name="controls_rotate">旋转</string>
     <string name="remote_controls_operations">操作</string>
     <string name="remote_controls_show_desktop">显示桌面</string>
     <string name="remote_controls_all_windows">显示所有窗口</string>

@@ -4,6 +4,15 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -100,6 +109,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -160,7 +170,7 @@ import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private enum class UiMode { TRACKPAD, TOUCH }
+internal enum class UiMode { TRACKPAD, TOUCH }
 
 private fun gestureMode(m: UiMode, os: OsKind, touch: Boolean) = when {
     m == UiMode.TRACKPAD -> Gestures.Mode.TRACKPAD
@@ -175,7 +185,7 @@ private fun initialMode(setting: TouchMode, os: OsKind) = when (setting) {
     TouchMode.AUTO -> if (os == OsKind.ANDROID || os == OsKind.IOS) UiMode.TOUCH else UiMode.TRACKPAD
 }
 
-private enum class Page { MAIN, VIDEO, AUDIO, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_KEYS, HELP }
+internal enum class Page { MAIN, VIDEO, AUDIO, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_KEYS, HELP }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -231,7 +241,13 @@ fun PhoneSession(
             session.input(listOf(Input.button(Input.LEFT, false)), true)
         }
     }
-    var settingsTab by rememberSaveable { mutableStateOf(false) }
+    var wheelX by rememberSaveable { mutableFloatStateOf(1f) }
+    var wheelY by rememberSaveable { mutableFloatStateOf(1f) }
+    fun changeMode(next: UiMode) {
+        releaseVirtualMouse()
+        mode = next
+        session.setTouchMode(if (next == UiMode.TOUCH) "touch" else "trackpad")
+    }
     var page by remember { mutableStateOf(Page.MAIN) }
     var confirmExit by remember { mutableStateOf(false) }
     var dismissed by remember { mutableStateOf(setOf<String>()) }
@@ -316,6 +332,7 @@ fun PhoneSession(
     LaunchedEffect(imeInsetPx, landscape) { view.setKeyboardInset(imeInsetPx) }
 
     fun openDrawer() {
+        view.gestures.cancel()
         releaseVirtualMouse()
         keyboardOpen.value = false
         page = Page.MAIN
@@ -423,8 +440,10 @@ fun PhoneSession(
             )
         }
 
+        val mouseBar = settings.virtualMouseButtons && !session.viewOnly && os != OsKind.ANDROID &&
+            os != OsKind.IOS && !showGame && !inputBar
         if (!covered && editor == null) {
-            if (settings.virtualMouseButtons && !session.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS && !showGame && !inputBar) {
+            if (mouseBar) {
                 VirtualMouseBar(
                     dragLocked = mouseDragLocked,
                     onButton = { b, down -> session.input(listOf(Input.button(b, down)), true) },
@@ -460,8 +479,7 @@ fun PhoneSession(
                 Column(
                     Modifier
                         .align(Alignment.CenterEnd)
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
-                        .padding(bottom = if (inputBar) barBottom + keysBar + navBar else navBar),
+                        .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets(bottom = barBottom + keysBar + navBar))),
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -489,10 +507,11 @@ fun PhoneSession(
             }
         }
 
-        if (live && !covered && editor == null && settings.virtualScrollbar &&
+        if (live && !covered && !menu && editor == null && settings.virtualScrollbar &&
             !session.viewOnly && !showGame && !inputBar
         ) {
-            FloatingWheel(landscape, navBar, settings.touchScrollSpeed) { dy ->
+            FloatingWheel(landscape, if (mouseBar) 56.dp else navBar, settings.touchScrollSpeed,
+                wheelX, wheelY, { x, y -> wheelX = x; wheelY = y }) { dy ->
                 session.input(listOf(Input.wheel(0, dy)), false)
             }
         }
@@ -547,8 +566,8 @@ fun PhoneSession(
     }
 
     RightSideDrawer(visible = menu, onDismiss = { menu = false }) {
-        val menuScroll = rememberScrollState()
-        LaunchedEffect(page, menu, settingsTab) { if (menu) menuScroll.scrollTo(0) }
+        val mainScroll = rememberScrollState()
+        val menuScroll = if (page == Page.MAIN) mainScroll else rememberScrollState()
         Column(
             Modifier
                 .fillMaxSize()
@@ -557,7 +576,9 @@ fun PhoneSession(
         ) {
             when (page) {
                 Page.MAIN -> MainMenu(
-                    session, name, landscape, gameOn, settingsTab, { settingsTab = it },
+                    session, name, landscape, gameOn, os, mode, settings,
+                    onMode = ::changeMode,
+                    onUpdate = { update -> app.updateSettings(update) },
                     onRotate = {
                         menu = false
                         onRotate()
@@ -593,10 +614,7 @@ fun PhoneSession(
                         os = os,
                         mode = mode,
                         settings = settings,
-                        onMode = {
-                            mode = it
-                            session.setTouchMode(if (it == UiMode.TOUCH) "touch" else "trackpad")
-                        },
+                        onMode = ::changeMode,
                         onUpdate = { update -> app.updateSettings(update) },
                     )
                 }
@@ -717,39 +735,50 @@ private const val PRIVACY_NOTICE = "privacy"
 
 private const val VIRTUAL_NOTICE = "virtualDisplay"
 
-/** 松手贴到最近的左 / 右边缘，闲置后收成一条线。线和圆钮共用同一套单击、双击、拖动手势。 */
 @Composable
-private fun FloatingWheel(compact: Boolean, bottomInset: Dp, speed: Int, onWheel: (Int) -> Unit) {
+internal fun FloatingWheel(
+    compact: Boolean, bottomInset: Dp, speed: Int, x: Float, y: Float,
+    onMove: (Float, Float) -> Unit, onWheel: (Int) -> Unit,
+) {
     val density = LocalDensity.current
-    var x by rememberSaveable { mutableFloatStateOf(1f) }
-    var y by rememberSaveable { mutableFloatStateOf(1f) }
+    val move by rememberUpdatedState(onMove)
+    val currentX by rememberUpdatedState(x)
+    val currentY by rememberUpdatedState(y)
     BoxWithConstraints(
         Modifier.fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets(bottom = bottomInset)))
             .padding(start = 8.dp, end = 72.dp, top = 8.dp, bottom = 8.dp),
     ) {
-        val height = if (compact) 154.dp else 182.dp
-        if (maxHeight >= height && maxWidth >= 40.dp) {
-            val travelX = with(density) { (maxWidth - 40.dp).toPx() }
+        val height = if (compact) 174.dp else 202.dp
+        if (maxHeight >= height && maxWidth >= 42.dp) {
+            val travelX = with(density) { (maxWidth - 42.dp).toPx() }
             val travelY = with(density) { (maxHeight - height).toPx() }
             Column(
                 Modifier.offset { IntOffset((x * travelX).roundToInt(), (y * travelY).roundToInt()) },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(
-                    Modifier.size(40.dp, 26.dp)
+                    Modifier.size(42.dp, 36.dp)
                         .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
                         .background(Color(0xE6232935))
                         .pointerInput(travelX, travelY) {
-                            detectDragGestures { change, delta ->
+                            var px = 0f
+                            var py = 0f
+                            detectDragGestures(onDragStart = {
+                                px = currentX * travelX
+                                py = currentY * travelY
+                            }) { change, delta ->
                                 change.consume()
-                                if (travelX > 0) x = (x + delta.x / travelX).coerceIn(0f, 1f)
-                                if (travelY > 0) y = (y + delta.y / travelY).coerceIn(0f, 1f)
+                                px = (px + delta.x).coerceIn(0f, travelX)
+                                py = (py + delta.y).coerceIn(0f, travelY)
+                                move(if (travelX > 0) px / travelX else currentX, if (travelY > 0) py / travelY else currentY)
                             }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(Modifier.size(16.dp, 3.dp).background(Color.White.copy(alpha = 0.7f), CircleShape))
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        repeat(2) { Box(Modifier.size(18.dp, 2.dp).background(Color.White.copy(alpha = 0.8f), CircleShape)) }
+                    }
                 }
                 VirtualScrollbar(speedPercent = speed, compact = compact, onWheel = onWheel)
             }
@@ -926,15 +955,45 @@ private fun HudItem(label: String, value: String) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ControlHeader(hostOs: String, name: String, details: String, safety: String?, landscape: Boolean, onClose: () -> Unit) {
+    var expanded by remember(landscape) { mutableStateOf(!landscape) }
+    Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        OsAvatar(hostOs, 40.dp, name = name, badgeRing = MaterialTheme.colorScheme.surface)
+        Spacer(Modifier.width(12.dp))
+        Row(
+            Modifier.weight(1f).heightIn(min = 48.dp).clickable { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                safety?.let {
+                    Text(stringResource(R.string.session_safety, it), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+        }
+        IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.close)) }
+    }
+    if (expanded) {
+        Text(details, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Spacer(Modifier.height(8.dp))
+}
+
 @Composable
 private fun MainMenu(
     session: RemoteSession,
     name: String,
     landscape: Boolean,
     gameOn: Boolean,
-    settingsTab: Boolean,
-    selectTab: (Boolean) -> Unit,
+    os: OsKind,
+    mode: UiMode,
+    settings: Settings,
+    onMode: (UiMode) -> Unit,
+    onUpdate: ((Settings) -> Settings) -> Unit,
     onRotate: () -> Unit,
     onKeyboard: () -> Unit,
     onPage: (Page) -> Unit,
@@ -953,80 +1012,114 @@ private fun MainMenu(
     val privacy by session.privacyState.collectAsState()
     val virtualDisplay by session.virtualDisplayState.collectAsState()
 
-    Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        OsAvatar(hostOs, 40.dp, name = name, badgeRing = MaterialTheme.colorScheme.surface)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val parts = listOfNotNull(
-                if (session.viewOnly) stringResource(R.string.view_only) else null,
-                encoder?.codec?.label,
-                (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
-                stats?.let { "${it.fps.roundToInt()} fps" },
-                stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
-                stats?.let { if (it.kbps >= 1000) "%.1f Mbps".format(it.kbps / 1000) else "${it.kbps.roundToInt()} kbps" },
-                stats?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
-            )
-            Text(
-                parts.joinToString(" · ").ifEmpty { Code.format(session.code) },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            safety?.let {
-                Text(
-                    stringResource(R.string.session_safety, it),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.close)) }
-    }
-    Spacer(Modifier.height(8.dp))
+    val parts = listOfNotNull(
+        if (session.viewOnly) stringResource(R.string.view_only) else null,
+        encoder?.codec?.label,
+        (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
+        stats?.let { "${it.fps.roundToInt()} fps" },
+        stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
+        stats?.let { if (it.kbps >= 1000) "%.1f Mbps".format(it.kbps / 1000) else "${it.kbps.roundToInt()} kbps" },
+        stats?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
+    )
+    ControlHeader(hostOs, name.ifBlank { Code.format(session.code) },
+        parts.joinToString(" · ").ifEmpty { Code.format(session.code) }, safety, landscape, onClose)
 
-    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected = !settingsTab, onClick = { selectTab(false) }, modifier = Modifier.weight(1f),
-            label = { Text(stringResource(R.string.session_actions)) })
-        FilterChip(selected = settingsTab, onClick = { selectTab(true) }, modifier = Modifier.weight(1f),
-            label = { Text(stringResource(R.string.session_settings)) })
-    }
+    ControlPanel(
+        viewOnly = session.viewOnly, landscape = landscape, audioOn = audioOn,
+        mode = mode, wheel = settings.virtualScrollbar,
+        mouseButtons = settings.virtualMouseButtons.takeUnless { os == OsKind.ANDROID || os == OsKind.IOS },
+        onMode = onMode, onWheel = { v -> onUpdate { it.copy(virtualScrollbar = v) } },
+        onMouseButtons = { v -> onUpdate { it.copy(virtualMouseButtons = v) } },
+        onKeyboard = onKeyboard, onRotate = onRotate, onAudio = { session.setAudio(!audioOn) },
+        onDisconnect = onDisconnect, onPage = onPage,
+        activePages = buildSet {
+            if (privacy?.active == true || virtualDisplay?.active == true) add(Page.VIDEO)
+            if ((avSyncOn && audioOn) || hostMute?.on == true) add(Page.AUDIO)
+            if (mouseLock) add(Page.MOUSE_TOUCH)
+            if (gameOn) add(Page.ON_SCREEN_KEYS)
+        },
+    )
+}
 
-    if (!settingsTab) {
-        FlowRow(
-            Modifier.padding(horizontal = 8.dp),
-            maxItemsInEachRow = if (session.viewOnly) 2 else 3,
-        ) {
-            val cell = Modifier.weight(1f)
-            if (!session.viewOnly) Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
+@Composable
+internal fun ControlPanel(
+    viewOnly: Boolean, landscape: Boolean, audioOn: Boolean,
+    mode: UiMode, wheel: Boolean, mouseButtons: Boolean?,
+    onMode: (UiMode) -> Unit, onWheel: (Boolean) -> Unit, onMouseButtons: (Boolean) -> Unit,
+    onKeyboard: () -> Unit, onRotate: () -> Unit, onAudio: () -> Unit,
+    onDisconnect: () -> Unit, onPage: (Page) -> Unit, activePages: Set<Page>,
+) {
+    val c = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val cell = Modifier.weight(1f).fillMaxHeight()
+            if (!viewOnly) Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
             Action(
                 if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
                 stringResource(if (audioOn) R.string.menu_sound_on else R.string.menu_sound_off),
-                cell,
-                active = audioOn,
-            ) { session.setAudio(!audioOn) }
+                cell, active = audioOn, onClick = onAudio,
+            )
             Action(
                 if (landscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
-                stringResource(if (landscape) R.string.menu_to_portrait else R.string.menu_to_landscape),
-                cell,
-                onClick = onRotate,
+                stringResource(R.string.controls_rotate), cell, onClick = onRotate,
             )
-            Action(Icons.Outlined.LinkOff, stringResource(R.string.disconnect), cell, danger = true, onClick = onDisconnect)
+            Action(Icons.Outlined.LinkOff, stringResource(R.string.controls_leave), cell, danger = true, onClick = onDisconnect)
         }
-    } else {
-        FlowRow(
-            Modifier.padding(horizontal = 12.dp),
-            maxItemsInEachRow = 2,
-        ) {
-            val cell = Modifier.weight(1f)
-            Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell, active = privacy?.active == true || virtualDisplay?.active == true) { onPage(Page.VIDEO) }
-            Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = (avSyncOn && audioOn) || hostMute?.on == true) { onPage(Page.AUDIO) }
-            if (!session.viewOnly) {
-                Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
-                Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
-                Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
-                Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
+        if (!viewOnly) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surfaceContainerHigh)) {
+                Row(Modifier.fillMaxWidth().padding(7.dp).clip(RoundedCornerShape(12.dp))
+                    .background(c.surface).padding(3.dp).selectableGroup()) {
+                    listOf(UiMode.TOUCH, UiMode.TRACKPAD).forEach { item ->
+                        val selected = item == mode
+                        Row(Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) c.primaryContainer else Color.Transparent)
+                            .selectable(selected, role = Role.Tab) { if (!selected) onMode(item) }.padding(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+                            Icon(if (item == UiMode.TOUCH) Icons.Outlined.TouchApp else Icons.Outlined.Mouse,
+                                null, modifier = Modifier.size(19.dp))
+                            Text(stringResource(if (item == UiMode.TOUCH) R.string.mode_touch else R.string.mode_trackpad),
+                                style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+                if (mouseButtons != null) {
+                    ControlSwitch(stringResource(R.string.virtual_mouse_buttons), mouseButtons, onMouseButtons)
+                    HorizontalDivider(Modifier.padding(horizontal = 14.dp))
+                }
+                ControlSwitch(stringResource(R.string.virtual_scrollbar), wheel, onWheel)
             }
         }
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surfaceContainerHigh)) {
+            @Composable
+            fun destination(page: Page, icon: ImageVector, title: Int) {
+                if (page != Page.VIDEO) HorizontalDivider(Modifier.padding(start = 48.dp, end = 12.dp))
+                Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).clickable { onPage(page) }.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(icon, null, Modifier.size(22.dp), tint = c.onSurfaceVariant)
+                    Text(stringResource(title), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    if (page in activePages) Box(Modifier.size(7.dp).background(c.primary, CircleShape))
+                    Icon(Icons.Outlined.ChevronRight, null, tint = c.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                }
+            }
+            destination(Page.VIDEO, Icons.Outlined.HighQuality, R.string.cat_video)
+            destination(Page.AUDIO, Icons.AutoMirrored.Outlined.VolumeUp, R.string.cat_audio)
+            if (!viewOnly) {
+                destination(Page.MOUSE_TOUCH, Icons.Outlined.Mouse, R.string.cat_mouse_touch)
+                destination(Page.KEYBOARD, Icons.Outlined.KeyboardCommandKey, R.string.cat_keyboard)
+                destination(Page.ON_SCREEN_KEYS, Icons.Outlined.SportsEsports, R.string.cat_on_screen_keys)
+                destination(Page.HELP, Icons.AutoMirrored.Outlined.HelpOutline, R.string.menu_help)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ControlSwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).toggleable(checked, role = Role.Switch, onValueChange = onChange)
+        .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
@@ -1055,37 +1148,20 @@ private fun Action(
     label: String,
     modifier: Modifier,
     active: Boolean = false,
-    enabled: Boolean = true,
     danger: Boolean = false,
     onClick: () -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
     Column(
-        modifier
-            .padding(4.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 10.dp)
-            .alpha(if (enabled) 1f else 0.38f),
+        modifier.heightIn(min = 68.dp).clip(RoundedCornerShape(14.dp))
+            .background(if (active) c.primaryContainer else c.surfaceContainerHigh)
+            .clickable(onClick = onClick).padding(horizontal = 2.dp, vertical = 9.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
     ) {
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(
-                    when {
-                        danger -> c.errorContainer
-                        active -> c.primaryContainer
-                        else -> c.surfaceContainerHighest
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, null, tint = if (danger) c.error else if (active) c.primary else c.onSurface)
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 2)
+        Icon(icon, null, Modifier.size(23.dp), tint = if (danger) c.error else c.onSurface)
+        Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
+            color = if (danger) c.error else c.onSurface)
     }
 }
 

@@ -6,6 +6,14 @@ import org.junit.Test
 
 class SessionControlsTest {
     @Test
+    fun onlyDeliberateLeftSwipesOpenControls() {
+        assertTrue(shouldOpenControls(-32f, 8f, 24f))
+        assertEquals(false, shouldOpenControls(-32f, 35f, 24f))
+        assertEquals(false, shouldOpenControls(-20f, 0f, 24f))
+        assertEquals(false, shouldOpenControls(32f, 0f, 24f))
+    }
+
+    @Test
     fun dragDownScrollsDownAndAccumulatesSubPixelDeltas() {
         var acc = 0f
         var total = 0

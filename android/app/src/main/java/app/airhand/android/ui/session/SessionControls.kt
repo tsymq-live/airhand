@@ -11,7 +11,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
@@ -30,6 +29,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -139,12 +141,12 @@ internal fun VirtualScrollbar(
     val view = LocalView.current
     val currentOnWheel by rememberUpdatedState(onWheel)
     val currentSpeed by rememberUpdatedState(speedPercent)
-    var thumbOffsetPx by remember { mutableFloatStateOf(0f) }
-    var dragging by remember { mutableStateOf(false) }
+    var thumbOffsetPx by remember(compact, density) { mutableFloatStateOf(0f) }
+    var dragging by remember(compact, density) { mutableStateOf(false) }
 
-    val width = 30.dp
-    val totalHeight = if (compact) 128.dp else 156.dp
-    val buttonHeight = if (compact) 26.dp else 30.dp
+    val width = 42.dp
+    val totalHeight = if (compact) 138.dp else 166.dp
+    val buttonHeight = if (compact) 32.dp else 36.dp
     val thumbHeight = if (compact) 30.dp else 38.dp
     val maxTravelPx = with(density) {
         ((totalHeight - buttonHeight * 2 - thumbHeight) / 2f).coerceAtLeast(0.dp).toPx()
@@ -432,6 +434,34 @@ private fun MouseHoldButton(
     }
 }
 
+internal fun shouldOpenControls(dx: Float, dy: Float, threshold: Float) =
+    dx < -threshold && -dx > abs(dy) * 1.3f
+
+@Composable
+private fun Modifier.openControlsOnSwipe(onOpen: () -> Unit): Modifier {
+    val view = LocalView.current
+    val open by rememberUpdatedState(onOpen)
+    return pointerInput(view) {
+        val threshold = 24.dp.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.singleOrNull() ?: break
+                if (!change.pressed || change.id != down.id) break
+                val delta = change.position - down.position
+                if (abs(delta.y) > viewConfiguration.touchSlop && abs(delta.y) > abs(delta.x)) break
+                if (shouldOpenControls(delta.x, delta.y, threshold)) {
+                    change.consume()
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    open()
+                    break
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun RightQuickRail(
     viewOnly: Boolean,
@@ -445,47 +475,15 @@ internal fun RightQuickRail(
     onShowWindows: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val view = LocalView.current
-    val density = LocalDensity.current
-    val currentOnMenu by rememberUpdatedState(onMenu)
-    val swipeThresholdPx = with(density) { 24.dp.toPx() }
     val shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)
-
     Surface(
-        modifier = modifier
-            .systemGestureExclusion()
-            .pointerInput(swipeThresholdPx) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    val startX = down.position.x
-                    val startY = down.position.y
-                    var swiped = false
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (swiped) {
-                            change.consume()
-                            if (!change.pressed) break
-                            continue
-                        }
-                        if (!change.pressed) break
-                        val dx = change.position.x - startX
-                        val dy = change.position.y - startY
-                        if (dx < -swipeThresholdPx && abs(dx) > abs(dy) * 1.3f) {
-                            swiped = true
-                            change.consume()
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            currentOnMenu()
-                        }
-                    }
-                }
-            },
+        modifier = modifier.systemGestureExclusion().openControlsOnSwipe(onMenu),
         shape = shape,
         color = Color(0xEB161B23),
         border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
     ) {
         Column(
-            Modifier.width(62.dp).padding(vertical = 8.dp),
+            Modifier.width(if (compactOnly) 48.dp else 66.dp).verticalScroll(rememberScrollState()).padding(vertical = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -493,6 +491,7 @@ internal fun RightQuickRail(
                 icon = if (compactOnly) Icons.AutoMirrored.Outlined.KeyboardArrowLeft else Icons.Outlined.Menu,
                 desc = stringResource(R.string.remote_controls_operations),
                 active = false,
+                iconOnly = compactOnly,
                 onClick = onMenu,
             )
             if (!compactOnly) {
@@ -519,12 +518,13 @@ private fun RailButton(
     desc: String,
     active: Boolean,
     onClick: () -> Unit,
+    iconOnly: Boolean = false,
 ) {
     val view = LocalView.current
     Column(
         Modifier
-            .width(54.dp)
-            .height(54.dp)
+            .width(if (iconOnly) 48.dp else 60.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (active) Brand.accent.copy(alpha = 0.8f) else Color.Transparent)
             .clickable(onClickLabel = desc) {
@@ -535,8 +535,8 @@ private fun RailButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(icon, null, tint = Color.White.copy(alpha = 0.94f), modifier = Modifier.size(24.dp))
-        Text(desc, color = Color.White.copy(alpha = 0.88f), fontSize = 11.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Icon(icon, if (iconOnly) desc else null, tint = Color.White, modifier = Modifier.size(23.dp))
+        if (!iconOnly) Text(desc, color = Color.White.copy(alpha = 0.92f), fontSize = 11.sp, lineHeight = 14.sp, textAlign = TextAlign.Center)
     }
 }
 
@@ -545,37 +545,8 @@ internal fun RightEdgeSwipeZone(
     onOpenMenu: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val density = LocalDensity.current
-    val view = LocalView.current
-    val currentOpen by rememberUpdatedState(onOpenMenu)
-    val swipeThresholdPx = with(density) { 24.dp.toPx() }
-
     Box(
-        modifier
-            .width(22.dp)
-            .height(150.dp)
-            .systemGestureExclusion()
-            .pointerInput(swipeThresholdPx) {
-                var totalX = 0f
-                var totalY = 0f
-                var fired = false
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        totalX = 0f
-                        totalY = 0f
-                        fired = false
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        change.consume()
-                        totalX += dragAmount
-                        if (!fired && totalX < -swipeThresholdPx && abs(totalX) > abs(totalY) * 1.2f) {
-                            fired = true
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                            currentOpen()
-                        }
-                    },
-                )
-            },
+        modifier.width(22.dp).height(150.dp).systemGestureExclusion().openControlsOnSwipe(onOpenMenu),
         contentAlignment = Alignment.CenterEnd,
     ) {
         Box(
@@ -956,7 +927,9 @@ internal fun RightSideDrawer(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val landscape = maxWidth > maxHeight
-        val drawerWidth = minOf(360.dp, maxWidth * (if (landscape) 0.48f else 0.86f))
+        val drawerWidth = if (landscape) (maxWidth * 0.42f).coerceIn(310.dp, 396.dp).coerceAtMost(maxWidth)
+            else minOf(400.dp, maxWidth - 24.dp)
+        val edgePx = with(density) { 24.dp.toPx() }
 
         AnimatedVisibility(
             visible = visible,
@@ -988,47 +961,61 @@ internal fun RightSideDrawer(
             exit = slideOutHorizontally(targetOffsetX = { it }),
             modifier = Modifier.align(Alignment.CenterEnd),
         ) {
-            Surface(
-                modifier = Modifier
-                    .width(drawerWidth)
-                    .fillMaxHeight()
-                    .pointerInput(dismissThresholdPx) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            val startX = down.position.x
-                            val startY = down.position.y
-                            var fired = false
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (fired) {
-                                    change.consume()
+            MaterialTheme(colorScheme = ControlsColors) {
+                Surface(
+                    modifier = Modifier
+                        .width(drawerWidth)
+                        .fillMaxHeight()
+                        .pointerInput(dismissThresholdPx, edgePx) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                val startX = down.position.x
+                                val startY = down.position.y
+                                // Only the leading edge owns dismissal. Sliders and lists own the rest.
+                                if (startX > edgePx) return@awaitEachGesture
+                                var fired = false
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (fired) {
+                                        change.consume()
+                                        if (!change.pressed) break
+                                        continue
+                                    }
                                     if (!change.pressed) break
-                                    continue
-                                }
-                                if (!change.pressed) break
-                                val dx = change.position.x - startX
-                                val dy = change.position.y - startY
-                                if (dx > dismissThresholdPx && abs(dx) > abs(dy) * 1.4f) {
-                                    fired = true
-                                    change.consume()
-                                    currentDismiss()
+                                    val dx = change.position.x - startX
+                                    val dy = change.position.y - startY
+                                    if (abs(dy) > viewConfiguration.touchSlop && abs(dy) > abs(dx)) break
+                                    if (dx > dismissThresholdPx && abs(dx) > abs(dy) * 1.4f) {
+                                        fired = true
+                                        change.consume()
+                                        currentDismiss()
+                                    }
                                 }
                             }
-                        }
-                    },
-                shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                tonalElevation = 6.dp,
-            ) {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
-                        .imePadding(),
-                    content = content,
-                )
+                        },
+                    shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.safeDrawing)
+                            .imePadding(),
+                        content = content,
+                    )
+                }
             }
         }
     }
 }
+
+private val ControlsColors = darkColorScheme(
+    primary = Color(0xFF9CC4FF), onPrimary = Color(0xFF082647),
+    primaryContainer = Color(0xFF2866D6), onPrimaryContainer = Color.White,
+    surface = Color(0xFF191C23), surfaceContainer = Color(0xF7191C23),
+    surfaceContainerHigh = Color(0xFF2B303B), surfaceContainerHighest = Color(0xFF393F4C),
+    onSurface = Color(0xFFF5F7FC), onSurfaceVariant = Color(0xFFBAC4D6),
+    outlineVariant = Color(0xFF414857),
+)
