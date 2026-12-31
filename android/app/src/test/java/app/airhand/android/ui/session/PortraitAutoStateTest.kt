@@ -12,7 +12,7 @@ import org.junit.Test
 
 class PortraitAutoStateTest {
     @Test
-    fun defaultDesktopTurnsOnVirtualPortraitAndPrivacyThenRestoresOff() {
+    fun defaultDesktopKeepsPrivacyWhenRotated() {
         var state = PortraitAutoState()
 
         val (entered, enterEff) = state.onOrientationChanged(
@@ -48,8 +48,8 @@ class PortraitAutoStateTest {
         assertFalse(exited.inPortrait)
         assertFalse(exited.active)
         assertEquals(PhoneScreenMode.OFF, exited.effectiveMatchMode(PhoneScreenMode.OFF))
-        assertEquals(false, exitEff.privacyOn)
-        assertEquals(false, exitEff.virtualDisplayOn)
+        assertNull(exitEff.privacyOn)
+        assertEquals(true, exitEff.virtualDisplayOn)
     }
 
     @Test
@@ -85,7 +85,7 @@ class PortraitAutoStateTest {
 
             assertFalse(exited.active)
             assertEquals(baseMode, exited.effectiveMatchMode(baseMode))
-            assertEquals(false, exitEff.privacyOn)
+            assertNull(exitEff.privacyOn)
             assertEquals(true, exitEff.virtualDisplayOn)
         }
     }
@@ -154,7 +154,7 @@ class PortraitAutoStateTest {
         )
 
         assertFalse(exited.active)
-        assertEquals(false, exitEff.privacyOn)
+        assertNull(exitEff.privacyOn)
         assertNull(exitEff.virtualDisplayOn)
     }
 
@@ -476,7 +476,7 @@ class PortraitAutoStateTest {
             virtualState = VirtualDisplayState.ON,
             privacyState = PrivacyState.ON,
         )
-        assertEquals(false, exitAfterManualRes.privacyOn)
+        assertNull(exitAfterManualRes.privacyOn)
         assertNull(exitAfterManualRes.virtualDisplayOn)
     }
 
@@ -511,5 +511,17 @@ class PortraitAutoStateTest {
         val afterManualPrivOff = refreshed.onManualPrivacy(on = false)
         assertTrue(afterManualPrivOff.wantsVirtualOnConnect(baseVirtualWanted = false))
         assertFalse(afterManualPrivOff.wantsPrivacyOnConnect(basePrivacyWanted = false))
+    }
+
+    @Test
+    fun manualOffAndFailureClearPortraitReconnectIntent() {
+        val portrait = PortraitAutoState().onOrientationChanged(
+            true, true, true, true, PhoneScreenMode.OFF, VirtualDisplayState.ON, PrivacyState.ON
+        ).first
+        assertFalse(PrivacyState.STARTING.confirmed)
+        assertTrue(PrivacyState.SCREEN_ONLY.confirmed)
+        assertFalse(portrait.onManualPrivacy(false).wantsPrivacyOnConnect(false))
+        val failed = portrait.onHostStatus(true, VirtualDisplayState.ON, PrivacyState.FAILED).first
+        assertFalse(failed.wantsPrivacyOnConnect(false))
     }
 }

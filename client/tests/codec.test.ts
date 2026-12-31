@@ -319,6 +319,9 @@ test("原生 D3D11VA 解码器注册与 WebCodecs 混合优先级及失败禁用
     assert.equal(canFallbackToNativeDecoder("h265"), false);
     assert.equal(enableNativeDecoder("h265"), false);
     assert.equal(hevcProbeStatus(), "native-failed");
+    assert.equal(enableNativeDecoder("h265", true), true);
+    assert.deepEqual(nativeDecodeCodecs(), ["h265"]);
+    assert.equal(enableNativeDecoder("h265", true), false);
   } finally {
     resetDecoderProbeForTest();
     (globalThis as any).VideoDecoder = prev;

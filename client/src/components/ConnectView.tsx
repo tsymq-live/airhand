@@ -28,7 +28,7 @@ import { AccountButton } from "./AccountMenu";
 import { CopyButton, ServerIndicator } from "./AppMenu";
 import {
   DeviceOsIcon, IconAppWindow, IconAssist, IconBolt, IconClose,
-  IconFileTransfer, IconPortMapping, IconEye, IconEyeOff, IconFolder, IconGrid, IconInfo, IconLock, IconMonitor,
+  IconFileTransfer, IconNetworkTree, IconEye, IconEyeOff, IconFolder, IconGrid, IconInfo, IconLock, IconMonitor,
   IconMoreVertical, IconPencil, IconChevron, IconCheck, IconPower, IconRefresh, IconSearch, IconSettings,
   IconShield, IconSort, IconSupport, IconTerminal, IconUser, IconWarn,
 } from "./Icons";
@@ -583,7 +583,7 @@ function DeviceTableRow({
             <Popover className="dropdown dl-row-menu" onClose={onCloseMenu}>
               <div className="dl-overflow-actions">
               <button type="button" className="dd-item" disabled={!canStart} onClick={onFiles}><span className="dd-main"><IconFileTransfer size={15} /><span>{t("devices.files")}</span></span></button>
-              {onPorts && <button type="button" className="dd-item" disabled={!canStart} onClick={onPorts}><span className="dd-main"><IconPortMapping size={15} /><span>{t("devices.ports")}</span></span></button>}
+              {onPorts && <button type="button" className="dd-item" disabled={!canStart} onClick={onPorts}><span className="dd-main"><IconNetworkTree size={15} /><span>{t("devices.ports")}</span></span></button>}
               {isWindowsOrUnknownOs(row.os) && (
                 <button type="button" className="dd-item" disabled={!canStart} onClick={onApp}><span className="dd-main"><IconAppWindow size={15} /><span>{t("connect.application")}</span></span></button>
               )}

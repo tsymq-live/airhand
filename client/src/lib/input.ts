@@ -658,7 +658,7 @@ export class RemoteInput {
       }
       const code = physicalCode(e);
       if (!code) return;
-      if (this.allowGame && isLockShortcut(e)) {
+      if (this.allowGame && isLockShortcut(e) && this.classifyHotkey?.(e) !== "passthrough") {
         e.preventDefault();
         e.stopPropagation();
         if (!e.repeat) this.toggleGame();
@@ -756,7 +756,7 @@ export class RemoteInput {
   handleNativeKey(ev: NativeKeyEvent) {
     if (!this._interactive || !ev.code) return;
     if (ev.down) {
-      if (this.allowGame && isLockShortcut(ev)) {
+      if (this.allowGame && isLockShortcut(ev) && this.classifyHotkey?.(nativeKeyLike(ev)) !== "passthrough") {
         if (!ev.repeat) this.toggleGame();
         this.swallowed.add(ev.code);
         return;

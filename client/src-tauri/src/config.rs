@@ -3881,7 +3881,7 @@ mod tests {
         let raw = std::fs::read_to_string(&file).unwrap();
         let parsed = parse(&raw).unwrap();
         assert_eq!(parsed.display, disp_clean);
-        assert!(!parsed.keyboard.passthrough.alt_tab);
+        assert!(parsed.keyboard.passthrough.alt_tab); // Legacy toggles migrate to remote by default.
         assert!(parsed.keyboard.passthrough.console_tab_switch);
         assert_eq!(parsed.keyboard.mac.remote_ctrl, "meta");
         assert_eq!(parsed.keyboard.custom_hotkeys.len(), 1);

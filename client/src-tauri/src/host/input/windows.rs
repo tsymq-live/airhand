@@ -593,6 +593,20 @@ fn keybd(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     }
 }
 
+// The foreground controller held Win back until the local shortcut was identified.
+// Deliver one balanced local chord, never through the host's USB device.
+pub(crate) fn local_win_chord(vk: u16, extended: bool) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_LWIN;
+    let flags = if extended { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+    let chord = [
+        keybd(VK_LWIN.0, 0, KEYEVENTF_EXTENDEDKEY),
+        keybd(vk, 0, flags),
+        keybd(vk, 0, flags | KEYEVENTF_KEYUP),
+        keybd(VK_LWIN.0, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+    ];
+    send(None, &chord);
+}
+
 fn send(device: Option<&KeyboardMouse>, batch: &[INPUT]) -> usize {
     // 不让文字等软件事件抢在还排着的 USB 按键之前。
     if let Some(device) = device {

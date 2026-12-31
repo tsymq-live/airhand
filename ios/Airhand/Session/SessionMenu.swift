@@ -189,7 +189,9 @@ struct SessionMenu: View {
             if let p = session.privacyState, !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { PrivacyPage(session: session) } label: {
-                    row(p.active ? "lock.shield.fill" : "lock.shield", L.t("privacy_toggle"), value: L.t(p.active ? "on" : "off"))
+                    let status = p == .starting ? "privacy_pending" : p == .screenOnly ? "privacy_partial" :
+                        p == .failed ? "privacy_error" : p == .on ? "on" : "off"
+                    row(p.protected ? "lock.shield.fill" : "lock.shield", L.t("privacy_toggle"), value: L.t(status))
                 }
             }
             if let g = session.gamepadState, !session.viewOnly {
@@ -458,7 +460,10 @@ struct VirtualDisplayPage: View {
                             Text(hint(s)).font(.caption).foregroundStyle(s == .failed ? Theme.bad : Theme.sub)
                         }
                     }
-                    .disabled(!s.usable)
+                    .disabled(!s.usable || (s.active && session.privacyState?.active == true))
+                    if s.active && session.privacyState?.active == true {
+                        Text(L.t("privacy_required")).font(.caption).foregroundStyle(Theme.sub)
+                    }
                 }
                 if s.usable {
                     Picker(L.t("virtual_position"), selection: Binding(get: { session.virtualPosition }, set: { session.setVirtualPosition($0) })) {
@@ -641,13 +646,13 @@ struct PrivacyPage: View {
             if let s = session.privacyState {
                 let usable = s.usable
                 Section {
-                    Toggle(isOn: Binding(get: { session.privacyState?.active ?? false }, set: { session.setPrivacy($0) })) {
+                    Toggle(isOn: Binding(get: { session.privacyState?.protected ?? false }, set: { session.setPrivacy($0) })) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L.t("privacy_toggle"))
                             Text(hint(s)).font(.caption).foregroundStyle(s == .failed ? Theme.bad : Theme.sub)
                         }
                     }
-                    .disabled(!usable)
+                    .disabled(!usable || s == .starting)
                     Toggle(L.t("auto_privacy"), isOn: Binding(get: { session.privacyOnConnect }, set: { session.setPrivacyOnConnect($0) }))
                         .disabled(!usable && !session.privacyOnConnect)
                 } footer: {

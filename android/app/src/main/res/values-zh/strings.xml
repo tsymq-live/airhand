@@ -444,6 +444,11 @@
     <string name="privacy_toggle">防窥模式</string>
     <string name="privacy_off">按对方设置隔离屏幕或显示隐私屏保。屏保不遮挡锁屏和 UAC，使用 USB HID 时也不拦截对方键鼠</string>
     <string name="privacy_off_mac">开启虚拟屏、黑屏对方 Mac 并屏蔽键鼠触控板，断开后自动恢复</string>
+    <string name="privacy_timeout">未收到防窥确认，请检查被控端</string>
+    <string name="privacy_required">防窥正在使用虚拟屏，请先关闭防窥。</string>
+    <string name="privacy_pending">等待确认</string>
+    <string name="privacy_partial">仅遮屏</string>
+    <string name="privacy_error">未生效</string>
     <string name="privacy_starting">等待防窥生效。锁屏或 UAC 界面上隐私屏保不生效</string>
     <string name="privacy_starting_mac">正在打开</string>
     <string name="privacy_on">已开启：对方键鼠已锁定，断连 30 秒后自动恢复</string>

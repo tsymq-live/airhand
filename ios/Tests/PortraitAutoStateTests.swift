@@ -2,7 +2,7 @@ import XCTest
 @testable import Airhand
 
 final class PortraitAutoStateTests: XCTestCase {
-    func testDefaultDesktopTurnsOnVirtualPortraitAndPrivacyThenRestoresOff() {
+    func testDefaultDesktopKeepsPrivacyWhenRotated() {
         var state = PortraitAutoState()
 
         let (entered, enterEff) = state.onOrientationChanged(
@@ -38,8 +38,8 @@ final class PortraitAutoStateTests: XCTestCase {
         XCTAssertFalse(exited.inPortrait)
         XCTAssertFalse(exited.active)
         XCTAssertEqual(exited.effectiveMatchMode(base: .off), .off)
-        XCTAssertEqual(exitEff.privacyOn, false)
-        XCTAssertEqual(exitEff.virtualDisplayOn, false)
+        XCTAssertNil(exitEff.privacyOn)
+        XCTAssertEqual(exitEff.virtualDisplayOn, true)
     }
 
     func testExistingVirtualDisplayRestoresBaseResolutionAndKeepsVirtualOn() {
@@ -74,7 +74,7 @@ final class PortraitAutoStateTests: XCTestCase {
 
             XCTAssertFalse(exited.active)
             XCTAssertEqual(exited.effectiveMatchMode(base: baseMode), baseMode)
-            XCTAssertEqual(exitEff.privacyOn, false)
+            XCTAssertNil(exitEff.privacyOn)
             XCTAssertEqual(exitEff.virtualDisplayOn, true)
         }
     }
@@ -141,7 +141,7 @@ final class PortraitAutoStateTests: XCTestCase {
         )
 
         XCTAssertFalse(exited.active)
-        XCTAssertEqual(exitEff.privacyOn, false)
+        XCTAssertNil(exitEff.privacyOn)
         XCTAssertNil(exitEff.virtualDisplayOn)
     }
 
@@ -448,7 +448,7 @@ final class PortraitAutoStateTests: XCTestCase {
             virtualState: .on,
             privacyState: .on
         )
-        XCTAssertEqual(exitAfterManualRes.privacyOn, false)
+        XCTAssertNil(exitAfterManualRes.privacyOn)
         XCTAssertNil(exitAfterManualRes.virtualDisplayOn)
     }
 
@@ -481,5 +481,17 @@ final class PortraitAutoStateTests: XCTestCase {
         let afterManualPrivOff = refreshed.onManualPrivacy(on: false)
         XCTAssertTrue(afterManualPrivOff.wantsVirtualOnConnect(baseVirtualWanted: false))
         XCTAssertFalse(afterManualPrivOff.wantsPrivacyOnConnect(basePrivacyWanted: false))
+    }
+
+    func testManualOffAndFailureClearPortraitReconnectIntent() {
+        let portrait = PortraitAutoState().onOrientationChanged(
+            portrait: true, eligible: true, currentVirtualActive: true, currentPrivacyActive: true,
+            baseMatchMode: .off, virtualState: .on, privacyState: .on
+        ).0
+        XCTAssertFalse(PrivacyState.starting.protected)
+        XCTAssertTrue(PrivacyState.screenOnly.protected)
+        XCTAssertFalse(portrait.onManualPrivacy(on: false).wantsPrivacyOnConnect(basePrivacyWanted: false))
+        let failed = portrait.onHostStatus(eligible: true, virtualState: .on, privacyState: .failed).0
+        XCTAssertFalse(failed.wantsPrivacyOnConnect(basePrivacyWanted: false))
     }
 }

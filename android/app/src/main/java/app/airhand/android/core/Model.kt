@@ -342,7 +342,8 @@ enum class PrivacyState(val wire: String) {
 
     SCREEN_ONLY("screenOnly");
 
-    val active get() = this == ON || this == SCREEN_ONLY || this == STARTING
+    val confirmed get() = this == ON || this == SCREEN_ONLY
+    val active get() = confirmed || this == STARTING
 
     val usable get() = this != UNAVAILABLE && this != NOT_ALLOWED
 
@@ -548,8 +549,8 @@ data class PortraitAutoState(
             if (!active) {
                 return PortraitAutoState(inPortrait = false) to PortraitAutoEffect()
             }
-            val privOn = if (ownsPrivacyEnable && currentPrivacyActive) false else null
-            val privacyStaysOn = if (ownsPrivacyEnable) false else currentPrivacyActive
+            // Rotation never releases a privacy lease.
+            val privacyStaysOn = currentPrivacyActive
             val vdOn = when {
                 ownsVirtualEnable && !privacyStaysOn -> if (currentVirtualActive) false else null
                 ownsVirtualResolution -> if (currentVirtualActive) true else null
@@ -557,7 +558,6 @@ data class PortraitAutoState(
             }
             return PortraitAutoState(inPortrait = false) to PortraitAutoEffect(
                 virtualDisplayOn = vdOn,
-                privacyOn = privOn,
             )
         }
     }
@@ -583,8 +583,8 @@ data class PortraitAutoState(
         if (virtualState == VirtualDisplayState.FAILED) {
             next = next.copy(pendingVirtualSync = false, pendingPrivacySync = false)
         }
-        if (privacyState == PrivacyState.FAILED) {
-            next = next.copy(pendingPrivacySync = false)
+        if (privacyState == PrivacyState.FAILED || (privacyState == PrivacyState.OFF && !next.pendingPrivacySync)) {
+            next = next.copy(ownsPrivacyEnable = false, restorePrivacyActive = false, pendingPrivacySync = false)
         }
         if (privacyState != null && !privacyState.usable) {
             next = next.copy(ownsPrivacyEnable = false, pendingPrivacySync = false)
@@ -638,6 +638,7 @@ data class PortraitAutoState(
         val nextActive = nextOwnsVd || ownsVirtualResolution
         return copy(
             active = nextActive,
+            restorePrivacyActive = on,
             ownsVirtualEnable = nextOwnsVd,
             ownsPrivacyEnable = false,
             pendingPrivacySync = false,

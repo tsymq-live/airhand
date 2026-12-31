@@ -107,6 +107,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   vm.runInNewContext(js, sandbox);
   const session = Object.create(sandbox.RemoteSession.prototype);
   Object.assign(session, {
+    codecFailures: new Set(),
     attempt: new ConnectionAttempt(), disposed: false, sid: null, state: "connecting", settings: {},
     mainVideo: "active", videoMode: "active",
     sentView: null, viewAt: -Infinity, viewport: null, displays: [], currentDisplay: 0,
@@ -128,6 +129,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   return { session, create: (_mode?: string, _prefs?: unknown, _opts?: unknown) => {
     const created = Object.create(sandbox.RemoteSession.prototype);
     Object.assign(created, {
+      codecFailures: new Set(),
       attempt: new ConnectionAttempt(), disposed: false, sid: null, state: "connecting", settings: {},
       mainVideo: "active", videoMode: "active", sentView: null, viewAt: -Infinity, viewport: null,
       displays: [], currentDisplay: 0, shown: [0], maxStreams: 1, allDisplays: false, wantName: null,
@@ -1133,7 +1135,8 @@ function createRealSession(
     nativeDecodeCodecs: () => [...activeNative],
     canFallbackToNativeDecoder: (c: string) =>
       availableNative.has(c) && !activeNative.has(c) && !failedNative.has(c),
-    enableNativeDecoder: (c: string) => {
+    enableNativeDecoder: (c: string, retry = false) => {
+      if (retry && !failedNative.delete(c)) return false;
       if (!availableNative.has(c) || failedNative.has(c)) return false;
       activeNative.add(c);
       return true;
@@ -1524,7 +1527,7 @@ test("第 4 层阻塞提示与解码回退：noDisplays、captureFailed、h264Un
   h264Only.session.dispose();
 });
 
-test("被控端编码器回退与双向看门狗：主机切回 H.264 时清理 hostCodecs，或切换超时自动回退；正常 recovered 则取消超时", async () => {
+test("被控端编码器回退与双向看门狗：主机切回 H.264 时保留 hostCodecs，或切换超时自动回退；正常 recovered 则取消超时", async () => {
   const r = createRealSession(undefined, { codecs: ["h264", "h265", "av1"] });
   const s = r.session;
   (s as any).codecWatchTimeoutMs = 60;
@@ -1549,7 +1552,7 @@ test("被控端编码器回退与双向看门狗：主机切回 H.264 时清理 
     r.emit({ type: "encoder", stream: 0, codec: "h264", name: "H264 HW", hardware: true, width: 1920, height: 1080 });
     await new Promise((res) => setTimeout(res, 40));
     assert.equal(s.settings.codec, "h265");
-    assert.deepEqual(plain(s.hostCodecs), ["h264", "h265"]);
+    assert.deepEqual(plain(s.hostCodecs), ["h264", "h265", "av1"]);
     assert.equal(s.toastNotice?.notice.kind, "encoderFallback");
     assert.deepEqual(r.getDecoders(), ["h264", "h265", "av1"]);
 
@@ -1557,13 +1560,13 @@ test("被控端编码器回退与双向看门狗：主机切回 H.264 时清理 
     r.triggerRecovered("h265");
     await new Promise((res) => setTimeout(res, 80));
     assert.equal(s.settings.codec, "h265");
-    assert.deepEqual(plain(s.hostCodecs), ["h264", "h265"]);
+    assert.deepEqual(plain(s.hostCodecs), ["h264", "h265", "av1"]);
 
     s.hostCodecs = ["h264", "av1"];
     s.updateSettings({ ...s.settings, codec: "av1" });
     await new Promise((res) => setTimeout(res, 80));
     assert.equal(s.settings.codec, "h264");
-    assert.deepEqual(plain(s.hostCodecs), ["h264"]);
+    assert.deepEqual(plain(s.hostCodecs), ["h264", "av1"]);
     assert.equal(s.toastNotice?.notice.kind, "encoderFallback");
   } finally {
     s.dispose();
@@ -1649,6 +1652,11 @@ test("虚拟屏幕与防窥模式联动：开防窥自动开虚拟屏、关防�
 
   s.setPrivacy(true);
   r.commands.length = 0;
+  s.setVirtualDisplay(false);
+  assert.deepEqual(r.commands, [], "display controls must never release privacy");
+  assert.equal(s.privacyWanted, true);
+  s.setPrivacy(false);
+  r.emit({ type: "privacy", state: "off", detail: null });
   s.setVirtualDisplay(false);
   assert.deepEqual(r.commands, [
     { cmd: "privacy", sid: 12, on: false },
@@ -1899,13 +1907,18 @@ test("原生 H.265 解码：建连携带 nativeDecode、WebCodecs 失败先切�
   assert.equal(sFb.settings.codec, "h265");
   assert.deepEqual(rFb.getDecoders(), ["h264", "h265"]);
 
-  // 3) 原生也失败时收到 nativeDecodeFailed，移除 h265 并切换为 H.264
+  // 3) 原生也失败时收到 nativeDecodeFailed，保留 h265 手动重试并切换为 H.264
   rFb.commands.length = 0;
   rFb.emit({ type: "nativeDecodeFailed", codec: "h265", reason: "d3d11va init error" });
-  assert.deepEqual(rFb.getDecoders(), ["h264"]);
+  assert.deepEqual(rFb.getDecoders(), ["h264", "h265"]);
   assert.equal(sFb.settings.codec, "h264");
   assert.deepEqual(plain(sFb.toastNotice?.notice), { kind: "codecFallback", codec: "H.265", to: "H.264" });
   assert.equal(rFb.commands.some((c: any) => c.cmd === "settings" && c.settings.codec === "h264"), true);
+  rFb.commands.length = 0;
+  sFb.updateSettings({ ...sFb.settings, codec: "h265" });
+  assert.equal(rFb.commands.some((c: any) => c.cmd === "nativeDecode" && c.codecs.includes("h265")), true);
+  rFb.triggerRecovered("h265");
+  sFb.dispose();
 });
 
 test("小数倍 DPR 下按四舍五入计算视口物理尺寸，避免 1 像素截断黑边", () => {
@@ -1927,15 +1940,15 @@ test("小数倍 DPR 下按四舍五入计算视口物理尺寸，避免 1 像素
   assert.equal(s.screen.style.height, `${1148 / 1.5}px`);
 });
 
-test("系统快捷键默认仅全屏，窗口接管只属于当前连接，应用锁或不可交互时释放", () => {
+test("系统快捷键默认跟随焦点，窗口接管只属于当前连接，应用锁或不可交互时释放", () => {
   const r1 = createRealSession();
   const r2 = createRealSession();
   const s = new r1.RemoteSession("482913", r1.q, { name: "Box", os: "Windows 11", hostKey: "aa".repeat(32) });
   const other = new r2.RemoteSession("482914", r2.q, { name: "Box2", os: "Windows 11", hostKey: "bb".repeat(32) });
-  assert.equal(s.shortcutMode, "fullscreen");
-  s.setShortcutMode("focus");
   assert.equal(s.shortcutMode, "focus");
-  assert.equal(other.shortcutMode, "fullscreen");
+  s.setShortcutMode("fullscreen");
+  assert.equal(s.shortcutMode, "fullscreen");
+  assert.equal(other.shortcutMode, "focus");
   s.state = "live";
   assert.equal(s.canCaptureKeyboard, false);
   s.sid = 7;
@@ -2575,4 +2588,39 @@ test("桌面端普通窗口拖到非全屏独立窗口，在目标屏释放按�
     { type: "mouseMove", stream: 1, x: 0.5, y: 0.5 },
     { type: "mouseButton", button: "left", down: false },
   ]);
+});
+
+test("反复切换编码时迟到的失败事件不清除 H.265 能力", async () => {
+  const r = createRealSession(undefined, { codecs: ["h264", "h265", "av1"] });
+  const s = r.session;
+  try {
+    await s.start();
+    s.hostCodecs = ["h264", "h265", "av1"];
+    for (let i = 0; i < 12; i++) {
+      s.updateSettings({ ...s.settings, codec: i % 2 ? "av1" : "h264" });
+      r.triggerUndecodable("h265");
+      r.emit({ type: "nativeDecodeFailed", codec: "h265", reason: "stale" });
+      s.updateSettings({ ...s.settings, codec: "h265" });
+      r.triggerUndecodable("h264");
+      r.triggerRecovered("h265");
+      assert.equal(s.settings.codec, "h265");
+      assert.equal(s.blockingNotice, null);
+      assert.ok(s.hostCodecs.includes("h265") && r.getDecoders().includes("h265"));
+    }
+  } finally { s.dispose(); }
+});
+
+test("虚拟屏开启时画笔使用本地标注并保留仅观看限制", () => {
+  const { session: s, calls } = sessionHarness();
+  Object.assign(s, { state: "live", sid: 7, virtualDisplayState: "on", annotationGeneration: 8,
+    input: { releaseAll() {} }, syncGamepads() {} });
+  assert.equal(s.canAnnotate, true);
+  s.setAnnotating(true);
+  assert.equal(s.annotating, true);
+  assert.equal(s.localAnnotation, true);
+  s.annotate(8, { type: "clear" });
+  assert.equal(calls.length, 0);
+  s.setAnnotating(false);
+  s.viewOnly = true;
+  assert.equal(s.canAnnotate, false);
 });

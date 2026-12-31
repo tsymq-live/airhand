@@ -183,9 +183,9 @@ pub struct HotkeyPassthroughSettings {
     pub spotlight: bool,
     #[serde(default = "default_true")]
     pub escape: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub console_tab_switch: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub console_tab_manage: bool,
 }
 
@@ -201,8 +201,8 @@ impl Default for HotkeyPassthroughSettings {
             f11: true,
             spotlight: true,
             escape: true,
-            console_tab_switch: false,
-            console_tab_manage: false,
+            console_tab_switch: true,
+            console_tab_manage: true,
         }
     }
 }
@@ -322,10 +322,10 @@ impl KeyboardSettings {
             } else {
                 rule.id.trim().chars().take(48).collect()
             };
-            let action = match rule.action.as_str() {
-                "local" => "local".to_string(),
-                _ => "passthrough".to_string(),
-            };
+            if rule.action != "local" {
+                continue;
+            }
+            let action = "local".to_string();
             custom_hotkeys.push(CustomHotkeyRule {
                 id,
                 code: code.to_string(),
@@ -338,7 +338,7 @@ impl KeyboardSettings {
             });
         }
         Self {
-            passthrough: self.passthrough.clone(),
+            passthrough: HotkeyPassthroughSettings::default(),
             mac: self.mac.sanitized(),
             custom_hotkeys,
         }

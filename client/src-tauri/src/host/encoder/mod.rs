@@ -16,7 +16,7 @@ mod software;
 #[cfg(target_os = "macos")]
 mod vt;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -180,7 +180,7 @@ const MAX_PROBE_TIMEOUT_RETRIES: u8 = 2;
 type ProbedCodecsEntry = (u64, Vec<Codec>, Option<Instant>, u8);
 
 static PROBED: OnceLock<Mutex<Option<ProbedCodecsEntry>>> = OnceLock::new();
-static BLACKLIST: OnceLock<Mutex<HashSet<Codec>>> = OnceLock::new();
+static BLACKLIST: OnceLock<Mutex<HashMap<Codec, Instant>>> = OnceLock::new();
 static PREWARMED: OnceLock<Mutex<bool>> = OnceLock::new();
 static DIAGNOSTICS: OnceLock<Mutex<Vec<(Codec, String)>>> = OnceLock::new();
 
@@ -205,7 +205,7 @@ pub fn codec_diagnostics() -> Vec<String> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .copied()
+        .filter_map(|(codec, at)| (at.elapsed() < CODEC_COOLDOWN).then_some(*codec))
         .collect();
     diagnostics_list()
         .lock()
@@ -222,8 +222,14 @@ pub fn codec_diagnostics() -> Vec<String> {
         .collect()
 }
 
-fn blacklist_set() -> &'static Mutex<HashSet<Codec>> {
-    BLACKLIST.get_or_init(|| Mutex::new(HashSet::new()))
+const CODEC_COOLDOWN: Duration = Duration::from_secs(15);
+
+pub(super) fn retry_codec(codec: Codec) {
+    blacklist_set().lock().unwrap_or_else(|e| e.into_inner()).remove(&codec);
+}
+
+fn blacklist_set() -> &'static Mutex<HashMap<Codec, Instant>> {
+    BLACKLIST.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub fn blacklist_codec(codec: Codec) {
@@ -231,7 +237,7 @@ pub fn blacklist_codec(codec: Codec) {
         return;
     }
     let mut guard = blacklist_set().lock().unwrap_or_else(|e| e.into_inner());
-    if guard.insert(codec) {
+    if guard.insert(codec, Instant::now()).is_none() {
         warn!(?codec, "blacklisting broken codec");
     }
 }
@@ -243,7 +249,8 @@ pub fn is_codec_blacklisted(codec: Codec) -> bool {
     blacklist_set()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .contains(&codec)
+        .get(&codec)
+        .is_some_and(|at| at.elapsed() < CODEC_COOLDOWN)
 }
 
 #[cfg(test)]
@@ -1319,6 +1326,9 @@ mod tests {
         assert!(!is_codec_blacklisted(Codec::H265));
         blacklist_codec(Codec::H265);
         assert!(is_codec_blacklisted(Codec::H265));
+        retry_codec(Codec::H265);
+        assert!(!is_codec_blacklisted(Codec::H265));
+        assert!(is_codec_blacklisted(Codec::AV1));
         clear_blacklist_for_test();
     }
 

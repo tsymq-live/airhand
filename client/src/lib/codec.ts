@@ -599,7 +599,8 @@ export function canFallbackToNativeDecoder(codec: Codec): boolean {
   );
 }
 
-export function enableNativeDecoder(codec: Codec): boolean {
+export function enableNativeDecoder(codec: Codec, retryFailedOnly = false): boolean {
+  if (retryFailedOnly && !failedNativeDecoders.delete(codec)) return false;
   if (!availableNativeDecoders.has(codec) || failedNativeDecoders.has(codec)) return false;
   activeNativeDecoders.add(codec);
   if (codec === "h265") hevcStatus = "native:d3d11va";

@@ -8,7 +8,7 @@ import { ENHANCE_LEVELS } from "../lib/enhance";
 import { BUTTONS, defaultGamepadSettings, gamepads, MAX_DEADZONE, type GamepadSettings, type InspectedPad } from "../lib/gamepad";
 import { getLang, useT, type MsgKey } from "../lib/i18n";
 import { physicalCode } from "../lib/input";
-import { applyMacRemotePreset, defaultKeyboardSettings, formatHotkeyLabel, type CustomHotkeyAction, type CustomHotkeyRule, type KeyboardSettings, type LocalMacCmdMode, type LocalMacOptMode, type MacRemotePreset, type ModifierTarget } from "../lib/keyboard-settings";
+import { applyMacRemotePreset, defaultKeyboardSettings, formatHotkeyLabel, type CustomHotkeyRule, type KeyboardSettings, type LocalMacCmdMode, type LocalMacOptMode, type MacRemotePreset, type ModifierTarget } from "../lib/keyboard-settings";
 import { createTapTrigger } from "../lib/logs";
 import { accountErrorText } from "../lib/messages";
 import { APP_VERSION, OS } from "../lib/platform";
@@ -530,16 +530,23 @@ function DriversCard() {
   );
 }
 
+const localShortcutChoices = [
+  { code: "Tab", alt: true }, { code: "F4", alt: true },
+  { code: "Tab", ctrl: true }, { code: "KeyW", ctrl: true },
+  { code: "KeyD", meta: true }, { code: "KeyE", meta: true },
+  { code: "Tab", meta: true }, { code: "Space", meta: true },
+  { code: "KeyS", meta: true, shift: true },
+  { code: "Escape", ctrl: true, shift: true },
+  { code: "PrintScreen" }, { code: "F11" },
+].map(key => ({ ctrl: false, alt: false, meta: false, shift: false, ...key }));
+
 function KeyboardSettingsTab() {
   const t = useT();
-  const web = api.kind === "web";
   const kb = useStore((s) => s.settings?.keyboard) ?? DEFAULT_KEYBOARD_SETTINGS;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
   const [draftRule, setDraftRule] = useState<Pick<CustomHotkeyRule, "code" | "ctrl" | "alt" | "shift" | "meta"> | null>(null);
-  const [draftAction, setDraftAction] = useState<CustomHotkeyAction>("passthrough");
-
   const save = async (next: KeyboardSettings) => {
     setBusy(true); setError(null);
     try { await saveKeyboardSettings(next); }
@@ -547,72 +554,59 @@ function KeyboardSettingsTab() {
     finally { setBusy(false); }
   };
 
-  const setPassthrough = <K extends keyof KeyboardSettings["passthrough"]>(key: K, value: KeyboardSettings["passthrough"][K]) =>
-    void save({ ...kb, passthrough: { ...kb.passthrough, [key]: value } });
-
   useEffect(() => {
     if (!recording) return;
     const onKey = (e: KeyboardEvent) => {
       e.preventDefault(); e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
-      if (code === "Escape" && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) return setRecording(false);
-      if (MOD_ONLY_CODES.has(code) && !(code.startsWith("Meta") && !e.ctrlKey && !e.altKey && !e.shiftKey)) return;
+      if (MOD_ONLY_CODES.has(code)) return;
       setDraftRule({ code, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey });
       setRecording(false);
     };
+    const onUp = (e: KeyboardEvent) => {
+      if (e.code !== "MetaLeft" && e.code !== "MetaRight") return;
+      setDraftRule({ code: e.code, ctrl: false, alt: false, shift: false, meta: true });
+      setRecording(false);
+    };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("keyup", onUp, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onUp, true);
+    };
   }, [recording]);
 
-  const masterId = useId();
-  const ptDisabled = !kb.passthrough.enabled || busy;
   const isMacLocal = OS === "mac";
-
-  const passthroughItems: { key: keyof KeyboardSettings["passthrough"]; title: string; hint: string; desktopOnly?: boolean }[] = [
-    { key: "altTab", title: t("settings.keyboard.item.altTab"), hint: t("settings.keyboard.item.altTabHint") },
-    { key: "metaKey", title: t("settings.keyboard.item.metaKey"), hint: t("settings.keyboard.item.metaKeyHint") },
-    { key: "altF4", title: t("settings.keyboard.item.altF4"), hint: t("settings.keyboard.item.altF4Hint") },
-    { key: "printScreen", title: t("settings.keyboard.item.printScreen"), hint: t("settings.keyboard.item.printScreenHint") },
-    { key: "ctrlShiftEsc", title: t("settings.keyboard.item.ctrlShiftEsc"), hint: t("settings.keyboard.item.ctrlShiftEscHint") },
-    { key: "f11", title: t("settings.keyboard.item.f11"), hint: t("settings.keyboard.item.f11Hint") },
-    { key: "spotlight", title: t("settings.keyboard.item.spotlight"), hint: t("settings.keyboard.item.spotlightHint") },
-    { key: "escape", title: t("settings.keyboard.item.escape"), hint: t("settings.keyboard.item.escapeHint") },
-    { key: "consoleTabSwitch", title: t("settings.keyboard.item.tabSwitch"), hint: t("settings.keyboard.item.tabSwitchHint"), desktopOnly: true },
-    { key: "consoleTabManage", title: t("settings.keyboard.item.tabManage"), hint: t("settings.keyboard.item.tabManageHint"), desktopOnly: true },
-  ];
+  const duplicate = draftRule && kb.customHotkeys.some(r => r.code === draftRule.code &&
+    r.ctrl === draftRule.ctrl && r.meta === draftRule.meta && r.alt === draftRule.alt && r.shift === draftRule.shift);
 
   return (
     <>
       {error && <div className="settings-banner error">{error}</div>}
-      <section className="settings-card">
-        <div className="settings-card-title">{t("settings.keyboard.passthroughTitle")}</div>
-        <div className="am-group">
-          <SwitchRow id={masterId} label={t("settings.keyboard.passthroughMaster")} hint={t("settings.keyboard.passthroughMasterHint")} checked={kb.passthrough.enabled} disabled={busy} onChange={(v) => setPassthrough("enabled", v)} />
-          {passthroughItems.filter((item) => !item.desktopOnly || !web).map((item) => (
-            <SwitchRow key={item.key} label={item.title} hint={item.hint} checked={kb.passthrough[item.key]} disabled={ptDisabled} onChange={(v) => setPassthrough(item.key, v)} />
-          ))}
-        </div>
-      </section>
-
       <section className="settings-card">
         <div className="settings-card-title">{t("settings.keyboard.customTitle")}</div>
         <div className="am-group">
           <div className="am-row am-stack">
             <div className="am-hint">{t("settings.keyboard.customHint")}</div>
             <div className="hotkey-recorder">
+              <select className="settings-select" value="" aria-label={t("settings.keyboard.commonKeys")}
+                disabled={busy} onChange={e => {
+                  setRecording(false);
+                  setDraftRule(localShortcutChoices[Number(e.currentTarget.value)]);
+                }}>
+                <option value="" disabled>{t("settings.keyboard.commonKeys")}</option>
+                {localShortcutChoices.map((item, index) =>
+                  <option key={index} value={index}>{formatHotkeyLabel(item, isMacLocal)}</option>)}
+              </select>
               <button type="button" className={`chip-btn ${recording ? "accent" : ""}`} onClick={() => setRecording((r) => !r)}>
                 {recording ? t("settings.keyboard.recording") : draftRule ? formatHotkeyLabel(draftRule, isMacLocal) : t("settings.keyboard.recordPrompt")}
               </button>
-              <select className="settings-select" aria-label={t("settings.keyboard.ruleAction")} value={draftAction} onChange={(e) => setDraftAction(e.target.value as CustomHotkeyAction)}>
-                <option value="passthrough">{t("settings.keyboard.actionPassthrough")}</option>
-                <option value="local">{t("settings.keyboard.actionLocal")}</option>
-              </select>
               <button
-                type="button" className="chip-btn accent" disabled={!draftRule || busy}
+                type="button" className="chip-btn accent" disabled={!draftRule || recording || busy || kb.customHotkeys.length >= 64 || !!duplicate}
                 onClick={() => {
                   if (!draftRule) return;
-                  const rule: CustomHotkeyRule = { id: `rule-${Date.now()}`, ...draftRule, action: draftAction, enabled: true };
+                  const rule: CustomHotkeyRule = { id: `rule-${Date.now()}`, ...draftRule, action: "local", enabled: true };
                   setDraftRule(null);
                   void save({ ...kb, customHotkeys: [...kb.customHotkeys, rule] });
                 }}
@@ -626,11 +620,7 @@ function KeyboardSettingsTab() {
             <div key={rule.id} className="am-row hotkey-rule-item">
               <span className="keys"><kbd>{formatHotkeyLabel(rule, isMacLocal)}</kbd></span>
               <span className="sp-tools">
-                <select className="settings-select" value={rule.action} disabled={busy} onChange={(e) => void save({ ...kb, customHotkeys: kb.customHotkeys.map((r) => r.id === rule.id ? { ...r, action: e.target.value as CustomHotkeyAction } : r) })}>
-                  <option value="passthrough">{t("settings.keyboard.actionPassthrough")}</option>
-                  <option value="local">{t("settings.keyboard.actionLocal")}</option>
-                </select>
-                <input type="checkbox" className="switch" checked={rule.enabled} disabled={busy} onChange={(e) => void save({ ...kb, customHotkeys: kb.customHotkeys.map((r) => r.id === rule.id ? { ...r, enabled: e.target.checked } : r) })} />
+                <input type="checkbox" className="switch" aria-label={formatHotkeyLabel(rule, isMacLocal)} checked={rule.enabled} disabled={busy} onChange={(e) => void save({ ...kb, customHotkeys: kb.customHotkeys.map((r) => r.id === rule.id ? { ...r, enabled: e.target.checked } : r) })} />
                 <button type="button" className="icon-btn" data-tooltip={t("common.delete")} aria-label={t("common.delete")} disabled={busy} onClick={() => void save({ ...kb, customHotkeys: kb.customHotkeys.filter((r) => r.id !== rule.id) })}><IconTrash size={15} /></button>
               </span>
             </div>

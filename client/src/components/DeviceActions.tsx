@@ -1,5 +1,5 @@
 import { useT } from "../lib/i18n";
-import { IconAppWindow, IconFileTransfer, IconPortMapping, IconTerminal, IconWatch, IconEye, IconNetworkTree } from "./Icons";
+import { IconAppWindow, IconFileTransfer, IconTerminal, IconEye, IconNetworkTree } from "./Icons";
 
 interface Props {
   compact?: boolean;
@@ -18,9 +18,9 @@ export function DeviceActions(props: Props) {
   const t = useT();
   const actions = [
     { label: t("devices.files"), icon: IconFileTransfer, run: props.onFiles },
-    { label: t("devices.watch"), icon: props.compact ? IconEye : IconWatch, run: props.onViewOnly, pending: props.connectingViewOnly },
+    { label: t("devices.watch"), icon: IconEye, run: props.onViewOnly, pending: props.connectingViewOnly },
     { label: t("connect.terminal"), icon: IconTerminal, run: props.onTerminal, pending: props.connectingTerminal },
-    { label: t("devices.ports"), icon: props.compact ? IconNetworkTree : IconPortMapping, run: props.onPorts },
+    { label: t("devices.ports"), icon: IconNetworkTree, run: props.onPorts },
     ...(props.onApp ? [{ label: t("connect.application"), icon: IconAppWindow, run: props.onApp, pending: props.connectingApp }] : []),
   ];
   return (

@@ -308,6 +308,10 @@ fn run(
                 riv_recovery = RivRecovery::default();
             }
             if settings.codec != prev_codec {
+                // An explicit switch starts a new attempt, including after a hardware fallback.
+                local_blacklisted.retain(|codec| *codec != settings.codec);
+                super::encoder::retry_codec(settings.codec);
+                hw_failures = 0;
                 non_h264_failures = 0;
                 empty_outputs = 0;
                 gpu_failures = 0;

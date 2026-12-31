@@ -65,6 +65,8 @@ impl Modifiers {
 pub enum HookAction {
     PassThrough,
     SwallowOnly,
+    LocalWinChord,
+    InterceptPair(NativeKeyEvent, NativeKeyEvent),
     Intercept(NativeKeyEvent),
 }
 
@@ -365,6 +367,7 @@ pub fn dom_code_from_win(vk: u32, scan: u32, extended: bool) -> Option<&'static 
 pub struct HookEngine {
     armed: bool,
     settings: KeyboardSettings,
+    pending_meta: Option<NativeKeyEvent>,
     intercepted_down: HashMap<&'static str, bool>,
 }
 
@@ -374,11 +377,15 @@ impl HookEngine {
         if clear_stale || (armed && !self.armed) {
             self.intercepted_down.clear();
         }
+        if !armed || clear_stale {
+            self.pending_meta = None;
+        }
         self.armed = armed;
     }
 
     pub fn set_settings(&mut self, settings: KeyboardSettings) {
-        self.settings = settings.sanitized();
+        // Settings are normalized by config::parse_keyboard or the settings command.
+        self.settings = settings;
     }
 
     pub fn intercepted_len(&self) -> usize {
@@ -421,6 +428,13 @@ impl HookEngine {
             let Some(forwarded) = self.intercepted_down.remove(code) else {
                 return HookAction::PassThrough;
             };
+            if self.pending_meta.as_ref().is_some_and(|ev| ev.code == code) {
+                let first = self.pending_meta.take().unwrap();
+                if self.armed && foreground_matches {
+                    let up = Self::event(code, false, false, self.swallowed_mods().merged(os_mods));
+                    return HookAction::InterceptPair(first, up);
+                }
+            }
             if !forwarded || !self.armed || !foreground_matches {
                 return HookAction::SwallowOnly;
             }
@@ -452,6 +466,26 @@ impl HookEngine {
             return HookAction::PassThrough;
         }
 
+        // Delay Win only when a local chord actually needs disambiguation.
+        // A standalone tap is forwarded on release. A local chord sends neither edge remotely.
+        let meta = matches!(code, "MetaLeft" | "MetaRight");
+        if meta && !self.has_swallowed_meta() && self.settings.passthrough.enabled
+            && self.settings.passthrough.meta_key
+            && self.settings.custom_hotkeys.iter().any(|r| r.enabled && r.action == "local" && r.meta
+                && !matches!(r.code.as_str(), "MetaLeft" | "MetaRight"))
+            && !self.settings.custom_hotkeys.iter().any(|r| r.enabled && r.action == "local" && r.code == code)
+        {
+            self.pending_meta = Some(Self::event(code, true, false, ev_mods));
+            self.intercepted_down.insert(code, false);
+            return HookAction::SwallowOnly;
+        }
+
+        // Keep physical modifiers available to Windows for e.g. Win+Shift+S.
+        // The corresponding DOM events already forward them for non-local chords.
+        if self.pending_meta.is_some() && !meta && Modifiers::from_code(code) != Modifiers::default() {
+            return HookAction::PassThrough;
+        }
+
         for rule in &self.settings.custom_hotkeys {
             if !rule.enabled {
                 continue;
@@ -464,8 +498,9 @@ impl HookEngine {
             {
                 return if rule.action == "local" {
                     if self.has_swallowed_meta() {
+                        self.pending_meta = None;
                         self.intercepted_down.insert(code, false);
-                        HookAction::SwallowOnly
+                        HookAction::LocalWinChord
                     } else {
                         HookAction::PassThrough
                     }
@@ -477,6 +512,19 @@ impl HookEngine {
         }
 
         if self.has_swallowed_meta() {
+            // After a local chord, another key may follow without releasing Win.
+            let deferred = self.pending_meta.take().or_else(|| {
+                ["MetaLeft", "MetaRight"].into_iter()
+                    .find(|name| self.intercepted_down.get(name) == Some(&false))
+                    .map(|name| Self::event(name, true, false, self.swallowed_mods()))
+            });
+            if let Some(first) = deferred {
+                if let Some(forwarded) = self.intercepted_down.get_mut(first.code.as_str()) {
+                    *forwarded = true;
+                }
+                self.intercepted_down.insert(code, true);
+                return HookAction::InterceptPair(first, Self::event(code, true, false, ev_mods));
+            }
             self.intercepted_down.insert(code, true);
             return HookAction::Intercept(Self::event(code, true, false, ev_mods));
         }
@@ -645,7 +693,7 @@ mod imp {
                             INTERCEPTED_COUNT
                                 .store(rt.engine.intercepted_len(), Ordering::Release);
                             let tx_target = match &action {
-                                HookAction::Intercept(_) => rt
+                                HookAction::Intercept(_) | HookAction::InterceptPair(_, _) => rt
                                     .event_tx
                                     .as_ref()
                                     .map(|tx| (tx.clone(), rt.emit_window.clone())),
@@ -657,6 +705,19 @@ mod imp {
                         match action {
                             HookAction::PassThrough => {}
                             HookAction::SwallowOnly => return LRESULT(1),
+                            HookAction::LocalWinChord => {
+                                if foreground_matches && down && !k.flags.contains(LLKHF_INJECTED) {
+                                    crate::host::input::local_win_chord(k.vkCode as u16, extended);
+                                }
+                                return LRESULT(1);
+                            }
+                            HookAction::InterceptPair(first, second) => {
+                                if let Some((tx, emit_win)) = tx_target {
+                                    let _ = tx.send((emit_win.clone(), first));
+                                    let _ = tx.send((emit_win, second));
+                                }
+                                return LRESULT(1);
+                            }
                             HookAction::Intercept(ev) => {
                                 if let Some((tx, emit_win)) = tx_target {
                                     let _ = tx.send((emit_win, ev));
@@ -1168,16 +1229,43 @@ mod tests {
 
         cfg.passthrough.enabled = true;
         eng.set_settings(cfg);
-        expect_intercept(eng.handle("MetaLeft", true, true, Modifiers::default()));
-        assert_eq!(
-            eng.handle("KeyL", true, true, Modifiers::default()),
-            HookAction::SwallowOnly
-        );
-        assert_eq!(
-            eng.handle("KeyL", false, true, Modifiers::default()),
-            HookAction::SwallowOnly
-        );
+        assert_eq!(eng.handle("MetaLeft", true, true, Modifiers::default()), HookAction::SwallowOnly);
+        assert_eq!(eng.handle("KeyL", true, true, meta_os), HookAction::LocalWinChord);
+        assert_eq!(eng.handle("KeyL", false, true, meta_os), HookAction::SwallowOnly);
+        assert_eq!(eng.handle("MetaLeft", false, true, Modifiers::default()), HookAction::SwallowOnly);
+        assert_eq!(eng.handle("MetaLeft", true, true, Modifiers::default()), HookAction::SwallowOnly);
+        assert!(matches!(eng.handle("KeyE", true, true, meta_os), HookAction::InterceptPair(a,b)
+            if a.code == "MetaLeft" && a.down && b.code == "KeyE" && b.down));
+        expect_intercept(eng.handle("KeyE", false, true, meta_os));
         expect_intercept(eng.handle("MetaLeft", false, true, Modifiers::default()));
+        assert_eq!(eng.handle("MetaLeft", true, true, Modifiers::default()), HookAction::SwallowOnly);
+        assert!(matches!(eng.handle("MetaLeft", false, true, Modifiers::default()), HookAction::InterceptPair(a,b)
+            if a.code == "MetaLeft" && a.down && b.code == "MetaLeft" && !b.down));
+    }
+
+    #[test]
+    fn pending_win_aborts_on_blur_and_preserves_shift_for_local_chords() {
+        let mut eng = HookEngine::default();
+        let mut cfg = KeyboardSettings::default();
+        cfg.custom_hotkeys.push(CustomHotkeyRule {
+            id: "local".into(), code: "KeyS".into(), action: "local".into(),
+            enabled: true, ctrl: false, shift: true, alt: false, meta: true,
+        });
+        eng.set_settings(cfg);
+        eng.set_armed(true, true);
+        let none = Modifiers::default();
+        assert_eq!(eng.handle("MetaLeft", true, true, none), HookAction::SwallowOnly);
+        eng.set_armed(false, false);
+        assert_eq!(eng.handle("MetaLeft", false, false, none), HookAction::SwallowOnly);
+        eng.set_armed(true, true);
+        assert_eq!(eng.handle("MetaLeft", true, true, none), HookAction::SwallowOnly);
+        assert_eq!(eng.handle("ShiftLeft", true, true, none), HookAction::PassThrough);
+        let shift = Modifiers { shift: true, ..none };
+        assert_eq!(eng.handle("KeyS", true, true, shift), HookAction::LocalWinChord);
+        assert_eq!(eng.handle("KeyS", false, true, shift), HookAction::SwallowOnly);
+        assert_eq!(eng.handle("ShiftLeft", false, true, none), HookAction::PassThrough);
+        assert!(matches!(eng.handle("KeyE", true, true, none), HookAction::InterceptPair(a, b)
+            if a.code == "MetaLeft" && b.code == "KeyE"));
     }
 
     #[test]

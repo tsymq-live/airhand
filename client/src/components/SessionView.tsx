@@ -22,7 +22,7 @@ import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import {
   IconAppWindow, IconArrowLeft, IconChevron, IconChevronRight, IconPlug, IconClipboard, IconClose, IconController, IconToolbar, IconEye, IconEyeActive,
-  IconFileTransfer, IconPortMapping, IconPlus, IconTrash, IconCheck,
+  IconFileTransfer, IconNetworkTree, IconPlus, IconTrash, IconCheck,
   IconFit, IconGamepad, IconKeyboard, IconCamera, IconMic, IconMicOff, IconMonitor,
   IconMonitorPlus, IconMouse, IconPointer, IconPopIn, IconPopOut,
   IconShield, IconShieldOff, IconSliders, IconVirtualScreen,
@@ -33,7 +33,7 @@ import { Popover } from "./Popover";
 import { QualityPanel } from "./QualityPanel";
 import { CanvasHost, SessionStatusOverlay } from "./SessionShared";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
-import { ShortcutPicker, SystemShortcuts } from "./SystemShortcuts";
+import { SystemShortcuts } from "./SystemShortcuts";
 
 type Combo = { label: MsgKey; keys: string[] };
 const WINDOWS_COMBOS: Combo[] = [
@@ -315,13 +315,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
               {s.viewOnly && <span className="mode-action">{t("session.requestControl")}</span>}
             </button>
           )}
-          {live && !s.application && api.kind === "desktop" && (
-            <button type="button" className="tb-btn" disabled={s.viewOnly} data-tooltip={t("devices.ports")}
-              aria-label={t("devices.ports")}
-              onClick={() => openTool("ports")}>
-              <IconPortMapping size={16} /><span>{t("devices.ports")}</span>
-            </button>
-          )}
           {!s.application && <SystemShortcuts s={s} screen={s.screen} fullscreen={immersive} />}
           {live && s.appWindow && (
             <>
@@ -491,11 +484,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
             <div className="menu-anchor">
               <button
                 className={`tb-btn ${menu === "privacy" || virtualActive(s) || privacyActive(s) ? "on" : ""}`}
-                data-tooltip={s.privacyState === "screenOnly" ? t("privacy.screenOnly") : privacyActive(s) ? t("session.privacyOn") : virtualActive(s) ? t("session.virtualOn") : t("session.virtualPrivacy")}
+                data-tooltip={s.privacyState === "starting" || s.privacyState === "failed" || s.privacyState === "screenOnly" ? privacyHint(s) : privacyActive(s) ? t("session.privacyOn") : virtualActive(s) ? t("session.virtualOn") : t("session.virtualPrivacy")}
                 onClick={() => toggleMenu("privacy")}
               >
                 {privacyActive(s) ? <IconShield size={16} /> : virtualActive(s) ? <IconVirtualScreen size={16} /> : <IconShieldOff size={16} />}
-                <span>{privacyActive(s) ? t("session.privacyShortOn") : t("session.virtualPrivacyShort")}</span>
+                <span>{s.privacyState === "starting" ? t("privacy.pending") : s.privacyState === "screenOnly" ? t("privacy.partial") : s.privacyState === "failed" ? t("privacy.error") : privacyActive(s) ? t("session.privacyShortOn") : t("session.virtualPrivacyShort")}</span>
                 {s.privacyState === "failed" || s.privacyState === "screenOnly" || s.virtualDisplayState === "failed" ? <span className="tb-dot warn" /> : (privacyActive(s) || virtualActive(s)) && <span className="tb-dot" />}
               </button>
               {menu === "privacy" && <VirtualPrivacyMenu s={s} onClose={closeMenu} />}
@@ -508,25 +501,41 @@ export function SessionView({ s }: { s: RemoteSession }) {
               <IconToolbar size={16} edge="top" /><span>{t("session.advanced")}</span><IconChevron size={12}/>
             </button>
             {menu === "advanced" && <Dropdown className="advanced-tools" onClose={closeMenu}>
-          <AnnotationToggle s={s} screen={s.screen} onSelect={closeMenu} />
-          {live && !s.application && (
-            <button type="button" className={`tb-btn${filesOpen ? " on" : ""}`} data-tooltip={t("devices.files")}
-              aria-label={t("devices.files")} aria-expanded={filesOpen}
-              disabled={(!api.remoteWindow && !s.clipboardSync) || s.viewOnly}
-              onClick={() => { closeMenu(); if (api.remoteWindow) openTool("files"); else { setFilesOpen((open) => !open); closeMenu(); } }}>
-              <IconFileTransfer size={16} /><span>{t("devices.files")}</span>
-            </button>
-          )}
-          {live && !s.application && !s.viewOnly && s.hostPlatform === "windows" && (
-            <button
-              className="tb-btn"
-              data-tooltip={t("apps.alongside")}
-              aria-label={t("apps.alongside")}
-              onClick={() => { closeMenu(); void openSession(s.code, s.settings, { application: true }); }}
-            >
-              <IconAppWindow size={16} /><span>{t("connect.application")}</span>
-            </button>
-          )}
+              {live && !s.application && api.kind === "desktop" && (
+                <button type="button" className="tb-btn" disabled={s.viewOnly} data-tooltip={t("devices.ports")}
+                  aria-label={t("devices.ports")}
+                  onClick={() => { closeMenu(); openTool("ports"); }}>
+                  <IconNetworkTree size={16} /><span>{t("devices.ports")}</span>
+                </button>
+              )}
+              {!immersive && <button type="button" className={`tb-btn ${compact ? "on" : ""}`} aria-pressed={compact}
+                onClick={() => {
+                  setCompact(!compact);
+                  localStorage.setItem("airhand.compact", compact ? "0" : "1");
+                  closeMenu();
+                }}>
+                <IconToolbar edge="top" size={16}/><span>{t("toolbar.compactShort")}</span>
+                {compact && <IconCheck size={14}/>}
+              </button>}
+              <AnnotationToggle s={s} screen={s.screen} onSelect={closeMenu} />
+              {live && !s.application && (
+                <button type="button" className={`tb-btn${filesOpen ? " on" : ""}`} data-tooltip={t("devices.files")}
+                  aria-label={t("devices.files")} aria-expanded={filesOpen}
+                  disabled={(!api.remoteWindow && !s.clipboardSync) || s.viewOnly}
+                  onClick={() => { closeMenu(); if (api.remoteWindow) openTool("files"); else { setFilesOpen((open) => !open); closeMenu(); } }}>
+                  <IconFileTransfer size={16} /><span>{t("devices.files")}</span>
+                </button>
+              )}
+              {live && !s.application && !s.viewOnly && s.hostPlatform === "windows" && (
+                <button
+                  className="tb-btn"
+                  data-tooltip={t("apps.alongside")}
+                  aria-label={t("apps.alongside")}
+                  onClick={() => { closeMenu(); void openSession(s.code, s.settings, { application: true }); }}
+                >
+                  <IconAppWindow size={16} /><span>{t("connect.application")}</span>
+                </button>
+              )}
               {(!s.application || (s.appWindow && !detachedApp)) && <button className="tb-btn" onClick={() => setMenu("scale")}>
                 <IconFit size={16}/><span>{t("session.advancedScale")}</span><IconChevronRight size={14}/>
               </button>}
@@ -540,7 +549,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   {s.hostActions.length > 0
                     ? s.hostActions.map((a) => <button key={a} className="dd-item" onClick={() => { s.sendSystem(a); closeMenu(); s.focus(); }}>{t(`action.${a}` as const)}</button>)
                     : combosFor(s.hostPlatform, s.hostOs).map((c) => <button key={c.label} className="dd-item" onClick={() => { s.sendCombo(c.keys); closeMenu(); s.focus(); }}>{t(c.label)}</button>)}
-                  <ShortcutPicker s={s} onClose={closeMenu} />
                   {s.canSwapCtrlCommand && (
                     <>
                       <div className="dd-sep" />
@@ -557,13 +565,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
               )}
           </div>}
 
-          {!immersive && live && <button className={`tb-btn ${compact ? "on" : ""}`} aria-pressed={compact}
-            data-tooltip={t(compact ? "toolbar.pin" : "toolbar.compact")} aria-label={t(compact ? "toolbar.pin" : "toolbar.compact")}
-            onClick={() => {
-              setCompact(!compact);
-              localStorage.setItem("airhand.compact", compact ? "0" : "1");
-              closeMenu();
-            }}><IconToolbar edge="top" size={16}/><span>{t(compact ? "toolbar.pinShort" : "toolbar.compactShort")}</span></button>}
           <FullscreenControls fullscreen={immersive} target={s} onToggle={fullscreen} />
         </div>
       </SessionToolbar>
@@ -785,7 +786,7 @@ function PortMappingPanel({ s, onClose }: { s: RemoteSession; onClose: () => voi
                   <button className="ports-delete" type="button" disabled={busy} data-tooltip={t("common.delete")} aria-label={t("common.delete") + " " + rule.name} onClick={() => setDeleteRule(rule)}><IconTrash size={16} /></button>
                 </span>
               </div>;
-            }) : <div className="ports-empty"><IconPortMapping size={42} /><span>{t("ports.empty")}</span></div>}
+            }) : <div className="ports-empty"><IconNetworkTree size={42} /><span>{t("ports.empty")}</span></div>}
           </div>
           <footer className="ports-table-foot">{t("ports.localOnly")}</footer>
         </section>
@@ -1020,7 +1021,7 @@ function micHint(s: RemoteSession): string {
 const virtualActive = (s: RemoteSession) => s.virtualDisplayWanted || s.virtualDisplayState === "on" || s.virtualDisplayState === "starting";
 const virtualUsable = (s: RemoteSession) => s.virtualDisplayState !== null && s.virtualDisplayState !== "unavailable";
 const privacyActive = (s: RemoteSession) =>
-  s.privacyState === "on" || s.privacyState === "screenOnly" || s.privacyState === "starting";
+  s.privacyState === "on" || s.privacyState === "screenOnly";
 const privacyUsable = (s: RemoteSession) =>
   s.privacyState !== null && s.privacyState !== "unavailable" && s.privacyState !== "notAllowed";
 
@@ -1045,7 +1046,7 @@ function privacyHint(s: RemoteSession): string {
     case "starting": return t(mac ? "privacy.startingMac" : "privacy.starting");
     case "on": return t("privacy.on");
     case "screenOnly": return t("privacy.screenOnly");
-    case "failed": return t("privacy.failed", { detail: s.privacyDetail ?? "—" });
+    case "failed": return t("privacy.failed", { detail: s.privacyDetail === "confirmation_timeout" ? t("privacy.timeout") : s.privacyDetail ?? "—" });
     default: return t(mac ? "privacy.offMac" : "privacy.off");
   }
 }
@@ -1135,7 +1136,7 @@ function VirtualPrivacyMenu({ s, onClose }: { s: RemoteSession; onClose: () => v
       {s.virtualDisplayState !== null && (
         <>
           <div className="vp-section-title">{t("virtual.section")}</div>
-          <MenuToggle checked={vOn} disabled={!vOk} onChange={(v) => s.setVirtualDisplay(v)} label={<>{t("virtual.toggle")}<span className="muted small block">{virtualHint(s)}</span></>} />
+          <MenuToggle checked={vOn} disabled={!vOk || (vOn && (pOn || s.privacyWanted))} onChange={(v) => s.setVirtualDisplay(v)} label={<>{t("virtual.toggle")}<span className="muted small block">{virtualHint(s)}{vOn && (pOn || s.privacyWanted) && <span className="block">{t("privacy.required")}</span>}</span></>} />
           {vOk && (
             <div className="vp-res-box">
               <div className="vp-res-head"><span className="muted small">{t("virtual.position")}</span></div>
@@ -1191,7 +1192,7 @@ function VirtualPrivacyMenu({ s, onClose }: { s: RemoteSession; onClose: () => v
       {s.privacyState !== null && (
         <>
           <MenuToggle
-            checked={pOn} disabled={!pOk} onChange={(v) => s.setPrivacy(v)}
+            checked={pOn} disabled={!pOk || s.privacyState === "starting"} onChange={(v) => s.setPrivacy(v)}
             label={<>{t("privacy.toggle")}<span className="muted small block">{privacyHint(s)}</span></>}
           />
           <MenuToggle checked={s.privacyOnConnect} disabled={!pOk && !s.privacyOnConnect}

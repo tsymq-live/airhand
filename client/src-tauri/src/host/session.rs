@@ -524,7 +524,7 @@ impl Desktop {
     }
 
     fn send_privacy(&mut self) -> Result<()> {
-        let Some(p) = self.screens.privacy() else {
+        let Some(p) = self.screens.session_privacy() else {
             return Ok(());
         };
         if self.privacy_sent.as_ref() == Some(&p) {
@@ -1176,6 +1176,9 @@ impl Platform for Desktop {
                 self.presence.confirmed(self.session_id, true);
                 self.privacy_at_start = false;
                 self.screens.set_privacy(on);
+                // A lease can change without a change to the shared physical state.
+                self.privacy_sent = None;
+                self.send_privacy()?;
                 self.sync_annotations(false)?;
             }
             Request::VirtualDisplay { on, width, height, scale, position } => {

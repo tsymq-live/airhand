@@ -383,7 +383,8 @@ enum PrivacyState: String, CaseIterable {
 
     static func fromWire(_ s: String?) -> PrivacyState { s.flatMap(PrivacyState.init(rawValue:)) ?? .unavailable }
 
-    var active: Bool { self == .on || self == .screenOnly || self == .starting }
+    var protected: Bool { self == .on || self == .screenOnly }
+    var active: Bool { protected || self == .starting }
     var usable: Bool { self != .unavailable && self != .notAllowed }
 }
 
@@ -597,8 +598,8 @@ struct PortraitAutoState: Equatable {
             guard active else {
                 return (PortraitAutoState(inPortrait: false), PortraitAutoEffect())
             }
-            let privOn: Bool? = (ownsPrivacyEnable && currentPrivacyActive) ? false : nil
-            let privacyStaysOn = ownsPrivacyEnable ? false : currentPrivacyActive
+            // Rotation never releases a privacy lease.
+            let privacyStaysOn = currentPrivacyActive
             let vdOn: Bool?
             if ownsVirtualEnable && !privacyStaysOn {
                 vdOn = currentVirtualActive ? false : nil
@@ -609,7 +610,7 @@ struct PortraitAutoState: Equatable {
             }
             return (
                 PortraitAutoState(inPortrait: false),
-                PortraitAutoEffect(virtualDisplayOn: vdOn, privacyOn: privOn)
+                PortraitAutoEffect(virtualDisplayOn: vdOn)
             )
         }
     }
@@ -636,7 +637,9 @@ struct PortraitAutoState: Equatable {
             next.pendingVirtualSync = false
             next.pendingPrivacySync = false
         }
-        if privacyState == .failed {
+        if privacyState == .failed || (privacyState == .off && !next.pendingPrivacySync) {
+            next.ownsPrivacyEnable = false
+            next.restorePrivacyActive = false
             next.pendingPrivacySync = false
         }
         if let privacyState, !privacyState.usable {
@@ -694,6 +697,7 @@ struct PortraitAutoState: Equatable {
         let nextActive = nextOwnsVd || ownsVirtualResolution
         var next = self
         next.active = nextActive
+        next.restorePrivacyActive = on
         next.ownsVirtualEnable = nextOwnsVd
         next.ownsPrivacyEnable = false
         next.pendingPrivacySync = false

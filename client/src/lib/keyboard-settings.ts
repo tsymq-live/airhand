@@ -73,8 +73,8 @@ export const DEFAULT_HOTKEY_PASSTHROUGH: HotkeyPassthroughSettings = {
   f11: true,
   spotlight: true,
   escape: true,
-  consoleTabSwitch: false,
-  consoleTabManage: false,
+  consoleTabSwitch: true,
+  consoleTabManage: true,
 };
 
 export const DEFAULT_MAC_KEYMAP: MacKeymapSettings = {
@@ -116,20 +116,6 @@ export function applyMacRemotePreset(mac: MacKeymapSettings, preset: MacRemotePr
 export function sanitizeKeyboardSettings(raw?: Partial<KeyboardSettings> | null): KeyboardSettings {
   const def = defaultKeyboardSettings();
   if (!raw || typeof raw !== "object") return def;
-  const pt = (raw.passthrough ?? {}) as Partial<HotkeyPassthroughSettings>;
-  const passthrough: HotkeyPassthroughSettings = {
-    enabled: pt.enabled ?? def.passthrough.enabled,
-    altTab: pt.altTab ?? def.passthrough.altTab,
-    metaKey: pt.metaKey ?? def.passthrough.metaKey,
-    altF4: pt.altF4 ?? def.passthrough.altF4,
-    printScreen: pt.printScreen ?? def.passthrough.printScreen,
-    ctrlShiftEsc: pt.ctrlShiftEsc ?? def.passthrough.ctrlShiftEsc,
-    f11: pt.f11 ?? def.passthrough.f11,
-    spotlight: pt.spotlight ?? def.passthrough.spotlight,
-    escape: pt.escape ?? def.passthrough.escape,
-    consoleTabSwitch: pt.consoleTabSwitch ?? def.passthrough.consoleTabSwitch,
-    consoleTabManage: pt.consoleTabManage ?? def.passthrough.consoleTabManage,
-  };
   const m = (raw.mac ?? {}) as Partial<MacKeymapSettings>;
   const preset: MacRemotePreset =
     m.remotePreset === "default" ||
@@ -166,7 +152,7 @@ export function sanitizeKeyboardSettings(raw?: Partial<KeyboardSettings> | null)
           enabled: r.enabled !== false,
         }))
     : [];
-  return { passthrough, mac, customHotkeys };
+  return { passthrough: def.passthrough, mac, customHotkeys: customHotkeys.filter(r => r.action === "local") };
 }
 
 function targetCode(target: ModifierTarget, side: "Left" | "Right"): string {
@@ -331,7 +317,7 @@ export function keyboardLockCodes(
   const pt = settings.passthrough;
   if (!pt.enabled) return [];
   if (opts?.nativeHook) {
-    return pt.escape ? ["Escape"] : [];
+    return pt.escape && !settings.customHotkeys.some(r => r.enabled && r.action === "local" && r.code === "Escape" && !r.ctrl && !r.meta && !r.alt && !r.shift) ? ["Escape"] : [];
   }
 
   const codes = new Set<string>();
@@ -350,7 +336,7 @@ export function keyboardLockCodes(
   }
   if (pt.consoleTabManage) add("KeyT", "KeyW");
   for (const rule of settings.customHotkeys) {
-    if (rule.enabled && rule.action === "passthrough" && rule.code) add(rule.code);
+    if (rule.enabled && rule.action === "local") codes.delete(rule.code);
   }
   return [...codes];
 }

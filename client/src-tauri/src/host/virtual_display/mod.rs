@@ -127,6 +127,7 @@ struct Wanted {
     #[cfg(windows)]
     report: Option<CaptureReport>,
     holders: HashSet<u64>,
+    privacy_failures: HashMap<u64, String>,
     linger: Option<Instant>,
     linger_virtual: Option<SessionVirtual>,
     virtuals: HashMap<u64, SessionVirtual>,
@@ -199,7 +200,7 @@ impl Wanted {
         if self.on || self.privacy(now) {
             self.active_saver
         } else {
-            self.saver
+            self.saver && !(self.usable && self.has_custom_virtual(now))
         }
     }
 
@@ -302,6 +303,10 @@ impl Wanted {
         if !self.usable || !self.sessions.contains(&sid) {
             return;
         }
+        // Isolation owns this display until the session explicitly releases privacy.
+        if !on && self.holders.contains(&sid) && self.virtuals.contains_key(&sid) {
+            return;
+        }
         self.privacy_auto_virtuals.remove(&sid);
         self.virtual_failed.remove(&sid);
         if on {
@@ -341,14 +346,6 @@ impl Wanted {
             }
         } else {
             self.virtuals.remove(&sid);
-            #[cfg(windows)]
-            let active_saver = self.active_saver;
-            #[cfg(not(windows))]
-            let active_saver = false;
-            if !active_saver && self.holders.remove(&sid) && self.holders.is_empty() {
-                self.linger = None;
-                self.linger_virtual = None;
-            }
         }
     }
 
@@ -359,48 +356,48 @@ impl Wanted {
         {
             return;
         }
+        self.privacy_failures.remove(&sid);
+        if !on {
+            // A peer cannot release another controller's lease or reconnect grace.
+            self.holders.remove(&sid);
+            return;
+        }
         self.failed = None;
         self.linger = None;
         self.linger_virtual = None;
-        if on {
-            #[cfg(windows)]
-            {
-                self.active_saver = self.use_saver(now);
-                if self.active_saver {
-                    if self.has_custom_virtual(now) {
-                        self.apply_fail_privacy(
-                            "turn off the virtual display before using the privacy screen".into(),
-                        );
-                        return;
-                    }
-                    self.holders.insert(sid);
+        #[cfg(windows)]
+        {
+            self.active_saver = self.use_saver(now);
+            if self.active_saver {
+                if self.has_custom_virtual(now) {
+                    self.failed = Some("privacy screen is still being restored".into());
                     return;
                 }
+                self.holders.insert(sid);
+                return;
             }
-            if !self.virtuals.contains_key(&sid) {
-                if let Some(slot) = self.allocate_slot(now) {
-                    let req_gen = self.next_virtual_req_gen();
-                    self.virtuals.insert(
-                        sid,
-                        SessionVirtual {
-                            slot,
-                            width: 0,
-                            height: 0,
-                            scale: None,
-                            position: None,
-                            req_gen,
-                        },
-                    );
-                    self.privacy_auto_virtuals.insert(sid);
-                } else {
-                    self.failed = Some("maximum virtual displays reached".into());
-                    return;
-                }
-            }
-            self.holders.insert(sid);
-        } else {
-            self.holders.clear();
         }
+        if !self.virtuals.contains_key(&sid) {
+            if let Some(slot) = self.allocate_slot(now) {
+                let req_gen = self.next_virtual_req_gen();
+                self.virtuals.insert(
+                    sid,
+                    SessionVirtual {
+                        slot,
+                        width: 0,
+                        height: 0,
+                        scale: None,
+                        position: None,
+                        req_gen,
+                    },
+                );
+                self.privacy_auto_virtuals.insert(sid);
+            } else {
+                self.privacy_failures.insert(sid, "maximum virtual displays reached".into());
+                return;
+            }
+        }
+        self.holders.insert(sid);
     }
 
     /// `requested` 是控制端握手里带的重连状态，不是用户刚刚操作了开关。
@@ -443,6 +440,7 @@ impl Wanted {
 
     fn leave(&mut self, sid: u64, now: Instant) {
         self.sessions.remove(&sid);
+        self.privacy_failures.remove(&sid);
         #[cfg(windows)]
         if self.report.as_ref().is_some_and(|r| r.session_id == sid) {
             self.report = None;
@@ -508,6 +506,7 @@ impl Wanted {
 
     fn apply_force_release_privacy(&mut self) {
         self.holders.clear();
+        self.privacy_failures.clear();
         self.linger = None;
         self.linger_virtual = None;
         for sid in self.privacy_auto_virtuals.drain() {
@@ -698,6 +697,7 @@ pub(super) fn fail_virtual_slot(slot: usize, detail: String) {
             w.virtuals.remove(&sid);
             w.virtual_failed.insert(sid, detail.clone());
             if w.holders.remove(&sid) {
+                w.privacy_failures.insert(sid, detail.clone());
                 priv_changed = true;
                 if w.holders.is_empty() {
                     w.linger = None;
@@ -708,6 +708,8 @@ pub(super) fn fail_virtual_slot(slot: usize, detail: String) {
         w.last_error = Some(detail);
         if priv_changed {
             publish(&w);
+            // Other owners may keep the global state unchanged.
+            HUB.privacy.send_modify(|_| {});
         }
         publish_virtual();
     }
@@ -729,6 +731,7 @@ pub(super) fn fail_all_pending_virtual(detail: String) {
             w.virtuals.remove(&sid);
             w.virtual_failed.insert(sid, detail.clone());
             if w.holders.remove(&sid) {
+                w.privacy_failures.insert(sid, detail.clone());
                 priv_changed = true;
                 if w.holders.is_empty() {
                     w.linger = None;
@@ -739,6 +742,8 @@ pub(super) fn fail_all_pending_virtual(detail: String) {
         w.last_error = Some(detail);
         if priv_changed {
             publish(&w);
+            // Other owners may keep the global state unchanged.
+            HUB.privacy.send_modify(|_| {});
         }
         publish_virtual();
     }
@@ -884,6 +889,27 @@ impl Lease {
 
     pub fn privacy(&self) -> Option<Privacy> {
         HAS_PRIVACY.then(|| HUB.privacy.borrow().clone())
+    }
+
+    // The physical protection is global, but only an owner can rely on it
+    // across another controller's disconnect. Keep internal checks global.
+    pub fn session_privacy(&self) -> Option<Privacy> {
+        HAS_PRIVACY.then(|| {
+            let w = HUB.wants.lock().unwrap();
+            let now = Instant::now();
+            if w.policy != PrivacyPolicy::Disabled && !w.holders.contains(&self.session_id)
+                && let Some(detail) = w.privacy_failures.get(&self.session_id)
+            {
+                return Privacy { state: PrivacyState::Failed, detail: Some(detail.clone()) };
+            }
+            if w.privacy(now) && !w.holders.contains(&self.session_id) {
+                return Privacy {
+                    state: PrivacyState::Off,
+                    detail: None,
+                };
+            }
+            privacy_status_with(&w, w.privacy_possible(now), now)
+        })
     }
 
     pub fn privacy_changes(&self) -> watch::Receiver<Privacy> {
@@ -1317,7 +1343,10 @@ mod tests {
         assert_eq!(w.virtuals.get(&2).map(|v| v.slot), Some(1));
         w.apply_set_privacy(1, true, true, now);
         w.apply_set_virtual(1, false, 0, 0, None, None, now);
-        assert!(!w.holders.contains(&1));
+        assert!(w.holders.contains(&1));
+        assert!(w.virtuals.contains_key(&1));
+        w.apply_set_privacy(1, false, true, now);
+        w.apply_set_virtual(1, false, 0, 0, None, None, now);
         assert!(!w.virtuals.contains_key(&1));
         assert_eq!(
             w.virtuals.get(&2),
@@ -1381,6 +1410,31 @@ mod tests {
                 req_gen: 2,
             })
         );
+    }
+
+    #[test]
+    fn privacy_release_is_scoped_to_one_controller() {
+        let now = Instant::now();
+        let mut w = usable_wanted_with(PrivacyPolicy::Manual, &[1, 2]);
+        for id in [1, 2] {
+            w.apply_set_privacy(id, true, true, now);
+        }
+        w.apply_set_privacy(1, false, true, now);
+        assert_eq!(w.holders, HashSet::from([2]));
+        w.leave(2, now);
+        w.apply_set_privacy(1, false, true, now);
+        assert!(w.privacy(now));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn portrait_handshake_selects_isolation_even_with_saver_default() {
+        let now = Instant::now();
+        let mut w = usable_wanted_with(PrivacyPolicy::Manual, &[1]);
+        w.saver = true;
+        w.apply_set_virtual(1, true, 1080, 1920, None, None, now);
+        w.apply_set_privacy(1, true, true, now);
+        assert!(w.holders.contains(&1) && !w.active_saver);
     }
 
     #[test]

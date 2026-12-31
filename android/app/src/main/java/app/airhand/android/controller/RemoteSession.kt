@@ -18,6 +18,7 @@ import app.airhand.android.core.Native
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.PhoneScreenMode
+import app.airhand.android.R
 import app.airhand.android.core.PortraitAutoEffect
 import app.airhand.android.core.PortraitAutoState
 import app.airhand.android.core.Preset
@@ -207,13 +208,28 @@ class RemoteSession(
     private val screenResLock = Any()
     private var screenResJob: Job? = null
     private var portraitAuto = PortraitAutoState()
+    @Volatile private var privacyOverride: Boolean? = null
+    private var privacyTimeout: Job? = null
+    private fun watchPrivacy() {
+        privacyTimeout?.cancel()
+        val expected = privacyState.value
+        if (expected != PrivacyState.STARTING && !(expected == null && privacyWanted)) return
+        val connection = sid
+        privacyTimeout = scope.launch {
+            delay(15_000)
+            if (sid == connection && privacyState.value == expected && !closed) {
+                privacyDetail.value = app.getString(R.string.privacy_timeout)
+                privacyState.value = PrivacyState.FAILED
+                privacyWanted = false
+            }
+        }
+    }
 
     @Volatile
     private var virtualDisplayWanted =
         mode == Mode.CONTROL &&
             !isTv &&
             (virtualDisplayPref ||
-                privacyPref ||
                 (initialPrefs?.virtualMatchScreen == null &&
                     app.settings.value.matchPhoneScreen.enabled &&
                     !OsKind.of(saved?.hostOs).isPhone))
@@ -330,7 +346,7 @@ class RemoteSession(
         (latest.autoPrivacy ?: latest.privacy)?.let {
             privacyOnConnect.value = it
             privacyPref = it
-            if (mode == Mode.CONTROL) privacyWanted = it
+            if (mode == Mode.CONTROL && privacyOverride == null) privacyWanted = it
         }
         val latestRes = VirtualDisplayRes.sanitize(latest.virtualWidth, latest.virtualHeight)
         if (latest.virtualDisplay != null || latestRes != null) {
@@ -351,8 +367,8 @@ class RemoteSession(
                 app.settings.value.matchPhoneScreen.enabled &&
                 mode == Mode.CONTROL && !isTv && !os.isPhone
         synchronized(screenResLock) {
-            val baseVirtualWanted = if (mode == Mode.CONTROL && !isTv) virtualDisplayPref || privacyPref || autoStartFromGlobalMatch else false
-            val basePrivacyWanted = if (mode == Mode.CONTROL) privacyPref else false
+            val baseVirtualWanted = if (mode == Mode.CONTROL && !isTv) virtualDisplayPref || autoStartFromGlobalMatch else false
+            val basePrivacyWanted = if (mode == Mode.CONTROL) privacyOverride ?: privacyPref else false
             if (portraitAuto.active) {
                 portraitAuto = portraitAuto.onCloudPrefsRefreshed(
                     baseVirtualActive = baseVirtualWanted,
@@ -545,7 +561,7 @@ class RemoteSession(
                 val (wantPrivacy, vd) = synchronized(screenResLock) {
                     val eligible = mode == Mode.CONTROL && !isTv && !os.isPhone
                     val wantVirtual = eligible && portraitAuto.wantsVirtualOnConnect(virtualDisplayWanted)
-                    val wantPriv = eligible && portraitAuto.wantsPrivacyOnConnect(privacyWanted)
+                    val wantPriv = eligible && privacyWanted
                     val cfg = if (wantVirtual) {
                         val res = effectiveVirtualResolution()
                         lastSentVirtualRes = res
@@ -655,6 +671,7 @@ class RemoteSession(
         cursorSlots.clear()
         hostMute.value = null
         resetPrivacy()
+        if (mode == Mode.CONTROL && !isTv && !os.isPhone) watchPrivacy()
         resetVirtualDisplay()
         resetGamepads()
         resume = Resume.fromJson(ok.optJSONArray("resume")) ?: resume
@@ -865,12 +882,12 @@ class RemoteSession(
             }
             "privacy" -> {
                 if (mode != Mode.CONTROL) return
-                val wasActive = privacyState.value?.active == true
                 val s = PrivacyState.fromWire(e.optStringOrNull("state"))
                 privacyDetail.value = e.optStringOrNull("detail")
                 privacyState.value = s
-                val (eff, pendingPriv, keepWanted) = applyPortraitHostStatus()
-                if (eff.privacyOn != true && !pendingPriv && !(s == PrivacyState.OFF && !wasActive && keepWanted)) {
+                watchPrivacy()
+                val (eff, pendingPriv) = applyPortraitHostStatus()
+                if (eff.privacyOn != true && !pendingPriv) {
                     privacyWanted = s.active
                 }
             }
@@ -900,9 +917,6 @@ class RemoteSession(
                 } else if (s == VirtualDisplayState.UNAVAILABLE || s == VirtualDisplayState.FAILED || (wasActive && s == VirtualDisplayState.OFF)) {
                     virtualDisplayWanted = false
                     lastSentVirtualRes = null
-                    if (privacyState.value == PrivacyState.STARTING || (s != VirtualDisplayState.OFF && !privacyPref && privacyState.value?.active != true)) {
-                        privacyWanted = false
-                    }
                 }
                 applyPortraitHostStatus()
                 syncLinkedScreenMode()
@@ -939,6 +953,7 @@ class RemoteSession(
     }
 
     private fun resetPrivacy() {
+        privacyTimeout?.cancel()
         privacyState.value = null
         privacyDetail.value = null
     }
@@ -1134,9 +1149,15 @@ class RemoteSession(
 
     private fun sendPrivacy(on: Boolean) {
         if (privacyState.value == null || handle == 0L || sid < 0 || closed) return
-        command { Commands.privacy(it, on) }
+        if (!command { Commands.privacy(it, on) }) {
+            privacyDetail.value = app.getString(R.string.privacy_timeout)
+            privacyState.value = PrivacyState.FAILED
+            privacyWanted = false
+            return
+        }
         privacyDetail.value = null
         privacyState.value = if (on) PrivacyState.STARTING else PrivacyState.OFF
+        watchPrivacy()
     }
 
     private fun effectiveVirtualResolution(): Pair<Int, Int> {
@@ -1154,22 +1175,22 @@ class RemoteSession(
         if (effect.privacyOn == true) sendPrivacy(true)
     }
 
-    private fun applyPortraitHostStatus(): Triple<PortraitAutoEffect, Boolean, Boolean> {
-        val (effect, pendingPriv, keepWanted) = synchronized(screenResLock) {
+    private fun applyPortraitHostStatus(): Pair<PortraitAutoEffect, Boolean> {
+        val (effect, pendingPriv) = synchronized(screenResLock) {
             val eligible = mode == Mode.CONTROL && !isTv && !os.isPhone
             val (next, eff) = portraitAuto.onHostStatus(
                 eligible = eligible,
                 virtualState = virtualDisplayState.value,
-                privacyState = privacyState.value,
+                privacyState = if (privacyOverride == false) PrivacyState.NOT_ALLOWED else privacyState.value,
             )
             portraitAuto = next
             syncEffectiveMatchModeLocked()
             if (eff.virtualDisplayOn == true) virtualDisplayWanted = true
             if (eff.privacyOn == true) privacyWanted = true
-            Triple(eff, next.pendingPrivacySync, next.active && next.ownsPrivacyEnable)
+            eff to next.pendingPrivacySync
         }
         applyPortraitEffect(effect)
-        return Triple(effect, pendingPriv, keepWanted)
+        return effect to pendingPriv
     }
 
     fun setPortraitMode(portrait: Boolean) {
@@ -1185,7 +1206,7 @@ class RemoteSession(
                 currentPrivacyActive = currentPrivActive,
                 baseMatchMode = matchScreenMode.value,
                 virtualState = virtualDisplayState.value,
-                privacyState = privacyState.value,
+                privacyState = if (privacyOverride == false) PrivacyState.NOT_ALLOWED else privacyState.value,
             )
             portraitAuto = next
             syncEffectiveMatchModeLocked()
@@ -1268,6 +1289,7 @@ class RemoteSession(
             portraitAuto = portraitAuto.onManualPrivacy(on)
             syncEffectiveMatchModeLocked()
         }
+        privacyOverride = on
         privacyPref = on
         privacyWanted = on
         sendPrivacy(on)
@@ -1345,6 +1367,7 @@ class RemoteSession(
     }
 
     fun setVirtualDisplay(on: Boolean, width: Int? = null, height: Int? = null) {
+        if (!on && privacyState.value?.active == true) return
         if (mode != Mode.CONTROL) return
         val s = virtualDisplayState.value
         if (on && s == VirtualDisplayState.UNAVAILABLE) return
@@ -1367,16 +1390,10 @@ class RemoteSession(
             }
             syncEffectiveMatchModeLocked()
         }
-        val privWasOn = privacyWanted || privacyState.value?.active == true
         virtualDisplayPref = on
         virtualDisplayWanted = on
         virtualDisplayTouched = true
         syncLinkedScreenMode()
-        if (!on && privWasOn) {
-            privacyPref = false
-            privacyWanted = false
-            sendPrivacy(false)
-        }
         sendVirtualDisplay(on)
         persistPrefs()
     }

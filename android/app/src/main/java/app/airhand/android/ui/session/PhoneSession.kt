@@ -1047,7 +1047,7 @@ private fun MainMenu(
         onKeyboard = onKeyboard, onRotate = onRotate, onAudio = { session.setAudio(!audioOn) },
         onDisconnect = onDisconnect, onPage = onPage,
         activePages = buildSet {
-            if (privacy?.active == true || virtualDisplay?.active == true) add(Page.VIDEO)
+            if (privacy?.confirmed == true || virtualDisplay == VirtualDisplayState.ON) add(Page.VIDEO)
             if ((avSyncOn && audioOn) || hostMute?.on == true) add(Page.AUDIO)
             if (mouseLock) add(Page.MOUSE_TOUCH)
             if (gameOn) add(Page.ON_SCREEN_KEYS)
@@ -1497,14 +1497,21 @@ private fun VideoCategoryPage(
         Displays(session, onDone = onClose)
     }
 
+    if (privacy != null && !session.viewOnly) {
+        val status = when (privacy) {
+            PrivacyState.STARTING -> R.string.privacy_pending
+            PrivacyState.SCREEN_ONLY -> R.string.privacy_partial
+            PrivacyState.FAILED -> R.string.privacy_error
+            PrivacyState.ON -> R.string.on
+            else -> R.string.off
+        }
+        MenuSection(stringResource(R.string.privacy_toggle) + " · " + stringResource(status))
+        Privacy(session, os)
+    }
+
     if (virtualDisplay != null && !session.viewOnly) {
         MenuSection(stringResource(R.string.virtual_section))
         VirtualDisplaySection(session)
-    }
-
-    if (privacy != null && !session.viewOnly) {
-        MenuSection(stringResource(R.string.privacy_toggle))
-        Privacy(session, os)
     }
 }
 
@@ -1807,6 +1814,8 @@ private fun VirtualDisplaySection(session: RemoteSession) {
         }
     }
 
+    val privacy by session.privacyState.collectAsState()
+    val required = s.active && privacy?.active == true
     val hint = when (s) {
         VirtualDisplayState.UNAVAILABLE -> stringResource(R.string.virtual_unavailable)
         VirtualDisplayState.STARTING -> stringResource(R.string.virtual_starting)
@@ -1822,13 +1831,13 @@ private fun VirtualDisplaySection(session: RemoteSession) {
     ListItem(
         headlineContent = { Text(stringResource(R.string.virtual_toggle)) },
         supportingContent = {
-            Text(hint, color = if (s == VirtualDisplayState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)
+            Text(if (required) hint + "\n" + stringResource(R.string.privacy_required) else hint, color = if (s == VirtualDisplayState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)
         },
-        trailingContent = { Switch(checked = s.active, onCheckedChange = { session.setVirtualDisplay(it) }, enabled = s.usable) },
+        trailingContent = { Switch(checked = s.active, onCheckedChange = { session.setVirtualDisplay(it) }, enabled = s.usable && !required) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = s.usable) { session.setVirtualDisplay(!s.active) }
+            .clickable(enabled = s.usable && !required) { session.setVirtualDisplay(!s.active) }
             .padding(horizontal = 8.dp),
     )
 
@@ -1981,11 +1990,11 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
         supportingContent = {
             Text(hint, color = if (s == PrivacyState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)
         },
-        trailingContent = { Switch(checked = s.active, onCheckedChange = session::setPrivacy, enabled = usable) },
+        trailingContent = { Switch(checked = s.confirmed, onCheckedChange = session::setPrivacy, enabled = usable && s != PrivacyState.STARTING) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = usable) { session.setPrivacy(!s.active) }
+            .clickable(enabled = usable && s != PrivacyState.STARTING) { session.setPrivacy(!s.confirmed) }
             .padding(horizontal = 8.dp),
     )
     val auto by session.privacyOnConnect.collectAsState()

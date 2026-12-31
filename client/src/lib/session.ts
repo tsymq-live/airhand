@@ -307,7 +307,8 @@ export class RemoteSession implements GamepadTarget {
 
   // A capability arriving mid-stroke must never turn local ink into remote input.
   get localAnnotation() {
-    return this.annotating ? this.localInk : this.privacyWanted || !this.annotationGeneration;
+    return this.annotating ? this.localInk : this.privacyWanted || !this.annotationGeneration ||
+      this.virtualDisplayWanted || this.virtualDisplayState === "on" || this.virtualDisplayState === "starting";
   }
   hostMute: boolean | null = null;
   hostMuteFailed = false;
@@ -319,6 +320,22 @@ export class RemoteSession implements GamepadTarget {
   micEnabled = false;
   micError: MicError | null = null;
   privacyState: PrivacyState | null = null;
+  private privacyTimer?: ReturnType<typeof setTimeout>;
+
+  private watchPrivacy() {
+    clearTimeout(this.privacyTimer);
+    const expected = this.privacyState;
+    const sid = this.sid;
+    if (expected !== "starting" && !(expected === null && this.privacyWanted && sid !== null)) return;
+    this.privacyTimer = setTimeout(() => {
+      if (this.disposed || this.sid !== sid || this.privacyState !== expected) return;
+      this.privacyState = "failed";
+      this.privacyDetail = "confirmation_timeout";
+      this.privacyWarning = true;
+      this.privacyWanted = false;
+      this.emit();
+    }, 15000);
+  }
   privacyDetail: string | null = null;
   /** 自动开启可能失败，此时用户没有打开防窥菜单。单独提示，不覆盖其他问题。 */
   privacyWarning = false;
@@ -365,8 +382,7 @@ export class RemoteSession implements GamepadTarget {
   swapCtrlCommand = false;
   onInputSettingsChange: ((s: RemoteSession) => void) | null = null;
   onPrefsChange: ((s: RemoteSession) => void) | null = null;
-  private defaultShortcut = true;
-  shortcutMode: ShortcutMode = OS === "mac" ? "local" : "fullscreen";
+  shortcutMode: ShortcutMode = "focus";
   mainImmersive = false;
   fullscreenPending = false;
 
@@ -396,6 +412,8 @@ export class RemoteSession implements GamepadTarget {
   private readonly attempt = new ConnectionAttempt();
   private disposed = false;
   private retryTimer: number | undefined;
+  // Failures constrain automatic fallback only, never the advertised capabilities.
+  private readonly codecFailures = new Set<Codec>();
   private codecWatchTimer: ReturnType<typeof setTimeout> | undefined;
   private codecWatchTarget: Codec | null = null;
   private codecFallbackTimer: ReturnType<typeof setTimeout> | undefined;
@@ -471,8 +489,6 @@ export class RemoteSession implements GamepadTarget {
     }
     const p = saved?.prefs;
     const defaults = { ...readDefaults(), ...readDefaults(code) };
-    this.defaultShortcut = defaults.shortcut === undefined;
-    this.shortcutMode = defaults.shortcut ?? this.shortcutMode;
     this.fullscreenPending = !this.application && !this.tool && !extra?.forceVirtualDisplay && defaults.fullscreen === true;
     this.privacyPref = p?.privacy ?? false;
     this.autoHostMute = p?.autoHostMute === true;
@@ -836,6 +852,7 @@ export class RemoteSession implements GamepadTarget {
     this.micDetail = null;
     this.micOn = false;
     this.privacyState = null;
+    clearTimeout(this.privacyTimer);
     this.privacyDetail = null;
     this.privacyWarning = false;
     this.virtualDisplayState = null;
@@ -901,6 +918,7 @@ export class RemoteSession implements GamepadTarget {
     this.pairing = null;
     this.connectedOnce = true;
     this.sid = info.sid;
+    this.watchPrivacy();
     this.hostName = info.hostName;
     this.hostOs = info.hostOs;
     this.guestThrottled = Boolean(info.guestThrottled);
@@ -1034,6 +1052,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   dispose() {
+    clearTimeout(this.privacyTimer);
     if (this.disposed) return;
     this.stopUsbVideo();
     this.disposed = true;
@@ -1069,9 +1088,6 @@ export class RemoteSession implements GamepadTarget {
         this.hostName = ev.hostname;
         this.hostOs = ev.os;
         this.hostPlatform = ev.platform;
-        if (OS === "win" && this.defaultShortcut) {
-          this.shortcutMode = ev.platform === "mac" ? "focus" : "fullscreen";
-        }
         if (!this.application && (ev.platform === "android" || ev.platform === "ios") && this.input.mode !== "auto") {
           for (const input of this.inputs) input.setMode("auto", false);
           this.pushSettings();
@@ -1081,6 +1097,7 @@ export class RemoteSession implements GamepadTarget {
         this.hostVersion = ev.version;
         this.maxStreams = Math.max(1, ev.maxStreams ?? 1);
         if (!this.application) this.setShown(ev.displays, ev.current, ev.shown);
+        this.codecFailures.clear();
         this.hostCodecs = ev.codecs;
         this.fitCodec();
         if (this.settings.codec === "riv" || this.settings.codec === "av1High") this.pushSettings();
@@ -1132,7 +1149,7 @@ export class RemoteSession implements GamepadTarget {
       case "annotation":
         if (this.application || this.viewOnly) return;
         this.annotationGeneration = ev.generation;
-        if (!ev.generation) this.setAnnotating(false);
+        if (!ev.generation && !this.localInk) this.setAnnotating(false);
         break;
       case "hostMute": {
         if (locked) return;
@@ -1167,15 +1184,21 @@ export class RemoteSession implements GamepadTarget {
         if (locked) return;
         const requested = this.privacyState === null && this.privacyWanted;
         this.privacyState = ev.state;
+        this.watchPrivacy();
         this.privacyDetail = ev.detail;
         this.privacyWanted = ev.state === "on" || ev.state === "screenOnly" || ev.state === "starting";
         this.privacyWarning = (requested && !this.privacyWanted) || ev.state === "screenOnly"
           || ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
-        if (this.privacyWanted) this.setAnnotating(false);
+        if (this.privacyWanted && !this.localInk) this.setAnnotating(false);
         break;
       }
       case "virtualDisplay": {
         if (locked) return;
+        if (this.annotating && !this.localInk && (ev.state === "starting" || ev.state === "on")) {
+          this.setAnnotating(false);
+          this.virtualDisplayWanted = true;
+          this.setAnnotating(true);
+        }
         const wasActive = this.virtualDisplayState === "on" || this.virtualDisplayState === "starting";
         this.virtualDisplayState = ev.state;
         this.virtualDisplayIndex = ev.display ?? null;
@@ -1186,7 +1209,6 @@ export class RemoteSession implements GamepadTarget {
           this.virtualDisplayWanted = true;
         } else if (ev.state === "unavailable" || ev.state === "failed" || (wasActive && ev.state === "off")) {
           this.virtualDisplayWanted = false;
-          if (this.privacyState === "starting") this.privacyWanted = false;
         }
         break;
       }
@@ -1284,6 +1306,7 @@ export class RemoteSession implements GamepadTarget {
         break;
       }
       case "nativeDecodeFailed":
+        if (ev.codec !== this.settings.codec || !nativeDecodeCodecs().includes(ev.codec)) break;
         console.warn(`native ${ev.codec} decoder failed: ${ev.reason}`);
         disableNativeDecoder(ev.codec);
         this.onUndecodable(ev.codec);
@@ -1374,17 +1397,23 @@ export class RemoteSession implements GamepadTarget {
     }, this.hostFallbackSettleMs ?? HOST_FALLBACK_SETTLE_MS);
   }
 
+  private fallbackCodec(codec: Codec) {
+    this.codecFailures.add(codec);
+    const choices = this.hostCodecs.filter(c => !this.codecFailures.has(c));
+    return bestCodec(store.get().decoders, choices);
+  }
+
   private onHostCodecFailed(codec: Codec) {
     this.clearCodecWatch();
     if (codec === "h264" || this.disposed) return;
-    this.hostCodecs = this.hostCodecs.filter((c) => c !== codec);
-    const to = bestCodec(store.get().decoders, this.hostCodecs);
+    const to = this.fallbackCodec(codec);
     console.warn(`remote host failed to encode ${codec}, switching to ${to}`);
     this.pushToast({ kind: "encoderFallback", codec: CODEC_LABEL[codec], to: CODEC_LABEL[to] });
     this.updateSettings({ ...this.settings, codec: to }, false);
   }
 
   private onUndecodable(codec: Codec, video?: Codec) {
+    if (this.disposed || codec !== this.settings.codec) return;
     if (codec === "riv" && video && this.settings.codec === "riv") {
       this.rivFailed.add(video);
       this.pushSettings();
@@ -1404,16 +1433,10 @@ export class RemoteSession implements GamepadTarget {
       this.armCodecWatch(codec);
       return;
     }
-    const decoders = store.get().decoders.filter((c) => c !== codec);
-    store.setDecoders(decoders);
-    if (this.settings.codec === codec) {
-      const to = bestCodec(decoders, this.hostCodecs);
-      console.warn(`can't decode ${codec} here, switching to ${to}`);
-      this.pushToast({ kind: "codecFallback", codec: CODEC_LABEL[codec], to: CODEC_LABEL[to] });
-      this.updateSettings({ ...this.settings, codec: to }, false);
-    } else {
-      console.warn(`can't decode ${codec} here`);
-    }
+    const to = this.fallbackCodec(codec);
+    console.warn(`can't decode ${codec} here, switching to ${to}`);
+    this.pushToast({ kind: "codecFallback", codec: CODEC_LABEL[codec], to: CODEC_LABEL[to] });
+    this.updateSettings({ ...this.settings, codec: to }, false);
   }
 
   private onCursor(pkt: Uint8Array) {
@@ -2077,6 +2100,7 @@ export class RemoteSession implements GamepadTarget {
     if (this.sid === null || this.privacyState === null) return;
     this.command({ cmd: "privacy", sid: this.sid, on });
     this.privacyState = on ? "starting" : "off";
+    this.watchPrivacy();
     this.privacyDetail = null;
     this.privacyWarning = false;
   }
@@ -2141,6 +2165,7 @@ export class RemoteSession implements GamepadTarget {
   setVirtualDisplay(on: boolean, width?: number, height?: number) {
     if (this.viewOnly || this.application) return;
     if (on && this.virtualDisplayState === "unavailable") return;
+    if (!on && (this.privacyWanted || this.privacyState === "starting" || this.privacyState === "on" || this.privacyState === "screenOnly")) return;
     let resChanged = false;
     if (width !== undefined && height !== undefined) {
       const res = clampVirtualRes(width, height);
@@ -2148,16 +2173,10 @@ export class RemoteSession implements GamepadTarget {
       this.virtualWidth = res.width;
       this.virtualHeight = res.height;
     }
-    const privWasOn = this.privacyWanted || this.privacyState === "on" || this.privacyState === "screenOnly" || this.privacyState === "starting";
-    const changed = this.virtualDisplayPref !== on || this.virtualDisplayWanted !== on || resChanged || (!on && privWasOn);
+    const changed = this.virtualDisplayPref !== on || this.virtualDisplayWanted !== on || resChanged;
     this.virtualDisplayPref = on;
     this.virtualDisplayWanted = on;
     this.virtualDisplayTouched = true;
-    if (!on && privWasOn) {
-      this.privacyPref = false;
-      this.privacyWanted = false;
-      this.sendPrivacy(false);
-    }
     this.sendVirtualDisplay(on);
     if (changed) this.markPrefsChanged();
     this.emit();
@@ -2327,6 +2346,12 @@ export class RemoteSession implements GamepadTarget {
 
   updateSettings(s: QualitySettings, fromUser = true) {
     const prevCodec = this.settings.codec;
+    if (fromUser && s.codec !== prevCodec) {
+      this.codecFailures.clear();
+      if (this.sid !== null && enableNativeDecoder(s.codec, true)) {
+        this.command({ cmd: "nativeDecode", sid: this.sid, codecs: nativeDecodeCodecs() });
+      }
+    }
     this.settings = s;
     this.updateNative();
     this.pushSettings();
@@ -2830,7 +2855,6 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setShortcutMode(mode: ShortcutMode) {
-    this.defaultShortcut = false;
     if (this.shortcutMode === mode) return;
     this.shortcutMode = mode;
     this.emit();
