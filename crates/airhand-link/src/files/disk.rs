@@ -54,7 +54,43 @@ impl State {
     }
 }
 
+#[cfg(feature = "console")]
+pub(crate) struct ForwardFile {
+    pub(crate) source: RemoteOffer,
+    pub(crate) entry: FileEntry,
+}
+
+#[cfg(feature = "console")]
+impl Provider for ForwardFile {
+    fn items(&self) -> Vec<FileEntry> { vec![self.entry.clone()] }
+    fn read_dir(&self, _: &[String]) -> Result<Vec<FileEntry>, E> { Err(E::Denied) }
+    fn open(&self, path: &[String], offset: u64) -> Result<(Box<dyn std::io::Read + Send>, FileEntry), E> {
+        if path != self.entry.path || offset > self.entry.size { return Err(E::Invalid); }
+        struct Reader(super::RemoteFile);
+        impl std::io::Read for Reader {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                self.0.read_blocking(out).map_err(|_| std::io::Error::other("source file unavailable"))
+            }
+        }
+        let mut file = self.source.open(path.to_vec(), self.entry.size, self.entry.mtime);
+        file.seek(offset);
+        Ok((Box::new(Reader(file)), self.entry.clone()))
+    }
+}
+
 impl Files {
+    #[cfg(feature = "console")]
+    pub(crate) fn prepare_forward(&self, source: &Files, clip: u32, entry: FileEntry) -> Result<u32, E> {
+        if Arc::ptr_eq(&self.0, &source.0) || clip == 0 || source.0.is_closed()
+            || !matches!(source.0.disk.mount.get(), Some((_, false)))
+            || entry.kind != FileKind::File || entry.path.len() != 1 || !valid_path(&entry.path) {
+            return Err(E::Denied);
+        }
+        self.prepare_picked(Arc::new(ForwardFile {
+            source: RemoteOffer::detached(source.0.clone(), clip), entry,
+        }))
+    }
+
     pub fn mount_disk(&self, disk: Arc<dyn Disk>, host: bool) {
         let _ = self.0.disk.mount.set((disk, host));
     }

@@ -13,7 +13,7 @@ export function AppShortcut({ s, title }: { s: RemoteSession; title: string }) {
   if (OS !== "win" || !create || !key || !title.trim()) return null;
   const label = t(result === "saved" ? "apps.saved" : result === "error" ? "apps.saveFailed" : "apps.shortcut");
   return (
-    <button type="button" className={`tb-btn icon app-shortcut ${result}`} title={label} aria-label={label}
+    <button type="button" className={`tb-btn icon app-shortcut ${result}`} data-tooltip={label} aria-label={label}
       disabled={result === "saving" || result === "saved"} onClick={async () => {
         setResult("saving");
         try {
@@ -69,7 +69,7 @@ export function ApplicationPicker({ s }: { s: RemoteSession }) {
           <ul className="app-list" role="list">
             {windows.map((w) => (
               <li key={w.id}>
-                <button className="app-select" type="button" title={w.title} disabled={loading} onClick={() => s.selectApplication(w.id, separate)}>
+                <button className="app-select" type="button" data-tooltip={w.title} disabled={loading} onClick={() => s.selectApplication(w.id, separate)}>
                   <IconAppWindow size={19} />
                   <bdi className="ellipsis">{w.title}</bdi>
                   <span className="muted small">{w.width} × {w.height}</span>

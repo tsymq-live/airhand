@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow, Window as TauriWindow } from "@tauri-apps/api/window";
 import type {
   AccountBackend,
@@ -219,6 +219,21 @@ const account: AccountBackend = {
 };
 
 const remoteWindow: RemoteWindowBridge = {
+  moved: id => emit("session-moved-" + id),
+  async move(request) {
+    const moveId = crypto.randomUUID();
+    let done!: (ok: boolean) => void;
+    const result = new Promise<boolean>(resolve => { done = resolve; });
+    const off = await listen("session-moved-" + moveId, () => done(true));
+    const timeout = setTimeout(() => done(false), 60000);
+    try {
+      await invoke("open_session_tool", { request: { ...request, moveId } });
+      return await result;
+    } finally {
+      clearTimeout(timeout);
+      off();
+    }
+  },
   createAppShortcut: (code, hostKey, title) => invoke<void>("create_app_shortcut", { code, hostKey, title }),
   open: (request) => invoke<void>(request.opts?.tool ? "open_session_tool" : "open_remote_session", { request }),
   ready: () => invoke<RemoteOpenRequest[]>("remote_window_ready"),

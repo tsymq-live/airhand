@@ -1345,6 +1345,24 @@ impl ControllerService {
         Ok(sessions.get(&sid).ok_or(Problem::NoSession)?.files.clone())
     }
 
+    #[cfg(feature = "console")]
+    pub(crate) fn forward_clipboard(&self, source: u32, sid: u32, clip: u32) -> Result<(), Problem> {
+        let copy = self.remote_files(source, clip)?;
+        if source == sid || !copy.is_current() || copy.is_image() {
+            return Err(Problem::failed("clipboard source expired"));
+        }
+        let (files, enabled) = {
+            let sessions = self.inner.sessions.lock().unwrap();
+            let allow = |id| sessions.get(&id).filter(|s| s.camera_allowed)
+                .and_then(|s| s.clipboard.clone()).filter(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+                .ok_or_else(|| Problem::failed("clipboard disabled"));
+            let enabled = [allow(source)?, allow(sid)?];
+            (sessions[&sid].files.clone(), enabled)
+        };
+        files.offer(Arc::new(crate::files::forward::ClipboardCopy { source: copy, enabled }))
+            .map(|_| ()).ok_or_else(|| Problem::failed("file offer unavailable"))
+    }
+
     pub fn offer_files(&self, sid: u32, provider: Arc<dyn Provider>) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;

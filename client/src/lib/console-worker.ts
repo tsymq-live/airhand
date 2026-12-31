@@ -126,7 +126,7 @@ class View {
       recovered: (codec) => post({ t: "recovered", id, codec }),
       resized: (w, h) => post({ t: "size", id, stream, w, h, firstSeq }),
       presented: () => {
-        if (stream === 0) this.output?.update();
+        if (stream === 0) this.output?.schedule();
       },
     });
     this.screens.set(stream, { video, keyAt: -Infinity, seen: false, firstSeq });

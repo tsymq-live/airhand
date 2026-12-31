@@ -13,18 +13,19 @@ const COLORS = { red: 0xff4254, yellow: 0xffd33d, green: 0x32da83, blue: 0x38baf
 type Color = keyof typeof COLORS;
 type Props = { s: RemoteSession; screen: HTMLElement };
 
-export function AnnotationToggle({ s, screen }: Props) {
+export function AnnotationToggle({ s, screen, onSelect }: Props & { onSelect?: () => void }) {
   const t = useT();
   if (!s.canAnnotate) return null;
   const label = t(s.localAnnotation ? "annotation.local" : "annotation.title");
   return (
-    <button type="button" className="tb-btn icon" aria-pressed={s.annotating}
-      title={label} aria-label={label}
+    <button type="button" className="tb-btn" aria-pressed={s.annotating}
+      data-tooltip={label} aria-label={label}
       onClick={() => {
+        onSelect?.();
         s.setAnnotating(!s.annotating);
         screen.focus({ preventScroll: true });
       }}>
-      <IconPencil size={17} />
+      <IconPencil size={17} /><span>{onSelect ? t(s.localAnnotation ? "session.localPen" : "session.pen") : label}</span>
     </button>
   );
 }
@@ -65,7 +66,7 @@ export function AnnotationPanel({ s, screen }: Props) {
             const label = t(`annotation.${name}`);
             return (
               <button key={name} type="button" className="tb-btn icon" aria-pressed={tool === name}
-                aria-label={label} title={label} onClick={() => setTool(name)}>
+                aria-label={label} data-tooltip={label} onClick={() => setTool(name)}>
                 <Icon />
               </button>
             );
@@ -75,24 +76,24 @@ export function AnnotationPanel({ s, screen }: Props) {
         <div role="group" aria-label={t("annotation.color")}>
           {(Object.keys(COLORS) as Color[]).map((name) => (
             <button key={name} type="button" className="tb-btn icon" aria-pressed={color === name}
-              aria-label={t(`annotation.${name}`)} title={t(`annotation.${name}`)} onClick={() => setColor(name)}>
+              aria-label={t(`annotation.${name}`)} data-tooltip={t(`annotation.${name}`)} onClick={() => setColor(name)}>
               <span className="ink-color" style={{ background: `#${COLORS[name].toString(16)}` }} />
             </button>
           ))}
           <button type="button" className="tb-btn icon" aria-pressed={thick} aria-label={t("annotation.thick")}
-            title={t("annotation.thick")} onClick={() => setThick(!thick)}>
+            data-tooltip={t("annotation.thick")} onClick={() => setThick(!thick)}>
             <IconLine strokeWidth={5} />
           </button>
         </div>
         {separator}
         <div role="group" aria-label={t("annotation.edit")}>
-          <button type="button" className="tb-btn icon" aria-label={t("annotation.undo")} title={t("annotation.undo")}
+          <button type="button" className="tb-btn icon" aria-label={t("annotation.undo")} data-tooltip={t("annotation.undo")}
             aria-keyshortcuts="Control+Z Meta+Z" onClick={() => edit("undo")}><IconUndo /></button>
-          <button type="button" className="tb-btn icon" aria-label={t("annotation.clear")} title={t("annotation.clear")}
+          <button type="button" className="tb-btn icon" aria-label={t("annotation.clear")} data-tooltip={t("annotation.clear")}
             onClick={() => edit("clear")}><IconTrash /></button>
-          <button type="button" className="tb-btn icon" aria-label={move} title={move}
+          <button type="button" className="tb-btn icon" aria-label={move} data-tooltip={move}
             onClick={() => setTop(!top)}><IconToolbar edge={top ? "bottom" : "top"} /></button>
-          <button type="button" className="tb-btn" title={t("annotation.exitHint")} onClick={exit}>
+          <button type="button" className="tb-btn" data-tooltip={t("annotation.exitHint")} onClick={exit}>
             <IconClose size={16} />{t("annotation.exit")}
           </button>
         </div>

@@ -229,6 +229,8 @@ pub enum Call {
         opts: ConnectOptions,
     },
     Ping,
+    ForwardClipboard { source: u32, sid: u32, clip: u32 },
+    PrepareForward { sid: u32, source: u32, clip: u32, entry: FileEntry },
     PreparePicked { sid: u32, entry: FileEntry },
     Disk { sid: u32, remote: bool, action: airhand_proto::files::DiskOp },
     OfferFiles {
@@ -1167,6 +1169,14 @@ impl Console {
                 return;
             }
             Call::Ping => Ok(Value::Null),
+            Call::ForwardClipboard { source, sid, clip } =>
+                self.svc.forward_clipboard(source, sid, clip).map(|_| Value::Null),
+            Call::PrepareForward { sid, source, clip, entry } => {
+                self.svc.session_files(source).and_then(|src| {
+                    self.svc.session_files(sid).and_then(|dst| dst.prepare_forward(&src, clip, entry)
+                        .map(Value::from).map_err(|_| Problem::failed("file transfer unavailable")))
+                })
+            }
             Call::PreparePicked { sid, entry } => {
                 if entry.kind != FileKind::File || entry.path.len() != 1 || !airhand_proto::files::valid_name(entry.name()) {
                     return self.out.reply(req.id, Err(Problem::failed("invalid file")));

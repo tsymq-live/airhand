@@ -299,7 +299,9 @@ struct QualityPage: View {
             Section {
                 ForEach(Preset.allCases) { p in
                     Button {
-                        session.setQuality(p.quality(session.quality.codec))
+                        var q = p.quality(session.quality.codec)
+                        q.resolutionOverride = session.quality.resolutionOverride
+                        session.setQuality(q)
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -311,6 +313,17 @@ struct QualityPage: View {
                         }
                     }
                 }
+            }
+            Picker(L.zh ? "分辨率" : "Resolution", selection: Binding<Int>(
+                get: { session.quality.resolutionOverride ?? (session.quality.maxShort == 0 ? 0 : -1) },
+                set: { value in
+                    var q = session.quality
+                    q.resolutionOverride = value
+                    session.setQuality(q)
+                })) {
+                Text(L.zh ? "自动" : "Auto").tag(-1)
+                Text(L.zh ? "原始" : "Native").tag(0)
+                ForEach([540, 720, 1080, 1440, 2160], id: \.self) { n in Text("\(n)p").tag(n) }
             }
             Section(L.t("codec")) {
                 let usable = session.usableCodecs

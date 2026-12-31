@@ -66,7 +66,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
       {!appLocked && !p.root.classList.contains("seamless") && (
         <SessionToolbar fullscreen={floating} popout>
           <span className={`dot ${s.state}`} />
-          <span className="popout-title ellipsis" title={title}>{title}</span>
+          <span className="popout-title ellipsis" data-tooltip={title}>{title}</span>
           <span className="popout-stats">
             {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
           </span>
@@ -75,7 +75,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen)} />
           <button
             className="tb-btn"
-            title={t("session.popIn")}
+            data-tooltip={t("session.popIn")}
             onClick={() => {
               s.dockDisplay(display);
               window.focus();

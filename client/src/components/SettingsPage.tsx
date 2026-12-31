@@ -1,3 +1,4 @@
+import { ConnectionDefaults } from "./ConnectionDefaults";
 import { LocalTerminals } from "./LocalTerminals";
 import { Wallpaper } from "./Wallpaper";
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
@@ -250,6 +251,7 @@ function GeneralSettingsTab() {
               {ENHANCE_LEVELS.map((l) => <button key={l} type="button" className={enhance === l ? "active" : ""} onClick={() => store.setEnhance(l)}>{t(`quality.enhance.${l}`)}</button>)}
             </div>
           </div>
+          <ConnectionDefaults />
           <SwitchRow id={remoteSoundId} label={t("sound.default")} hint={t("sound.defaultHint")} checked={playRemoteSound} onChange={(v) => store.setPlayRemoteSound(v)} />
           <SwitchRow id={systemCursorId} label={t("mouse.systemCursor")} checked={systemCursor} onChange={(v) => store.setSystemCursor(v)} />
           <SwitchRow id={softwareCursorId} label={t("mouse.softwareCursor")} hint={t("mouse.softwareCursor.hint")} disabled={systemCursor} checked={softwareCursor && !systemCursor} onChange={(v) => store.setSoftwareCursor(v)} />
@@ -629,7 +631,7 @@ function KeyboardSettingsTab() {
                   <option value="local">{t("settings.keyboard.actionLocal")}</option>
                 </select>
                 <input type="checkbox" className="switch" checked={rule.enabled} disabled={busy} onChange={(e) => void save({ ...kb, customHotkeys: kb.customHotkeys.map((r) => r.id === rule.id ? { ...r, enabled: e.target.checked } : r) })} />
-                <button type="button" className="icon-btn" title={t("common.delete")} aria-label={t("common.delete")} disabled={busy} onClick={() => void save({ ...kb, customHotkeys: kb.customHotkeys.filter((r) => r.id !== rule.id) })}><IconTrash size={15} /></button>
+                <button type="button" className="icon-btn" data-tooltip={t("common.delete")} aria-label={t("common.delete")} disabled={busy} onClick={() => void save({ ...kb, customHotkeys: kb.customHotkeys.filter((r) => r.id !== rule.id) })}><IconTrash size={15} /></button>
               </span>
             </div>
           ))}

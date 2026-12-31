@@ -1,4 +1,5 @@
-import { FileTypeIcon, fileExtension } from "./FileTypeIcon";
+import { FolderPicker } from "./FolderPicker";
+import { FileTypeIcon, fileExtension, isShortcutFolder } from "./FileTypeIcon";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type FileEntry, type FileError } from "../lib/api";
 import { ActionConfirm } from "./ActionConfirm";
@@ -19,6 +20,10 @@ import {
 } from "./Icons";
 import "./FileWorkspace.css";
 
+type Selection = { sid: number; title: string; path: string[]; chosen: FileEntry[]; source: null; expires: number };
+let copied: Selection | null = null;
+const copyChanged = new EventTarget();
+
 type Source = LocalFiles | null;
 const size = (n: number) => {
   const i = Math.min(4, Math.floor(Math.log(Math.max(1, n)) / Math.log(1024)));
@@ -32,6 +37,7 @@ const date = (ms: number | null) => {
 function usePane(source: Source, sid: number | null, remote: boolean) {
   const [path, setPath] = useState<string[]>([]);
   const [history, setHistory] = useState<string[][]>([]);
+  const [folders, setFolders] = useState<string[]>([]);
   const [rows, setRows] = useState<FileEntry[]>([]);
   const [selected, select] = useState(new Set<string>());
   const [error, setError] = useState("");
@@ -43,6 +49,7 @@ function usePane(source: Source, sid: number | null, remote: boolean) {
       current.current = source;
       setPath([]);
       setHistory([]);
+      setFolders([]);
     }
   }, [source]);
   useEffect(() => {
@@ -59,7 +66,11 @@ function usePane(source: Source, sid: number | null, remote: boolean) {
     void read()
       .then((list) => {
         if (stale) return;
-        setRows(list.filter((e) => e.kind !== "link" && e.path.length === 1 && validName(e.path[0])));
+        const entries = list.filter(e => e.kind !== "link" && e.path.length === 1 && validName(e.path[0]));
+        setRows(entries);
+        if (!path.length) setFolders(entries.filter(e=>e.kind==="dir").map(e=>e.path[0])
+          .filter(name=>!name.startsWith("."))
+          .sort((a,b)=>Number(isShortcutFolder(b))-Number(isShortcutFolder(a)) || a.localeCompare(b, undefined, {numeric:true})));
       })
       .catch((e) => {
         if (!stale)
@@ -89,7 +100,7 @@ function usePane(source: Source, sid: number | null, remote: boolean) {
     setHistory(history.slice(0, -1));
   };
   return {
-    rows,
+    rows, folders,
     source,
     remote,
     path,
@@ -131,28 +142,17 @@ function Pane({
   return (
     <section className="fw-pane" aria-label={root}>
       <div className="fw-nav">
-        <button title={t("transfer.back")} disabled={!p.canBack} onClick={p.back}>
+        <button aria-label={t("transfer.back")} data-tooltip={t("transfer.back")} disabled={!p.canBack} onClick={p.back}>
           <IconArrowLeft />
         </button>
-        <button title={t("transfer.up")} disabled={!p.path.length} onClick={() => p.go(p.path.slice(0, -1))}>
+        <button aria-label={t("transfer.up")} data-tooltip={t("transfer.up")} disabled={!p.path.length} onClick={() => p.go(p.path.slice(0, -1))}>
           <IconArrowLeft style={{ transform: "rotate(90deg)" }} />
         </button>
-        <button title={t("transfer.reload")} disabled={p.loading} onClick={p.refresh}>
+        <button aria-label={t("transfer.reload")} data-tooltip={t("transfer.reload")} disabled={p.loading} onClick={p.refresh}>
           <IconRefresh />
         </button>
         {actions}
-        <select
-          aria-label={root}
-          value={p.path.length}
-          onChange={(e) => p.go(p.path.slice(0, Number(e.target.value)))}
-        >
-          {[root, ...p.path].map((part, i) => (
-            <option key={i} value={i}>
-              {i ? " / " : ""}
-              {part}
-            </option>
-          ))}
-        </select>
+        <FolderPicker root={root} path={p.path} folders={p.folders} go={p.go} />
       </div>
       <div className="fw-grid fw-heading">
         <input
@@ -206,7 +206,7 @@ function Pane({
               <div key={name} className={"fw-grid fw-row" + (checked ? " checked" : "")}>
                 <input type="checkbox" aria-label={name} checked={checked} onChange={toggle} />
                 <button
-                  title={dir ? t("transfer.view") + " · " + name : name}
+                  data-tooltip={dir ? t("transfer.view") + " · " + name : name}
                   onClick={dir ? () => p.go([...p.path, name]) : toggle}
                 >
                   <FileTypeIcon name={name} folder={dir} />
@@ -306,7 +306,7 @@ export function FileWorkspace({ s, title }: { s: RemoteSession; title: string })
       <>
         {!pane.source && (
           <button
-            title={t("transfer.mkdir")}
+            aria-label={t("transfer.mkdir")} data-tooltip={t("transfer.mkdir")}
             disabled={busy || pane.loading || !!pane.error}
             onClick={() => confirm(t("transfer.mkdir"), location, (name) => void edit(name), true)}
           >
@@ -315,21 +315,21 @@ export function FileWorkspace({ s, title }: { s: RemoteSession; title: string })
         )}
         {!pane.remote && (
           <>
-            <button title={t("transfer.add")} disabled={busy} onClick={() => files.current?.click()}>
+            <button aria-label={t("transfer.add")} data-tooltip={t("transfer.add")} disabled={busy} onClick={() => files.current?.click()}>
               <IconFileTransfer />
             </button>
-            <button title={t("files.chooseFolder")} disabled={busy} onClick={pickFolder}>
+            <button aria-label={t("files.chooseFolder")} data-tooltip={t("files.chooseFolder")} disabled={busy} onClick={pickFolder}>
               <IconFolder />
             </button>
             {local && (
-              <button title={t("transfer.home")} disabled={busy} onClick={() => setLocal(null)}>
+              <button aria-label={t("transfer.home")} data-tooltip={t("transfer.home")} disabled={busy} onClick={() => setLocal(null)}>
                 <IconMonitor />
               </button>
             )}
           </>
         )}
         <button
-          title={t(pane.source ? "transfer.remove" : "common.delete")}
+          aria-label={t(pane.source ? "transfer.remove" : "common.delete")} data-tooltip={t(pane.source ? "transfer.remove" : "common.delete")}
           disabled={busy || !pane.chosen.length || (!!pane.source && !!pane.path.length)}
           onClick={() =>
             pane.source
@@ -358,8 +358,41 @@ export function FileWorkspace({ s, title }: { s: RemoteSession; title: string })
     folder.current?.setAttribute("webkitdirectory", "");
     folder.current?.click();
   };
-  const transfer = async (inbound: boolean) => {
-    const pane = inbound ? right : left;
+  const [selection, setSelection] = useState(copied);
+  useEffect(() => {
+    const update = () => setSelection(copied);
+    const channel = new BroadcastChannel("airhand-file-selection");
+    channel.onmessage = e => {
+      if (e.data === "request") {
+        if (copied && copied.sid === s.sid && copied.expires > Date.now()) channel.postMessage(copied);
+      } else if (e.data?.expires > Date.now() && (!copied || e.data.expires >= copied.expires)) {
+        copied = e.data;
+        update();
+      }
+    };
+    channel.postMessage("request");
+    copyChanged.addEventListener("change", update);
+    return () => { channel.close(); copyChanged.removeEventListener("change", update); };
+  }, [s.sid]);
+  useEffect(() => {
+    if (!selection) return;
+    const timer = setTimeout(() => {
+      if (copied === selection) copied = null;
+      setSelection(null);
+    }, Math.max(0, selection.expires - Date.now()));
+    return () => clearTimeout(timer);
+  }, [selection]);
+  const copyRemote = () => {
+    if (s.sid === null || unavailable || !right.chosen.length) return;
+    copied = { sid:s.sid, path:right.path, title, chosen:right.chosen, source:null, expires:Date.now()+120000 };
+    copyChanged.dispatchEvent(new Event("change"));
+    const channel = new BroadcastChannel("airhand-file-selection");
+    channel.postMessage(copied);
+    channel.close();
+  };
+  const transfer = async (inbound: boolean, forward?: Selection) => {
+    if (forward && (forward.expires <= Date.now() || forward.sid === s.sid)) return;
+    const pane = forward ?? (inbound ? right : left);
     const sid = s.sid;
     const destination = inbound ? left : right;
     if (unavailable || !pane.chosen.length || sid === null || destination.source || control.current) return;
@@ -374,7 +407,7 @@ export function FileWorkspace({ s, title }: { s: RemoteSession; title: string })
       folder: pane.chosen[0].kind === "dir",
       count: names.length,
       total: pane.chosen.some((e) => e.kind === "dir") ? null : pane.chosen.reduce((n, e) => n + e.size, 0),
-      from: [inbound ? title : computer, ...pane.path].join("/"),
+      from: [forward?.title ?? (inbound ? title : computer), ...pane.path].join("/"),
       to: [inbound ? computer : title, ...destination.path].join("/"),
     };
     setTasks((list) => [job, ...list.slice(0, 99)]);
@@ -382,7 +415,7 @@ export function FileWorkspace({ s, title }: { s: RemoteSession; title: string })
     control.current = token;
     try {
       await token.run(sid, inbound, pane.path, destination.path, pane.chosen, pane.source, (done, total) =>
-        update(id, { done, total }),
+        update(id, { done, total }), forward?.sid,
       );
       update(id, { status: "done" });
     } catch (e) {
@@ -415,8 +448,8 @@ export function FileWorkspace({ s, title }: { s: RemoteSession; title: string })
     >
       <header className="fw-top">
         <div>
-          <strong title={computer}>{computer}</strong>
-          <small>{t("transfer.local")}</small>
+          <strong data-tooltip={computer}>{computer}</strong>
+          {computer !== t("transfer.local") && <small>{t("transfer.local")}</small>}
         </div>
         <button disabled={unavailable || !left.chosen.length} onClick={() => void transfer(false)}>
           {t("files.sendNow")}
@@ -427,8 +460,11 @@ export function FileWorkspace({ s, title }: { s: RemoteSession; title: string })
           {t("files.sendNow")}
         </button>
         <div>
-          <small>{t("transfer.remote")}</small>
-          <strong title={title}>{title}</strong>
+          <button disabled={unavailable || !right.chosen.length} onClick={copyRemote}>复制到其他设备</button>
+          {selection && selection.sid !== s.sid && <button disabled={unavailable} data-tooltip={selection.title}
+            onClick={() => confirm("粘贴到当前目录", selection.title + " → " + [title, ...right.path].join("/") + " · " + selection.chosen.length + " 项", () => void transfer(false, selection))}>粘贴</button>}
+          <small>{selection && selection.sid === s.sid ? "已复制" : t("transfer.remote")}</small>
+          <strong data-tooltip={title}>{title}</strong>
         </div>
       </header>
       <input
@@ -484,12 +520,12 @@ export function FileWorkspace({ s, title }: { s: RemoteSession; title: string })
           {!tasks.length && <div className="fw-empty">{t("transfer.idle")}</div>}
           {tasks.map((x) => (
             <div className="fw-job" key={x.id}>
-              <span className="fw-task-name" title={x.name}>
+              <span className="fw-task-name" data-tooltip={x.name}>
                 <FileTypeIcon name={x.name} folder={x.folder} size={16} />
                 <span>{x.name}</span>
                 {x.count > 1 && <small>+{x.count - 1}</small>}
               </span>
-              <span title={x.error ? t(`fileError.${x.error}`) : undefined} className={x.status}>
+              <span data-tooltip={x.error ? t(`fileError.${x.error}`) : undefined} className={x.status}>
                 {x.error === "changed"
                   ? t("transfer.conflict")
                   : x.error
@@ -502,7 +538,7 @@ export function FileWorkspace({ s, title }: { s: RemoteSession; title: string })
                 {x === active && !!x.total && " " + Math.floor((x.done * 100) / x.total) + "%"}
               </span>
               <span>{x.total === null ? "—" : size(x.total)}</span>
-              <span title={x.from + " → " + x.to}>
+              <span data-tooltip={x.from + " → " + x.to}>
                 {x.from} → {x.to}
               </span>
               <div>

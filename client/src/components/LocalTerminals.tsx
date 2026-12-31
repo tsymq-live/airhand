@@ -73,12 +73,14 @@ function LocalViewer({ close }: { close: () => void }) {
   return <dialog ref={dialog} className="local-terms" onClose={close} aria-label={t("terminal.local")}>
     <header>
       <strong>{t("terminal.readOnly")}</strong>
-      {!!list?.length && <select aria-label={t("terminal.local")} className="settings-select" value={number ?? ""}
-        onChange={e => select(Number(e.target.value))}>
-        {list.map(([id, attached]) => <option key={id} value={id}>#{id}{attached ? "" : " · " + t("common.disconnected")}</option>)}
-      </select>}
       <button type="button" className="chip-btn" onClick={close}>{t("session.close")}</button>
     </header>
+    {!!list?.length && <nav aria-label={t("terminal.local")} style={{display:"flex",gap:6,overflowX:"auto",flexShrink:0,paddingBlock:6}}>
+      {list.map(([id, attached]) => <button key={id} type="button" aria-pressed={id===number}
+        className={"chip-btn" + (id===number?" accent":"")} onClick={()=>select(id)}>
+        <span style={{color:attached?"#12b981":"#999"}}>●</span> #{id}{attached ? "" : " · " + t("common.disconnected")}
+      </button>)}
+    </nav>}
     {failed ? <p role="alert">{t("terminal.readFailed")}</p> : !list?.length &&
       <p>{t(list ? "terminal.empty" : "common.loading")}</p>}
     <div className="local-term-output" ref={output} hidden={number === null} />

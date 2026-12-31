@@ -204,8 +204,9 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
 
         Column(Modifier.align(Alignment.TopCenter).padding(top = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             if (guestThrottled && phase == RemoteSession.Phase.Live) {
-                Text(
-                    stringResource(R.string.guest_throttled_banner),
+                val seconds = noticeSeconds()
+                if (seconds > 0) Text(
+                    stringResource(R.string.guest_throttled_banner) + "  ·  ${seconds}s",
                     color = Color.White,
                     fontSize = 16.sp,
                     modifier = Modifier
@@ -216,8 +217,10 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
                 )
             }
             notices.values.mapNotNull { Messages.forViewer(it) }.forEach { n ->
-                Text(
-                    Messages.notice(ctx, n, os),
+                val message = Messages.notice(ctx, n, os)
+                val seconds = androidx.compose.runtime.key(message) { noticeSeconds() }
+                if (seconds > 0) Text(
+                    "$message  ·  ${seconds}s",
                     color = Color.White,
                     fontSize = 16.sp,
                     modifier = Modifier
@@ -418,10 +421,20 @@ private fun TvMenu(
                 q = q,
                 preferred = Codec.fromWire(prefCodec),
                 available = if (hello != null) session.usableCodecs() else emptyList(),
-                onQuality = session::setQuality,
+                onQuality = { session.setQuality(it.copy(resolution = q.resolution)) },
                 onCodec = session::setCodec,
                 onDismiss = { showQuality = false },
             )
+        }
+        val caps = listOf(-1, 0, 540, 720, 1080, 1440, 2160)
+        val cap = q.resolution ?: if (q.maxShort == 0) 0 else -1
+        val capLabel = when (cap) {
+            -1 -> stringResource(R.string.quality_auto)
+            0 -> stringResource(R.string.quality_native)
+            else -> "${cap}p"
+        }
+        TvMenuItem(Icons.Outlined.AspectRatio, stringResource(R.string.hud_resolution), capLabel) {
+            session.setQuality(q.copy(resolution = caps[(caps.indexOf(cap) + 1) % caps.size]))
         }
         val curScale by session.tvScale.collectAsState()
         TvMenuItem(Icons.Outlined.AspectRatio, stringResource(R.string.tv_scale), scaleName(curScale)) {
@@ -511,4 +524,16 @@ fun TvMenuItem(
         Text(title, color = fg, fontSize = 20.sp, modifier = Modifier.weight(1f))
         value?.let { Text(it, color = fg.copy(alpha = 0.7f), fontSize = 18.sp) }
     }
+}
+
+@Composable
+internal fun noticeSeconds(): Int {
+    var seconds by remember { mutableStateOf(8) }
+    LaunchedEffect(Unit) {
+        repeat(8) {
+            kotlinx.coroutines.delay(1000)
+            seconds--
+        }
+    }
+    return seconds
 }

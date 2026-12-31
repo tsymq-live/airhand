@@ -472,6 +472,8 @@ export interface DiskReply {entries:FileEntry[];clip:number;bytes:number;finishe
 
 export interface Backend {
   disk(sid:number,remote:boolean,action:DiskOp):Promise<DiskReply>;
+  forwardClipboard(source:number,sid:number,clip:number):Promise<void>;
+  prepareForward(sid:number,source:number,clip:number,entry:FileEntry):Promise<number>;
   preparePicked(sid:number,files:LocalFiles):Promise<number>;
   readonly kind: "desktop" | "web";
   appInfo(): Promise<AppInfo>;
@@ -1168,6 +1170,7 @@ export interface AccountBackend {
 export type MainNavTab = "devices" | "assist" | "support" | "settings";
 
 export interface RemoteOpenRequest {
+  moveId?: string;
   kind: "desktop" | "terminal";
   code: string;
   settings?: QualitySettings;
@@ -1178,6 +1181,7 @@ export interface RemoteOpenRequest {
     name?: string;
     os?: string;
     overrideQuality?: boolean;
+    playSound?: boolean;
     viewOnly?: boolean;
     application?: boolean;
     tool?: "files" | "ports";
@@ -1187,6 +1191,8 @@ export interface RemoteOpenRequest {
 
 export interface RemoteWindowBridge {
   createAppShortcut?(code: string, hostKey: string, title: string): Promise<void>;
+  move?(req: RemoteOpenRequest): Promise<boolean>;
+  moved?(id: string): Promise<void>;
   open(req: RemoteOpenRequest): Promise<void>;
   ready(): Promise<RemoteOpenRequest[]>;
   onOpen(cb: (req: RemoteOpenRequest) => void): () => void;

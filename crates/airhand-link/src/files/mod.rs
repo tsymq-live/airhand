@@ -1,4 +1,6 @@
 pub mod disk;
+#[cfg(feature = "console")]
+pub(crate) mod forward;
 mod fetch;
 mod image;
 mod local;

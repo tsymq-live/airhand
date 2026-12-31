@@ -148,10 +148,12 @@ export function NewTabView() {
     inputs.current[Math.min(i, 5)]?.focus();
   };
 
+  const [sound, setSound] = useState("");
   const buildCodeOpts = () => {
     const base = knownDevice ? rowSessionOpts(knownDevice) : undefined;
     return {
       ...base,
+      playSound: sound ? sound === "on" : undefined,
       pairing: pairingReady ? pairing : (base?.pairing ?? null),
     };
   };
@@ -367,6 +369,9 @@ export function NewTabView() {
               </div>
             )}
 
+            <label className="small muted">播放远端声音　<select value={sound} onChange={e=>setSound(e.target.value)}>
+              <option value="">跟随设备偏好</option><option value="on">本次开启</option><option value="off">本次关闭</option>
+            </select></label>
             <div className="nt-actions">
               <button
                 type="button"
@@ -383,7 +388,7 @@ export function NewTabView() {
                 type="button"
                 className="secondary-btn"
                 disabled={!ready || busy || !online}
-                title={t("connect.viewOnlyTip")}
+                data-tooltip={t("connect.viewOnlyTip")}
                 onClick={connectViewOnlyByCode}
               >
                 {busy && draft.mode === "viewOnly" ? <span className="spinner" /> : <IconEye size={18} />}
@@ -393,7 +398,7 @@ export function NewTabView() {
                 type="button"
                 className="secondary-btn"
                 disabled={!ready || busy || !online}
-                title={t("connect.applicationTip")}
+                data-tooltip={t("connect.applicationTip")}
                 onClick={connectAppByCode}
               >
                 {busy && draft.mode === "application" ? <span className="spinner" /> : <IconAppWindow size={18} />}
@@ -403,7 +408,7 @@ export function NewTabView() {
                 type="button"
                 className="secondary-btn"
                 disabled={!ready || busy || !online}
-                title={t("connect.terminalTip")}
+                data-tooltip={t("connect.terminalTip")}
                 onClick={connectTerminalByCode}
               >
                 {busy && draft.mode === "terminal" ? <span className="spinner" /> : <IconTerminal size={18} />}
@@ -428,7 +433,7 @@ export function NewTabView() {
               <button
                 type="button"
                 className="dl-refresh-btn"
-                title={t("home.refresh")}
+                data-tooltip={t("home.refresh")}
                 aria-label={t("home.refresh")}
                 onClick={() => void handleRefresh()}
               >
@@ -628,7 +633,7 @@ function QuickDeviceRow({
       role="listitem"
       className={`newtab-dev-row ${row.online === false && !session ? "is-offline" : ""} ${canConnect ? "can-connect" : ""}`}
       tabIndex={canConnect ? 0 : undefined}
-      title={rowHint}
+      data-tooltip={rowHint}
       onClick={() => {
         if (canConnect) onConnect();
       }}
@@ -645,13 +650,13 @@ function QuickDeviceRow({
 
       <div className="newtab-dev-info">
         <div className="newtab-dev-top">
-          <span className="newtab-dev-title" title={[row.hostname, row.os, row.code && fmtCode(row.code)].filter(Boolean).join(" · ")}>
+          <span className="newtab-dev-title" data-tooltip={[row.hostname, row.os, row.code && fmtCode(row.code)].filter(Boolean).join(" · ")}>
             {row.title}
           </span>
           {row.local?.unlockPin && (
             <span
               className="dl-pin-badge"
-              title={t("devices.unlockPinBadge")}
+              data-tooltip={t("devices.unlockPinBadge")}
               aria-label={t("devices.unlockPinBadge")}
             >
               <IconLock size={12} />

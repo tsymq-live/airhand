@@ -472,7 +472,7 @@ data class DevicePrefs(
         avSync?.let { put("avSync", it) }
         clipboardSync?.let { put("clipboardSync", it) }
         gamepad?.let { put("gamepad", it) }
-        quality?.let { put("quality", it.toJson()) }
+        quality?.let { put("quality", it.toJson().put("resolution", it.resolution)) }
         codec?.let { put("codec", it) }
         swapCtrlCommand?.let { put("swapCtrlCommand", it) }
         displayName?.let { put("displayName", it) }
@@ -596,7 +596,7 @@ data class DevicePrefs(
             next.avSync?.let { out.put("avSync", it) }
             next.clipboardSync?.let { out.put("clipboardSync", it) }
             next.gamepad?.let { out.put("gamepad", it) }
-            next.quality?.let { out.put("quality", it.toJson()) }
+            next.quality?.let { out.put("quality", it.toJson().put("resolution", it.resolution)) }
             next.codec?.let { out.put("codec", it) }
             next.swapCtrlCommand?.let { out.put("swapCtrlCommand", it) }
             next.displayName?.let { out.put("displayName", it) }

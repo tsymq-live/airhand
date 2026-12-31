@@ -71,6 +71,7 @@ let connectSeq = 0;
 let devicesInitPromise: Promise<void> | null = null;
 
 export interface OpenOptions {
+  playSound?: boolean;
   tool?: "files" | "ports";
   pairing?: string | null;
   hostKey?: string | null;
@@ -289,7 +290,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     effectiveSettings,
     sessionSaved,
     opts.pairing,
-    application ? { application: true } : viewOnly ? { viewOnly: true } : undefined,
+    { application, viewOnly, playSound: opts.playSound },
   );
   pending = s;
   try {
@@ -314,7 +315,7 @@ export const MAX_VIRTUAL_SESSIONS_PER_HOST = 4;
 
 export async function openVirtualScreen(
   source: RemoteSession,
-  resolution?: { width: number; height: number },
+  resolution?: { width: number; height: number; scale?: number; position?: number },
 ): Promise<void> {
   if (source.viewOnly || source.application) return;
   const st = store.get();
@@ -351,7 +352,7 @@ export async function openVirtualScreen(
     saved,
     null,
     {
-      virtualDisplay: { on: true, width, height, scale: source.virtualScale },
+      virtualDisplay: { on: true, width, height, scale: resolution?.scale ?? source.virtualScale, position: resolution?.position ?? source.virtualPosition },
       forceVirtualDisplay: true,
     },
   );
@@ -451,11 +452,18 @@ export async function openRemoteRequest(req: RemoteOpenRequest): Promise<void> {
       effectiveSettings,
       sessionSaved,
       opts.pairing,
-      opts.tool ? { tool: opts.tool } : application ? { application: true } : viewOnly ? { viewOnly: true } : undefined,
+      opts.tool ? { tool: opts.tool } : { application, viewOnly, playSound: opts.playSound },
     );
     if (shortcutTitle && opts.hostKey) s.appShortcut = { title: shortcutTitle, hostKey: opts.hostKey };
     if (!opts.tool) {
-      s.onConnected = rememberSession;
+      let moveId = req.moveId;
+      s.onConnected = connected => {
+        rememberSession(connected);
+        if (moveId) {
+          void api.remoteWindow?.moved?.(moveId);
+          moveId = undefined;
+        }
+      };
       s.onPrefsChange = rememberPrefs;
     }
     store.add(s);

@@ -1,3 +1,4 @@
+import { readDefaults } from "./connection-defaults";
 import { rivVideoMask } from "./riv";
 import {
   api,
@@ -162,7 +163,7 @@ function setNativeCapture(input: RemoteInput, active: boolean, windowLabel: stri
     void cap.set(true, windowLabel).catch(() => {});
   } else if (activeNativeCapture?.input === input) {
     activeNativeCapture = null;
-    void cap.set(false, null).catch(() => {});
+    void cap.set(false, windowLabel).catch(() => {});
   }
 }
 
@@ -337,6 +338,8 @@ export class RemoteSession implements GamepadTarget {
   private privacyPref = false;
   private autoPrivacy?: boolean;
   private audioExplicit = false;
+  private temporarySound = false;
+  private priorAudio?: boolean;
   private virtualDisplayPref = false;
   private virtualDisplayTouched = false;
   private micPref = false;
@@ -350,6 +353,7 @@ export class RemoteSession implements GamepadTarget {
   gamepadState: GamepadSupport | null = null;
   gamepadDetail: string | null = null;
   gamepadEnabled = true;
+  copiedFiles: {clip:number; name:string; expires:number} | null = null;
   remoteFiles: { clip: number; items: FileEntry[] } | null = null;
   download: { done: number; total: number } | null = null;
   syncStats: AvSyncStats = { skewMs: null, videoDelayMs: 0, extraMs: 0 };
@@ -361,8 +365,10 @@ export class RemoteSession implements GamepadTarget {
   swapCtrlCommand = false;
   onInputSettingsChange: ((s: RemoteSession) => void) | null = null;
   onPrefsChange: ((s: RemoteSession) => void) | null = null;
-  shortcutMode: ShortcutMode = "fullscreen";
+  private defaultShortcut = true;
+  shortcutMode: ShortcutMode = OS === "mac" ? "local" : "fullscreen";
   mainImmersive = false;
+  fullscreenPending = false;
 
   version = 0;
   private listeners = new Set<() => void>();
@@ -445,7 +451,7 @@ export class RemoteSession implements GamepadTarget {
     settings: QualitySettings,
     saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand" | "prefs" | "unlockPin">,
     pairing?: string | null,
-    extra?: { tool?: "files" | "ports"; tabId?: string; virtualDisplay?: VirtualDisplayConfig; forceVirtualDisplay?: boolean; viewOnly?: boolean; application?: boolean },
+    extra?: { playSound?: boolean; tool?: "files" | "ports"; tabId?: string; virtualDisplay?: VirtualDisplayConfig; forceVirtualDisplay?: boolean; viewOnly?: boolean; application?: boolean },
   ) {
     this.id = extra?.tabId ?? `s${nextId++}`;
     this.application = Boolean(extra?.application);
@@ -464,6 +470,10 @@ export class RemoteSession implements GamepadTarget {
       this.unlockPin = !locked && saved.unlockPin && isValidUnlockPin(saved.unlockPin) ? saved.unlockPin : null;
     }
     const p = saved?.prefs;
+    const defaults = { ...readDefaults(), ...readDefaults(code) };
+    this.defaultShortcut = defaults.shortcut === undefined;
+    this.shortcutMode = defaults.shortcut ?? this.shortcutMode;
+    this.fullscreenPending = !this.application && !this.tool && !extra?.forceVirtualDisplay && defaults.fullscreen === true;
     this.privacyPref = p?.privacy ?? false;
     this.autoHostMute = p?.autoHostMute === true;
     this.hostMuteWanted = !locked && this.autoHostMute;
@@ -486,17 +496,19 @@ export class RemoteSession implements GamepadTarget {
     this.virtualHeight = extra?.virtualDisplay ? extraVdRes.height : savedVdRes.height;
     this.initialVirtualDisplay = !locked && Boolean(extra?.forceVirtualDisplay || extra?.virtualDisplay?.on);
     this.audioExplicit = p?.audio !== undefined;
-    this.savedAudioEnabled = p?.audio ?? store.get().playRemoteSound ?? true;
+    this.temporarySound = extra?.playSound !== undefined;
+    this.priorAudio = p?.audio;
+    this.savedAudioEnabled = extra?.playSound ?? defaults.audio ?? p?.audio ?? store.get().playRemoteSound ?? true;
     this.audioEnabled = this.application || this.tool ? false : this.savedAudioEnabled;
     this.savedAvSync = p?.avSync ?? false;
     this.avSync = this.application ? false : this.savedAvSync;
     this.micPref = p?.mic ?? false;
     this.micEnabled = !locked && this.micPref;
-    this.savedClipboardSync = p?.clipboardSync ?? (store.get().settings?.security.allowClipboardSync ?? true);
+    this.savedClipboardSync = defaults.clipboard ?? p?.clipboardSync ?? (store.get().settings?.security.allowClipboardSync ?? true);
     this.clipboardSync = !this.tool && !this.viewOnly && this.savedClipboardSync;
     this.savedGamepadEnabled = p?.gamepad ?? true;
     this.gamepadEnabled = !locked && this.savedGamepadEnabled;
-    this.savedMouseMode = p?.mouse ?? saved?.mouse ?? "auto";
+    this.savedMouseMode = defaults.mouse ?? p?.mouse ?? saved?.mouse ?? "auto";
     this.scaleMode = p?.scaleMode === "cover" || p?.scaleMode === "wide" || p?.scaleMode === "native" || p?.scaleMode === "localFit" ? p.scaleMode : "fit";
     this.zoom =
       this.scaleMode === "native" && typeof p?.zoom === "number" && Number.isFinite(p.zoom)
@@ -572,7 +584,7 @@ export class RemoteSession implements GamepadTarget {
       privacy: this.privacyPref,
       autoHostMute: this.autoHostMute,
       ...(this.autoPrivacy !== undefined ? { autoPrivacy: this.autoPrivacy } : {}),
-      ...(this.audioExplicit ? { audio: this.application ? this.savedAudioEnabled : this.audioEnabled } : {}),
+      ...(this.audioExplicit ? { audio: this.temporarySound ? this.priorAudio : this.application ? this.savedAudioEnabled : this.audioEnabled } : {}),
       avSync: this.application ? this.savedAvSync : this.avSync,
       mic: this.micPref,
       clipboardSync: this.viewOnly ? this.savedClipboardSync : this.clipboardSync,
@@ -953,6 +965,7 @@ export class RemoteSession implements GamepadTarget {
     this.cameraState = this.cameraError = this.screenState = null;
     this.clearCodecWatch();
     this.stopNative();
+    this.copiedFiles = null;
     this.sid = null;
     this.remoteFiles = null;
     this.annotationGeneration = 0;
@@ -1035,6 +1048,7 @@ export class RemoteSession implements GamepadTarget {
     this.view.dispose();
     clearTimeout(this.viewTimer);
     if (this.sid !== null) this.command({ cmd: "disconnect", sid: this.sid });
+    this.copiedFiles = null;
     this.sid = null;
     this.state = "closed";
     this.audio.disable();
@@ -1055,6 +1069,9 @@ export class RemoteSession implements GamepadTarget {
         this.hostName = ev.hostname;
         this.hostOs = ev.os;
         this.hostPlatform = ev.platform;
+        if (OS === "win" && this.defaultShortcut) {
+          this.shortcutMode = ev.platform === "mac" ? "focus" : "fullscreen";
+        }
         if (!this.application && (ev.platform === "android" || ev.platform === "ios") && this.input.mode !== "auto") {
           for (const input of this.inputs) input.setMode("auto", false);
           this.pushSettings();
@@ -1211,6 +1228,11 @@ export class RemoteSession implements GamepadTarget {
         gamepads.rumble(this, ev.pad, ev.large, ev.small);
         return;
       case "clipboardFiles":
+        if (api.kind === "desktop" && !locked && this.clipboardSync && !this.tool) {
+          this.copiedFiles = ev.items.length ? {clip: ev.clip, name: ev.items[0].path[0], expires: Date.now()+120000} : null;
+          this.emit();
+          return;
+        }
         if (locked || (api.kind === "desktop" && (this.tool !== "files" || !this.clipboardSync))) return;
         this.remoteFiles = ev.items.length ? { clip: ev.clip, items: ev.items } : null;
         break;
@@ -1284,6 +1306,7 @@ export class RemoteSession implements GamepadTarget {
           this.scheduleRetry(ev.reason);
         } else {
           this.stopNative();
+          this.copiedFiles = null;
           this.sid = null;
           this.stopUsbVideo();
           this.syncAudio();
@@ -1880,9 +1903,7 @@ export class RemoteSession implements GamepadTarget {
 
   private dragIn(home: Popout | null, input: RemoteInput, e: PointerEvent) {
     const doc = home?.doc ?? document;
-    // WebView2 在窗口模式接管快捷键时也会设置 fullscreenElement。
-    const fullscreen = api.kind === "desktop" ? (home ? home.fullscreen : this.mainImmersive) : doc.fullscreenElement;
-    if (!fullscreen || doc.hidden || !doc.defaultView) return;
+    if ((api.kind !== "desktop" && !doc.fullscreenElement) || doc.hidden || !doc.defaultView) return;
     const win = doc.defaultView;
     const x = e.screenX - win.screenX, y = e.screenY - win.screenY;
     if (!(x >= 0 && y >= 0 && x < win.innerWidth && y < win.innerHeight)) return;
@@ -2213,6 +2234,7 @@ export class RemoteSession implements GamepadTarget {
 
   setAudioEnabled(v: boolean) {
     if (this.application || this.audioEnabled === v) return;
+    this.temporarySound = false;
     this.audioExplicit = true;
     this.audioEnabled = v;
     if (v) {
@@ -2712,6 +2734,7 @@ export class RemoteSession implements GamepadTarget {
 
   setClipboardSync(v: boolean) {
     if (this.viewOnly || this.disposed || this.clipboardSync === v) return;
+    this.copiedFiles = null;
     this.clipboardSync = v;
     if (!v) this.remoteFiles = null;
     if (this.sid !== null) this.command({ cmd: "clipboardSync", sid: this.sid, enabled: v });
@@ -2807,6 +2830,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setShortcutMode(mode: ShortcutMode) {
+    this.defaultShortcut = false;
     if (this.shortcutMode === mode) return;
     this.shortcutMode = mode;
     this.emit();

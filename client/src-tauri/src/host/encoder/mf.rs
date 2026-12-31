@@ -1,3 +1,4 @@
+mod events;
 use windows::Win32::Foundation::RECT;
 use std::collections::HashSet;
 use std::mem::ManuallyDrop;
@@ -653,7 +654,7 @@ const LTR_SLOTS: u8 = 2;
 pub struct MfEncoder {
     activate: IMFActivate,
     transform: IMFTransform,
-    events: Option<IMFMediaEventGenerator>,
+    events: Option<events::Events>,
     codec_api: Option<ICodecAPI>,
     info: EncoderInfo,
     seq_header: Vec<u8>,
@@ -1039,7 +1040,7 @@ impl MfEncoder {
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
 
             let events = if is_async {
-                Some(transform.cast::<IMFMediaEventGenerator>()?)
+                Some(events::Events::new(transform.cast()?)?)
             } else {
                 None
             };
@@ -1158,35 +1159,18 @@ impl MfEncoder {
     }
 
     fn pump(&mut self, deadline: Instant) -> Result<()> {
-        if Instant::now() > deadline {
-            bail!("the hardware encoder didn't respond in time");
+        let kind = self.events.as_mut().expect("async").next(deadline)?;
+        if kind == METransformNeedInput.0 {
+            self.need_input += 1;
+        } else if kind == METransformHaveOutput.0 {
+            self.have_output += 1;
+        } else if kind == MEError.0 {
+            bail!("the hardware encoder reported an error");
         }
-        let ev = self.events.as_ref().expect("async");
-        match unsafe { ev.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
-            Ok(e) => {
-                let t = unsafe { e.GetType()? } as i32;
-                if t == METransformNeedInput.0 {
-                    self.need_input += 1;
-                } else if t == METransformHaveOutput.0 {
-                    self.have_output += 1;
-                } else if let Ok(status) = unsafe { e.GetStatus() }
-                    && status.is_err()
-                {
-                    bail!("the hardware encoder reported an error: {status:?}");
-                }
-                Ok(())
-            }
-            Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
-                if Instant::now() > deadline {
-                    bail!("the hardware encoder didn't respond in time");
-                }
-                std::thread::sleep(Duration::from_micros(250));
-                Ok(())
-            }
-            Err(e) => Err(anyhow!("GetEvent: {e}")),
-        }
+        Ok(())
     }
 
+    /// 带上时间戳的输入样本
     fn sample(&self, buf: &IMFMediaBuffer) -> Result<IMFSample> {
         unsafe {
             let sample = MFCreateSample()?;
@@ -1495,6 +1479,7 @@ impl VideoEncoder for MfEncoder {
 
 impl Drop for MfEncoder {
     fn drop(&mut self) {
+        drop(self.events.take());
         unsafe {
             let _ = self
                 .transform

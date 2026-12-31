@@ -983,10 +983,10 @@ class RemoteSession(
     }
 
     private fun decodableMaxShort(q: Quality): Int {
-        var s = q.maxShort
+        var s = q.resolution?.takeIf { it >= 0 } ?: q.maxShort
         displays.value.firstOrNull { it.index == currentDisplay.value }?.let { d ->
-            viewport?.let {
-                val auto = q.maxShort > 0 && Preset.match(q) != null
+            if ((q.resolution ?: -1) < 0) viewport?.let {
+                val auto = q.resolution == -1 || (q.maxShort > 0 && Preset.match(q) != null)
                 s = it.limit(d.width, d.height, s, auto)
             }
             val mask = selection.rivMask

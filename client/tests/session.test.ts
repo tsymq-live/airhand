@@ -1,3 +1,4 @@
+import { readDefaults } from "../src/lib/connection-defaults.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import fs from "node:fs";
@@ -72,7 +73,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const storeState: any = { sessions: [], enhance: "off", systemCursor: false, decoders: ["h264"] };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, OS: "win",
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: dpr,
-    isMutableNoticeKind, VIRTUAL_SCALES, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
+    readDefaults, isMutableNoticeKind, VIRTUAL_SCALES, MUTABLE_NOTICE_KINDS, RECOVERS, isValidUnlockPin,
     codecUsable: () => true, bestCodec: () => "h264", hevcProbeStatus: () => "supported:test",
     nativeDecodeCodecs: () => [], canFallbackToNativeDecoder: () => false,
     enableNativeDecoder: () => false, disableNativeDecoder() {},
@@ -1118,7 +1119,7 @@ function createRealSession(
     OS: "win", console, performance, clearTimeout, setTimeout, queueMicrotask,
     Date, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap,
     ConnectionAttempt, fitSize, stricter, viewMaxShort, renderPlan, media, rivVideoMask,
-    hitTest, layoutTiles, placeDisplays, isMutableNoticeKind, VIRTUAL_SCALES, MUTABLE_NOTICE_KINDS,
+    hitTest, layoutTiles, placeDisplays, readDefaults, isMutableNoticeKind, VIRTUAL_SCALES, MUTABLE_NOTICE_KINDS,
     RECOVERS, isValidUnlockPin,
     CODEC_LABEL: { h264: "H.264", h265: "H.265", vp9: "VP9", av1: "AV1" },
     devicePixelRatio: 1,
@@ -2466,8 +2467,9 @@ test("desktop shortcut waits for the connection and selects a unique title on th
   }
 });
 
-function dragWindows() {
+function dragWindows(desktop = false) {
   const { session: s, sandbox } = sessionHarness();
+  if (desktop) sandbox.api.kind = "desktop";
   const sent: any[] = [];
   const displays = ["A", "B", "C"].map((name, index) => ({ name, index }));
   const windows = [0, -1000, 1000].map((screenX, i) =>
@@ -2561,4 +2563,16 @@ test("跨窗口拖动不穿透工具栏，不借用隐藏、非全屏或已经�
       { type: "mouseButton", button: "left", down: false },
     ], reason);
   }
+});
+
+test("桌面端普通窗口拖到非全屏独立窗口，在目标屏释放按键", async () => {
+  const { sent, fire, canvases } = dragWindows(true);
+  for (const canvas of canvases) canvas.ownerDocument.fullscreenElement = null;
+  fire(0, "pointerdown", 500, 300);
+  fire(0, "pointerup", -500, 200, 0);
+  await Promise.resolve();
+  assert.deepEqual(sent.slice(-2), [
+    { type: "mouseMove", stream: 1, x: 0.5, y: 0.5 },
+    { type: "mouseButton", button: "left", down: false },
+  ]);
 });

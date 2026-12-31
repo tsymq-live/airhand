@@ -43,6 +43,7 @@ data class Quality(
     val adaptive: Boolean = true,
     val codec: Codec = Codec.H264,
     val rivVideoMask: Int = 0,
+    val resolution: Int? = null, // null = legacy, -1 = auto, 0 = native, otherwise fixed short edge
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("fps", fps)
@@ -61,7 +62,7 @@ data class Quality(
             if (fps !in 1..120 || kbps !in 100..100_000 || maxShort < 0) return null
             val adaptive = (o.opt("adaptive") as? Boolean) ?: true
             val codec = (o.opt("codec") as? String)?.let(Codec::fromWire) ?: Codec.H264
-            return Quality(fps, kbps, maxShort, adaptive, codec)
+            return Quality(fps, kbps, maxShort, adaptive, codec, resolution = o.optInt("resolution", -2).takeIf { it in -1..0 || it in 64..65535 })
         }
 
         fun mbps(kbps: Int): String = if (kbps % 1000 == 0) "${kbps / 1000}" else "%.1f".format(java.util.Locale.US, kbps / 1000f)

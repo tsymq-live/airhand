@@ -153,7 +153,7 @@ function TicketAttachmentThumb({
     <button
       type="button"
       className="support-att-thumb"
-      title={att.filename}
+      aria-label={att.filename} data-tooltip={att.filename}
       onClick={() => onZoom(cached, att.filename)}
     >
       <img src={cached} alt={att.filename} />
@@ -484,7 +484,7 @@ export function SupportPage() {
           <button
             type="button"
             className="dl-refresh-btn"
-            title={t("support.refresh")}
+            data-tooltip={t("support.refresh")}
             aria-label={t("support.refresh")}
             onClick={() => {
               void loadList();

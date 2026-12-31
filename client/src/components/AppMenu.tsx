@@ -24,7 +24,7 @@ export function SettingsButton() {
   const title = update ? `${t("menu.title")} · ${t("update.badge", { version: update })}` : t("menu.title");
   return (
     <div className="menu-anchor">
-      <button className={`title-btn title-settings ${open ? "on" : ""}`} title={title} aria-label={title} aria-expanded={open} onClick={toggle}>
+      <button className={`title-btn title-settings ${open ? "on" : ""}`} data-tooltip={title} aria-label={title} aria-expanded={open} onClick={toggle}>
         <IconSettings size={16} /><span>{t("menu.title")}</span>{update && <span className="title-dot" />}
       </button>
       {open && <AppMenu onClose={close} />}
@@ -66,11 +66,11 @@ function AppMenu({ onClose }: { onClose: () => void }) {
       <div className="am-group">
         <div className="am-row">
           <span className="am-label">{t("menu.name")}</span>
-          <span className="am-value" title={web ? t("menu.nameHintWeb") : (app?.hostname ?? undefined)}>{app?.hostname || t("common.thisComputer")}</span>
+          <span className="am-value" data-tooltip={web ? t("menu.nameHintWeb") : (app?.hostname ?? undefined)}>{app?.hostname || t("common.thisComputer")}</span>
         </div>
         <div className="am-row"><span className="am-label">{t("menu.language")}</span><LangSwitch /></div>
         {app?.configPath && (
-          <div className="am-row am-stack" title={t("menu.configHint")}>
+          <div className="am-row am-stack" data-tooltip={t("menu.configHint")}>
             <div className="am-row-line"><span className="am-label">{t("menu.config")}</span><CopyButton text={app.configPath} /></div>
             <div className="am-path">{breakablePath(app.configPath)}</div>
           </div>
@@ -228,7 +228,7 @@ export function UpdateGroup() {
       </div>
       {u.proxy != null && <UpdateProxy key={u.proxy} current={u.proxy}
         busy={["downloading", "installing", "checking"].includes(u.state)} />}
-      <div className="am-row" title={t("update.autoHint")}>
+      <div className="am-row" data-tooltip={t("update.autoHint")}>
         <label className="am-label" htmlFor={autoId}>{t("update.auto")}</label>
         <input id={autoId} type="checkbox" className="switch" checked={u.autoCheck} onChange={(e) => void updates.setAutoCheck(e.target.checked).catch(() => {})} />
       </div>
@@ -296,7 +296,7 @@ const LANGS: { id: Lang; label: string }[] = [{ id: "zh", label: "中文" }, { i
 export function LangSwitch() {
   const lang = useLang();
   return (
-    <div className="segmented lang-switch" role="group" aria-label="Language / 语言" title="Language / 语言">
+    <div className="segmented lang-switch" role="group" aria-label="Language / 语言" data-tooltip="Language / 语言">
       {LANGS.map((l) => (
         <button key={l.id} className={lang === l.id ? "active" : ""} aria-pressed={lang === l.id} onClick={() => { setLang(l.id); void api.setLanguage(l.id).catch(() => {}); }}>
           {l.label}
@@ -314,7 +314,7 @@ export function ServerIndicator() {
   const label = t(`server.${server.state}`);
   return (
     <div className="menu-anchor title-server">
-      <button className={`server-ind ${status} ${server.state === "connecting" ? "trying" : ""} ${open ? "on" : ""}`} title={`${t("server.title")} · ${label}`} aria-expanded={open} onClick={toggle}>
+      <button className={`server-ind ${status} ${server.state === "connecting" ? "trying" : ""} ${open ? "on" : ""}`} data-tooltip={`${t("server.title")} · ${label}`} aria-expanded={open} onClick={toggle}>
         <span className="dot" /><span className="server-ind-text">{t(`server.short.${status}`)}</span>
       </button>
       {open && <ServerPanel onClose={close} />}

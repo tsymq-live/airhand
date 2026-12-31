@@ -88,7 +88,7 @@ export function AccountButton() {
           setError(null);
           setOpen((v) => !v);
         }}
-        title={signedIn ? `${t("account.title")}: ${label}` : t("account.signIn")}
+        data-tooltip={signedIn ? `${t("account.title")}: ${label}` : t("account.signIn")}
         aria-label={t("account.title")}
         aria-expanded={signedIn ? open : authOpen}
       >

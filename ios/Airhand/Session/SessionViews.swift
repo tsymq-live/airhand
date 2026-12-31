@@ -59,6 +59,7 @@ struct SessionBanner: View {
     let session: RemoteSession
     let app: AppModel
     @State private var hidden: Set<String> = []
+    @State private var remaining: [String: Int] = [:]
 
     private var lines: [(String, String, Color)] {
         var out: [(String, String, Color)] = []
@@ -101,12 +102,20 @@ struct SessionBanner: View {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: color == Theme.warn ? "exclamationmark.triangle.fill" : "eye").foregroundStyle(color)
                         Text(text).font(.footnote).foregroundStyle(.white).multilineTextAlignment(.leading)
+                        Text("\(remaining[k] ?? 8)s").font(.caption.monospacedDigit()).foregroundStyle(Theme.sub)
                         Image(systemName: "xmark").font(.caption2).foregroundStyle(Theme.faint)
                     }
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .task(id: text) {
+                    for second in (1...8).reversed() {
+                        remaining[k] = second
+                        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    }
+                    withAnimation { _ = hidden.insert(k) }
+                }
             }
         }
         .frame(maxWidth: 560)

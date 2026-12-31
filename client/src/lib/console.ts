@@ -591,6 +591,14 @@ export class ConsoleLink {
     return reply;
   }
 
+  forwardClipboard(source:number,sid:number,clip:number) {
+    return this.call<void>("forwardClipboard", {source,sid,clip});
+  }
+
+  prepareForward(sid:number, source:number, clip:number, entry:FileEntry) {
+    return this.call<number>("prepareForward", {sid,source,clip,entry});
+  }
+
   async preparePicked(sid:number, files:LocalFiles) {
     const entry = {sid, files, activeReads:0, expired:false};
     this.local.push(entry);

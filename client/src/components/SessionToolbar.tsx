@@ -45,6 +45,14 @@ export function SessionToolbar({ fullscreen, popout = false, compact = false, ch
     observer.observe(el);
     return () => { observer.disconnect(); parent.style.removeProperty(property); };
   }, [bar, activeEdge, pinned, side, fullscreen]);
+  useLayoutEffect(() => {
+    if (activeEdge !== "top") return;
+    const el = bar.current!, parent = el.parentElement!;
+    const observer = new el.ownerDocument.defaultView!.ResizeObserver(() =>
+      parent.style.setProperty("--notice-offset", (el.offsetTop + el.offsetHeight) + "px"));
+    observer.observe(el);
+    return () => { observer.disconnect(); parent.style.removeProperty("--notice-offset"); };
+  }, [activeEdge, bar]);
   const classes = [popout ? "popout-bar" : "toolbar"];
   if (compact && !fullscreen) classes.push("compact-bar");
   if (activeEdge) classes.push("floating-bar");
@@ -81,14 +89,14 @@ export function FullscreenControls({ fullscreen, target, onToggle }: {
   const label = t(fullscreen ? "session.exitFullscreen" : "session.fullscreen");
   return <div className="fullscreen-controls">
     {fullscreen && <>
-      <button type="button" className="tb-btn icon pin" title={t(pinned ? "toolbar.unpin" : "toolbar.pin")}
+      <button type="button" className="tb-btn pin" data-tooltip={t(pinned ? "toolbar.unpin" : "toolbar.pin")}
         aria-label={t("toolbar.pin")} aria-pressed={pinned} onClick={() => { void store.setToolbar({ pinned: !pinned }); target.focus(); }}>
-        <IconPin size={17} />
+        <IconPin size={17} /><span>{t(pinned ? "toolbar.unpinShort" : "toolbar.pinShort")}</span>
       </button>
       <ToolbarPositionButton target={target} />
     </>}
-    <button type="button" className={`tb-btn ${fullscreen ? "on" : ""}`} title={label} aria-label={label} onClick={onToggle}>
-      {fullscreen ? <IconShrink size={16} /> : <IconExpand size={16} />}<span>{t("session.fullscreen")}</span>
+    <button type="button" className={`tb-btn ${fullscreen ? "on" : ""}`} data-tooltip={label} aria-label={label} onClick={onToggle}>
+      {fullscreen ? <IconShrink size={16} /> : <IconExpand size={16} />}<span>{label}</span>
     </button>
   </div>;
 }
@@ -99,9 +107,9 @@ function ToolbarPositionButton({ target }: { target: { focus(): void } }) {
   const [open, setOpen] = useState(false);
   const close = useCallback(() => { setOpen(false); target.focus(); }, [target]);
   return <div className="menu-anchor">
-    <button type="button" className="tb-btn icon" title={t("toolbar.position")} aria-label={t("toolbar.position")}
+    <button type="button" className="tb-btn" data-tooltip={t("toolbar.position")} aria-label={t("toolbar.position")}
       aria-expanded={open} onClick={() => open ? close() : setOpen(true)}>
-      <IconToolbar size={18} edge={edge} />
+      <IconToolbar size={18} edge={edge} /><span>{t("toolbar.positionShort")}</span>
     </button>
     {open && <Popover className="toolbar-position" onClose={close}>
       <div className="pop-title">{t("toolbar.position")}</div><ToolbarPositionPicker onPick={close} />

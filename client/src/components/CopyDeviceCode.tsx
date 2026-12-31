@@ -14,7 +14,7 @@ export function CopyDeviceCode({ code, menu = false }: { code: string; menu?: bo
   const done = copied === code;
   const label = t(done ? "menu.copied" : "devices.copyCode");
   return (
-    <button type="button" className={menu ? "dd-item" : "device-copy"} title={label} aria-label={label}
+    <button type="button" className={menu ? "dd-item" : "device-copy"} data-tooltip={label} aria-label={label}
       onClick={(e) => {
         e.stopPropagation();
         void navigator.clipboard.writeText(code).then(() => setCopied(code), () => {});

@@ -1,3 +1,4 @@
+import { installTooltips } from "./tooltip";
 import { api } from "./api";
 import { pageFullscreen } from "./keyboard-lock";
 import { OS } from "./platform";
@@ -106,6 +107,7 @@ export class Popout {
     const win = this.win;
     const doc = win.document;
     this.doc = doc;
+    installTooltips(doc);
     doc.title = title;
     const html = doc.documentElement;
     html.lang = document.documentElement.lang;

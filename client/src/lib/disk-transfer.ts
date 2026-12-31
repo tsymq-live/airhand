@@ -17,7 +17,11 @@ export class DiskTransfer {
     selected: FileEntry[],
     picked: LocalFiles | null,
     progress: (done: number, total: number) => void,
+    forwardFrom?: number,
   ) {
+    if (forwardFrom !== undefined && (inbound || picked || forwardFrom === sid)) throw "invalid";
+    const origin = forwardFrom ?? sid;
+    const remote = inbound || forwardFrom !== undefined;
     const plan: { entry: FileEntry; relative: string[] }[] = [];
     let total = 0,
       done = 0;
@@ -41,7 +45,7 @@ export class DiskTransfer {
           const path = [...source, ...relative];
           const children = picked
             ? await picked.list(path)
-            : (await api.disk(sid, inbound, { op: "list", path })).entries;
+            : (await api.disk(origin, remote, { op: "list", path })).entries;
           await collect(children, relative);
         } else total += entry.size;
       }
@@ -56,11 +60,17 @@ export class DiskTransfer {
         continue;
       }
       const src = [...source, ...relative];
-      const clip = picked
+      const sourceClip = picked
         ? await api.preparePicked(sid, await picked.selection(src.slice(0, -1), [entry.path[0]]))
-        : (await api.disk(sid, inbound, { op: "prepare", path: src, expected: entry })).clip;
+        : (await api.disk(origin, remote, { op: "prepare", path: src, expected: entry })).clip;
+      let clip = sourceClip, clipPrepared = false;
       let receiving = false;
       try {
+        await this.checkpoint();
+        if (forwardFrom !== undefined) {
+          clip = await api.prepareForward(sid, origin, sourceClip, entry);
+          clipPrepared = true;
+        }
         await this.checkpoint();
         receiving = true;
         let reply = await api.disk(sid, !inbound, { op: "receive", path, entry, clip });
@@ -80,7 +90,8 @@ export class DiskTransfer {
         progress(done, total);
       } finally {
         if (receiving) await api.disk(sid, !inbound, { op: "cancel", clip }).catch(() => {});
-        await api.disk(sid, inbound, { op: "release", clip }).catch(() => {});
+        if (forwardFrom !== undefined && clipPrepared) await api.disk(sid, false, { op: "release", clip }).catch(() => {});
+        await api.disk(origin, remote, { op: "release", clip: sourceClip }).catch(() => {});
       }
     }
   }

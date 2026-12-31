@@ -280,7 +280,7 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   display: flex;
   flex-direction: column;
   padding: 4px 24px 16px;
-  gap: 14px;
+  gap: 9px;
 }
 .home-shell:not(.integrated) .dl-page { padding-top: 24px; }
 .dl-header { display: flex; align-items: center; gap: 11px; }
@@ -355,7 +355,7 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   gap: 10px;
 }
 .dl-groups-list {
-  max-height: 84px;
+  max-height: 66px;
   overflow-y: auto;
   display: flex;
   align-items: center;
@@ -366,8 +366,8 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 34px;
-  padding: 0 13px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: var(--radius-pill);
   background: #f4f6f7;
   color: #3c4043;
@@ -394,7 +394,7 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 .dl-chip-wrap:hover .group-mini-btn, .dl-chip-wrap:focus-within .group-mini-btn { display: inline-flex; }
 .dl-groups-list > * { flex: none; }
 .dl-create-group {
-  height: 32px;
+  height: 28px;
   padding: 0 14px;
   border: 1px solid #92dfbf;
   border-radius: var(--radius-pill);
@@ -2378,18 +2378,8 @@ kbd {
   border-left: 1px solid #e0e8e4;
 }
 .peripheral-trigger[aria-expanded="true"] > svg:last-of-type { transform: rotate(180deg); }
-@media (max-width: 960px) {
-  .toolbar:not(.side-bar) .session-tools .tb-btn:not(.notice-pill, .peripheral-trigger) > span:not(.tb-dot) {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-  .toolbar:not(.side-bar) .session-tools .tb-btn { justify-content: center; min-width: 32px; }
-}
-@media (max-width: 660px) {
-  .toolbar:not(.side-bar):has(.session-tools) { flex-wrap: wrap; padding-block: 5px; gap: 4px; }
+@media (max-width: 1250px) {
+  .toolbar:not(.side-bar):has(.session-tools) { flex-wrap: wrap; padding-block: 5px; gap: 4px; border-radius: 16px; }
   .toolbar:not(.side-bar) .session-tools { flex: 1 1 100%; flex-wrap: wrap; justify-content: center; }
 }
 .stage {
@@ -2469,7 +2459,7 @@ body:has(.remote-window .metal-ready),
   box-shadow: var(--elev-3);
 }
 .notice {
-  top: 14px;
+  top: calc(14px + var(--notice-offset, 0px));
   background: var(--md-warn-container);
   border: 1px solid rgba(176, 96, 0, 0.22);
   color: var(--md-on-warn-container);
@@ -2920,15 +2910,11 @@ body:has(.remote-window .metal-ready),
   padding-inline: 4px;
   gap: 4px;
 }
-.side-bar .tb-btn.icon,
-.side-bar .fullscreen-controls .tb-btn:not(.icon) {
+.side-bar .tb-btn.icon {
   width: 40px;
   height: 36px;
   padding: 0;
   justify-content: center;
-}
-.side-bar .fullscreen-controls .tb-btn:not(.icon) span {
-  display: none;
 }
 .side-bar .tb-btn:not(.icon) span {
   overflow: hidden;
@@ -5868,13 +5854,6 @@ input[type="range"].settings-range {
 @container (max-width: 335px) { .net-summary { display: none; } }
 @container (max-width: 222px) { .net-trigger > span { display: none; } }
 @container (max-width: 148px) { .net-trigger > svg { display: none; } }
-@media (max-width: 1120px) {
-  .toolbar:not(.side-bar) .session-tools .tb-btn:not(.notice-pill) > span:not(.tb-dot) {
-    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
-  }
-  .toolbar:not(.side-bar) .session-tools .tb-btn { justify-content: center; min-width: 32px; }
-}
-
 fieldset.file-transfer-columns { border: 0; margin: 0; padding: 0; min-width: 0; }
 .session-tool { position: relative; flex: 1; min-height: 0; background: var(--md-bg); }
 .session-tool .ports-backdrop { position: absolute; padding: 0; }
@@ -5900,3 +5879,62 @@ fieldset.file-transfer-columns { border: 0; margin: 0; padding: 0; min-width: 0;
 .action-confirm .danger {background:#bf3232;color:white}
 
 .action-confirm footer button { min-width: 84px; min-height: 36px; padding: 6px 14px; border-radius: 8px; }
+
+.fullscreen-controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  flex-flow: row nowrap;
+  gap: 2px;
+}
+.fullscreen-controls > * { flex: none; }
+.fullscreen-controls .menu-anchor { display: flex; align-items: center; }
+.side-bar .fullscreen-controls { flex-direction: column; }
+
+.airhand-tooltip {
+  position: fixed;
+  z-index: 2147483647;
+  inset: auto;
+  margin: 0;
+  padding: 7px 10px;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 12px));
+  max-height: calc(100vh - 12px);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  border: 1px solid #ffffff1c;
+  border-radius: 8px;
+  background: #192e2af7;
+  color: #fff;
+  box-shadow: 0 3px 12px #11292130;
+  font: 500 12px/1.5 system-ui, sans-serif;
+  text-align: start;
+  pointer-events: none;
+  user-select: none;
+}
+@media (prefers-reduced-motion:no-preference) {
+  .airhand-tooltip { animation: tooltip-in .1s ease-out; }
+}
+@keyframes tooltip-in { from { opacity: 0; transform: translateY(2px); } }
+
+:is(button, a[href], summary, select, input:is([type=checkbox],[type=radio],[type=button],[type=submit],[type=color]),
+    [role=button], [role=link], [role=tab], [role=menuitem], [role=option], [role=switch],
+    label[for], label:has(input:is([type=checkbox],[type=radio]):enabled), .tile, .settings-about-trigger,
+    .newtab-dev-row.can-connect):not(:disabled,[aria-disabled=true],.disabled) { cursor: pointer; }
+:is(button, select, input):disabled, [aria-disabled=true], .dd-item.disabled { cursor: not-allowed; }
+
+.dl-overflow-actions { display: none; }
+@container (width < 710px) { .dl-tr:lang(en) .dl-overflow-actions { display: contents; } }
+@container (width < 565px) { .dl-tr .dl-overflow-actions { display: contents; } }
+.toolbar:not(.side-bar) .session-tools { min-width: 0; flex-wrap: wrap; justify-content: center; }
+.toolbar:not(.side-bar) .session-tools > * { flex: none; }
+.toolbar:not(.side-bar) .session-tools .tb-btn { gap: 4px; padding-inline: 6px; }
+.toolbar:not(.side-bar) .session-tools .advanced-tools .tb-btn,
+.advanced-tools .tb-btn { width: 100%; justify-content: flex-start; gap: 10px; padding: 0 12px; min-height: 36px; }
+.advanced-tools { min-width: 186px; }
+.advanced-tools .tb-btn > span + svg { margin-left: auto; }
+.side-bar .fullscreen-controls { width: 100%; align-items: flex-start; }
+@media (max-width: 1250px) {
+  .toolbar:not(.side-bar) .session-tools .tb-btn { font-size: 11.5px; padding-inline: 5px; }
+}

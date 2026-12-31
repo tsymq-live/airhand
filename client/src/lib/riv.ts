@@ -36,6 +36,7 @@ export class RivDecoder {
   private height = 0;
   private ctx: OffscreenCanvasRenderingContext2D | null = null;
   private overlay: VideoImage | null = null;
+  private lastOverlay?: { x:number; y:number };
 
   constructor() {
     if (!backend) throw new Error("RIV decoder unavailable");
@@ -104,16 +105,26 @@ export class RivDecoder {
     if (frame && w === width && h === height) return frame;
     if (frame) this.overlay = frame;
     if (w && !this.overlay) throw new Error("missing RIV video window");
-    this.ctx ??= new OffscreenCanvas(width, height).getContext("2d", { alpha: false });
+    if (this.ctx && (this.ctx.canvas.width !== width || this.ctx.canvas.height !== height)) {
+      this.ctx = null;
+      this.lastOverlay = undefined;
+    }
+    this.ctx ??= new OffscreenCanvas(width, height).getContext("2d", { alpha: false, desynchronized: true });
     if (!this.ctx) throw new Error("no RIV canvas");
     if (patch) this.ctx.putImageData(new ImageData(patch.pixels, patch.w, patch.h), patch.x, patch.y);
     this.patch = undefined;
-    if (this.overlay) this.ctx.drawImage(this.overlay, x, y);
+    // An unchanged overlay survives unrelated desktop patch uploads.
+    const intersects = patch && patch.x < x+w && x < patch.x+patch.w && patch.y < y+h && y < patch.y+patch.h;
+    if (this.overlay && (frame || intersects || this.lastOverlay?.x !== x || this.lastOverlay.y !== y)) {
+      this.ctx.drawImage(this.overlay, x, y);
+      this.lastOverlay = { x, y };
+    }
     return this.ctx.canvas;
   }
 
   close() {
     if (this.overlay && "close" in this.overlay) this.overlay.close();
     this.overlay = null;
+    this.lastOverlay = undefined;
   }
 }

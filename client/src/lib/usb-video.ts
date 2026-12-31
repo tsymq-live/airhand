@@ -67,6 +67,18 @@ export function screenSize(width: number, height: number): [number, number] {
 }
 
 export class ScreenOutput {
+  private pendingUpdate: ReturnType<typeof setTimeout> | undefined;
+
+  // Finish presenting the main picture before any synchronous GPU readback.
+  // Fetch the newest frame at dispatch time, without retaining superseded frames.
+  schedule() {
+    if (this.closed || this.pendingUpdate !== undefined) return;
+    this.pendingUpdate = setTimeout(() => {
+      this.pendingUpdate = undefined;
+      this.update();
+    }, 0);
+  }
+
   private socket: WebSocket | null = null;
   private closed = false;
   private width = 0;
@@ -168,6 +180,8 @@ export class ScreenOutput {
 
   close() {
     this.closed = true;
+    clearTimeout(this.pendingUpdate);
+    this.pendingUpdate = undefined;
     this.streaming = false;
     this.socket?.close();
     this.socket = null;

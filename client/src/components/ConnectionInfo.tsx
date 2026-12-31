@@ -66,7 +66,7 @@ export function ConnectionInfo({ s, title, open, toggle, close }: {
   };
   return <>
     <div className="menu-anchor net-anchor">
-      <button className={'net-trigger ' + tone} onClick={toggle} aria-expanded={open} title={t("net.title")}>
+      <button className={'net-trigger ' + tone} onClick={toggle} aria-expanded={open} data-tooltip={t("net.title")}>
         <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
           {[4,7,10,13].map((h,i) => <rect key={h} x={i*4} y={15-h} width="2.6" height={h} rx="1" />)}
         </svg>
@@ -75,7 +75,7 @@ export function ConnectionInfo({ s, title, open, toggle, close }: {
       {open && <Popover className="net-panel" onClose={close}>
         <div className="net-head"><b>{t("net.title")}</b><span>{label}</span></div>
         <div className="net-device">{title} · {fmtCode(s.code)}</div>
-        {s.safety && <div className="net-device" title={t("session.safetyHint")}>{t("session.safety", {code:s.safety})}</div>}
+        {s.safety && <div className="net-device" data-tooltip={t("session.safetyHint")}>{t("session.safety", {code:s.safety})}</div>}
         <div className="net-chart">
           <div><span>{t("net.latency")}</span><strong>{ms(st.rttMs)}</strong></div>
           <svg viewBox="0 0 300 54" preserveAspectRatio="none" aria-hidden="true">
@@ -98,7 +98,7 @@ export function ConnectionInfo({ s, title, open, toggle, close }: {
     </div>
     <div className="net-summary">
       <span>{fps}</span><span>{rate}</span><span>{resolution}</span>
-      {codec && <span title={s.encoder?.name}>{codec.split(" /")[0]}</span>}
+      {codec && <span data-tooltip={s.encoder?.name}>{codec.split(" /")[0]}</span>}
     </div>
   </>;
 }

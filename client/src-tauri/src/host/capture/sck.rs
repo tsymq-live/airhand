@@ -44,7 +44,39 @@ pub struct GpuFrame {
 unsafe impl Send for GpuFrame {}
 unsafe impl Sync for GpuFrame {}
 
+/// 只借用锁定期间的平面。Y 和 UV 各有自己的行距，行末的填充不是画面的一部分。
+#[derive(Clone, Copy)]
+pub(crate) struct Nv12<'a> {
+    pub y: (&'a [u8], usize),
+    pub uv: (&'a [u8], usize),
+}
+
+impl Nv12<'_> {
+    pub(crate) fn read_rgb(
+        self,
+        size: (u32, u32),
+        out: &mut [u8],
+        scratch: &mut Vec<u8>,
+    ) -> Result<()> {
+        super::nv12_to_color(size, self.y, self.uv, scratch, out, true)
+    }
+}
+
+struct ReadLock<'a>(&'a CVPixelBuffer);
+
+impl Drop for ReadLock<'_> {
+    fn drop(&mut self) {
+        unsafe { CVPixelBufferUnlockBaseAddress(self.0, CVPixelBufferLockFlags::ReadOnly) };
+    }
+}
+
 impl GpuFrame {
+    #[cfg(test)]
+    pub(crate) fn synthetic(buffer: CFRetained<CVPixelBuffer>) -> Self {
+        Self { source: 1, buffer }
+    }
+
+    /// 采集的编号（见 [`super::next_source`]）
     pub fn source(&self) -> u64 {
         self.source
     }
@@ -60,47 +92,45 @@ impl GpuFrame {
         )
     }
 
+    /// 转成 BGRA 读进内存（软件编码时用）
     pub(super) fn read_pixels(&self, out: &mut [u8]) -> Result<()> {
         thread_local! {
             static SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
         }
-        SCRATCH.with(|s| self.read_color(out, &mut s.borrow_mut(), false))
+        self.with_nv12(|p| SCRATCH.with(|s| super::nv12_to_color(self.size(), p.y, p.uv, &mut s.borrow_mut(), out, false)))
     }
 
-    pub(crate) fn read_rgb(&self, out: &mut [u8], scratch: &mut Vec<u8>) -> Result<()> {
-        self.read_color(out, scratch, true)
-    }
-
-    fn read_color(&self, out: &mut [u8], scratch: &mut Vec<u8>, rgb: bool) -> Result<()> {
+    pub(crate) fn with_nv12<T>(&self, read: impl FnOnce(Nv12<'_>) -> Result<T>) -> Result<T> {
         let pb = &*self.buffer;
         let ro = CVPixelBufferLockFlags::ReadOnly;
         if unsafe { CVPixelBufferLockBaseAddress(pb, ro) } != 0 {
             bail!("can't lock the frame");
         }
-        struct UnlockGuard<'a>(&'a CVPixelBuffer, CVPixelBufferLockFlags);
-        impl Drop for UnlockGuard<'_> {
-            fn drop(&mut self) {
-                unsafe { CVPixelBufferUnlockBaseAddress(self.0, self.1) };
-            }
-        }
-        let _unlock = UnlockGuard(pb, ro);
-        let plane = |i: usize| {
+        let _lock = ReadLock(pb);
+        let (w, h) = self.size();
+        let plane = |i: usize| -> Result<_> {
             let p = CVPixelBufferGetBaseAddressOfPlane(pb, i) as *const u8;
             let stride = CVPixelBufferGetBytesPerRowOfPlane(pb, i);
             let rows = CVPixelBufferGetHeightOfPlane(pb, i);
-            (!p.is_null() && stride > 0 && rows > 0).then(|| {
-                (
-                    unsafe { std::slice::from_raw_parts(p, stride * rows) },
-                    stride,
-                )
-            })
-        };
-        match (plane(0), plane(1)) {
-            (Some(y), Some(uv)) => {
-                super::nv12_to_color(self.size(), y, uv, scratch, out, rgb)
+            if p.is_null()
+                || stride < w as usize
+                || rows < (h as usize >> i)
+                || rows == 0
+                || stride > isize::MAX as usize / rows
+            {
+                bail!("unexpected NV12 plane layout");
             }
-            _ => Err(anyhow!("the frame has no pixel data")),
-        }
+            // SCK supplies an immutable, retained bi-planar buffer. The
+            // closure can't return a borrow that outlives the read lock.
+            Ok((
+                unsafe { std::slice::from_raw_parts(p, stride * rows) },
+                stride,
+            ))
+        };
+        read(Nv12 {
+            y: plane(0)?,
+            uv: plane(1)?,
+        })
     }
 }
 

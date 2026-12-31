@@ -44,7 +44,7 @@ function Tile({ s }: { s: RemoteSession }) {
   const name = useSessionTitle(s);
   const badge = useSessionBadge(s);
   return (
-    <div className={`tile ${s.state}`} onClick={() => store.setView(s.id)} title={t("grid.open")}>
+    <div className={`tile ${s.state}`} onClick={() => store.setView(s.id)} data-tooltip={t("grid.open")}>
       <div className="tile-screen">
         {s.application && (!s.appWindow || s.isPopped(0)) ? (
           <div className="tile-overlay">{t(s.appWindow ? "session.inWindow" : "apps.choose")}</div>
@@ -78,7 +78,7 @@ function Tile({ s }: { s: RemoteSession }) {
         <span className="muted small tile-stats">{s.state === "live" ? sessionStateText(s) : fmtCode(s.code)}</span>
         <button
           className="icon-btn subtle"
-          title={t("common.disconnect")}
+          aria-label={t("common.disconnect")} data-tooltip={t("common.disconnect")}
           onClick={(e) => {
             e.stopPropagation();
             closeTab(s.id);

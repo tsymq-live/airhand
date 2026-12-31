@@ -200,7 +200,8 @@ test("RIV：等窗口解码再提交，保留未变的视频，揭开原底图�
   assert.equal(drawn, 3);
   assert.deepEqual(paints[1], [192, 128]);
   assert.deepEqual(paints[2].slice(0, 4), [30, 20, 10, 255]);
-  assert.deepEqual(paints[3], [192, 128]);
+  assert.equal(paints.length, 3, "桌面更新与视频窗口不相交时应保留画布上的视频，不重复上传");
+  assert.equal(closed, 0, "视频帧仍可用于覆盖相交的桌面更新");
   push(3);
   assert.equal(closed, 1);
   assert.deepEqual(paints.at(-1), [0, 0, 0, 255, 192, 128, 128, 128]);

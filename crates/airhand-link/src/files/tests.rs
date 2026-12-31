@@ -755,3 +755,75 @@ async fn await_ready_timeout_preserves_newer_offer() {
     assert!(pair.giver.await_ready(Duration::from_secs(2)).await);
     assert!(!pair.giver.awaiting_ready());
 }
+
+#[cfg(feature = "console")]
+#[tokio::test]
+async fn forward_disk_file_between_independent_sessions() {
+    use airhand_proto::files::DiskOp;
+    struct Controller;
+    impl disk::Disk for Controller {
+        fn allowed(&self) -> bool { true }
+        fn list(&self, _: &[String]) -> Result<Vec<FileEntry>, FileError> { Err(FileError::Denied) }
+        fn mkdir(&self, _: &[String]) -> Result<(), FileError> { Err(FileError::Denied) }
+        fn remove(&self, _: &[String], _: &FileEntry) -> Result<(), FileError> { Err(FileError::Denied) }
+        fn source(&self, _: &[String], _: &FileEntry) -> Result<Arc<dyn Provider>, FileError> { Err(FileError::Denied) }
+        fn create(&self, _: &[String]) -> Result<Box<dyn disk::Destination>, FileError> { Err(FileError::Denied) }
+    }
+    let src = pair(None).await;
+    let dst = pair(None).await;
+    src.taker.mount_disk(Arc::new(Controller), false);
+    dst.giver.mount_disk(Arc::new(Controller), false);
+    let dir = Temp::new("forward");
+    let path = dir.0.join("文件.bin");
+    let data = content(2_100_017, 49);
+    std::fs::write(&path, &data).unwrap();
+    let provider = Arc::new(LocalFs::new(&[path]));
+    let entry = provider.items().remove(0);
+    let source = serve::prepare(&src.giver.0, provider);
+    assert!(src.taker.prepare_forward(&src.taker, source, entry.clone()).is_err());
+    let clip = dst.giver.prepare_forward(&src.taker, source, entry.clone()).unwrap();
+    let offer = RemoteOffer::detached(dst.taker.0.clone(), clip);
+    let mut file = offer.open(entry.path.clone(), entry.size, entry.mtime);
+    assert_eq!(read_all(&mut file).await.unwrap(), data);
+    drop(file);
+    let mut file = offer.open(entry.path.clone(), entry.size, entry.mtime);
+    file.seek(12345);
+    assert_eq!(read_all(&mut file).await.unwrap(), &data[12345..]);
+    drop(file);
+    dst.giver.disk_call(false, DiskOp::Release { clip }).await.unwrap();
+    serve::release(&src.giver.0, source);
+    let mut expired = offer.open(entry.path, entry.size, entry.mtime);
+    assert!(read_all(&mut expired).await.is_err());
+}
+
+#[cfg(feature = "console")]
+#[tokio::test]
+async fn forward_clipboard_tree_only_while_both_sessions_allow_it() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut src = pair(None).await;
+    let mut dst = pair(None).await;
+    let dir = Temp::new("clipboard-forward");
+    let folder = dir.0.join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let data = content(300_053, 3);
+    std::fs::write(folder.join("a.txt"), &data).unwrap();
+    src.giver.offer(Arc::new(LocalFs::new(&[folder]))).unwrap();
+    let source = next_offer(&mut src).await;
+    let allow = Arc::new(AtomicBool::new(true));
+    let copy = Arc::new(forward::ClipboardCopy {
+        source, enabled: [allow.clone(), Arc::new(AtomicBool::new(true))],
+    });
+    assert!(copy.open(&p(&["other"]), 0).is_err());
+    dst.giver.offer(copy.clone()).unwrap();
+    let offer = next_offer(&mut dst).await;
+    let entry = offer.list(&p(&["folder"]), false).await.unwrap().remove(0);
+    assert_eq!(entry.name(), "a.txt");
+    let path = p(&["folder", "a.txt"]);
+    let mut file = offer.open(path.clone(), entry.size, entry.mtime);
+    assert_eq!(read_all(&mut file).await.unwrap(), data);
+    allow.store(false, Ordering::Relaxed);
+    assert!(copy.open(&path, 0).is_err());
+    allow.store(true, Ordering::Relaxed);
+    src.taker.remote_cleared();
+    assert!(copy.open(&path, 0).is_err());
+}

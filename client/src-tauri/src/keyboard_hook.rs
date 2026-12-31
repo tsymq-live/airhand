@@ -735,7 +735,13 @@ mod imp {
         target_label: Option<&str>,
     ) {
         if !active {
-            disarm();
+            // A late blur from the previous window must not disarm its successor.
+            let mut rt = runtime().lock().unwrap_or_else(|e| e.into_inner());
+            if rt.emit_window == window.label() && rt.target_window_label == target_label.unwrap_or(window.label()) {
+                ARMED.store(false, Ordering::Release);
+                rt.engine.set_armed(false, false);
+                INTERCEPTED_COUNT.store(rt.engine.intercepted_len(), Ordering::Release);
+            }
             return;
         }
 
@@ -743,13 +749,9 @@ mod imp {
             Some(label) => popout::window(app, label),
             None => Some(window.clone()),
         };
-        let Some(target_win) = target_win else {
-            disarm();
-            return;
-        };
+        let Some(target_win) = target_win else { return; };
         let hwnd = target_win.hwnd().map(|h| h.0 as isize).unwrap_or(0);
-        if hwnd == 0 {
-            disarm();
+        if hwnd == 0 || (unsafe { GetForegroundWindow() }.0 as isize) != hwnd {
             return;
         }
 
@@ -786,7 +788,7 @@ mod imp {
     pub fn on_window_destroyed(label: &str) {
         let action = {
             let rt = runtime().lock().unwrap_or_else(|e| e.into_inner());
-            if label == crate::REMOTE || (!rt.emit_window.is_empty() && rt.emit_window == label) {
+            if !rt.emit_window.is_empty() && rt.emit_window == label {
                 1
             } else if !rt.target_window_label.is_empty() && rt.target_window_label == label {
                 2

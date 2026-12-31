@@ -15,6 +15,28 @@ import {
 import remoteIcon from "../assets/remote-window.png";
 import { Logo } from "./Logo";
 
+const moving = new Set<string>();
+async function moveTab(s: Extract<Session, { popOut: unknown }>) {
+  if (!api.remoteWindow?.move) {
+    s.popOut(s.shown[0], true);
+    return;
+  }
+  if (moving.has(s.id)) return;
+  moving.add(s.id);
+  try {
+    const moved = await api.remoteWindow.move({
+      kind: "desktop", code: s.code, settings: s.settings,
+      opts: { hostKey: s.hostKey, resume: s.resumeToken, name: s.hostName, viewOnly: s.viewOnly,
+        application: s.application, shortcutTitle: s.appWindow?.title, overrideQuality: true, playSound: s.audioEnabled },
+    });
+    if (moved && store.get().sessions.includes(s)) closeTab(s.id);
+  } catch (error) {
+    console.warn("Could not move remote session", error);
+  } finally {
+    moving.delete(s.id);
+  }
+}
+
 const DRAG_THRESHOLD = 4;
 const BUSY = new Set(["connecting", "reconnecting"]);
 const keepFocus = (e: React.MouseEvent) => e.preventDefault();
@@ -31,7 +53,7 @@ export function BeingControlledBadge() {
     <button
       type="button"
       className="controlled-ind"
-      title={t("host.beingControlledTip", { n: activeControllers })}
+      data-tooltip={t("host.beingControlledTip", { n: activeControllers })}
       onMouseDown={keepFocus}
       onClick={() => (IS_REMOTE_WINDOW && api.remoteWindow ? void api.remoteWindow.focusMain("assist") : store.openAssist())}
     >
@@ -60,10 +82,9 @@ export function TitleBar({ maximizable = false }: { maximizable?: boolean }) {
       <TabStrip />
       <div className="title-actions">
         <BeingControlledBadge />
-        <ServerIndicator />
-        <AccountButton />
+        {!IS_REMOTE_WINDOW && <><ServerIndicator /><AccountButton /></>}
         {canLock && (
-          <button type="button" className="title-btn" title={t("settings.security.lockNow")} aria-label={t("settings.security.lockNow")} onMouseDown={keepFocus} onClick={lockApp}>
+          <button type="button" className="title-btn" data-tooltip={t("settings.security.lockNow")} aria-label={t("settings.security.lockNow")} onMouseDown={keepFocus} onClick={lockApp}>
             <IconLock size={15} />
           </button>
         )}
@@ -141,7 +162,7 @@ function TabStrip() {
       const detach = event.clientY > el.getBoundingClientRect().bottom + 48;
       cleanup();
       if (detach && s && isDesktop(s) && !s.application && s.shown.length === 1) {
-        s.popOut(s.shown[0], true);
+        void moveTab(s);
       }
     };
     dragCleanupRef.current = cleanup;
@@ -153,13 +174,13 @@ function TabStrip() {
   return (
     <div className="tabstrip" ref={strip} role="tablist">
       {grid && (
-        <div role="tab" aria-selected={view === "grid"} className={`tab pinned ${view === "grid" ? "active" : ""}`} title={t("tabs.grid")} onPointerDown={(e) => e.button === 0 && store.setView("grid")} onMouseDown={keepFocus}>
+        <div role="tab" aria-selected={view === "grid"} className={`tab pinned ${view === "grid" ? "active" : ""}`} data-tooltip={t("tabs.grid")} onPointerDown={(e) => e.button === 0 && store.setView("grid")} onMouseDown={keepFocus}>
           <IconGrid size={15} /><span className="tab-grid-label">{t("tabs.gridShort")}</span><span className="tab-count">{sessions.filter(isDesktop).length}</span>
         </div>
       )}
       {sessions.map((s) => <SessionTab key={s.id} s={s} active={view === s.id} onPress={press} onContextMenu={(x, y, sessionId) => setCtxMenu({ x, y, sessionId })} />)}
       {draft && (
-        <div role="tab" aria-selected={view === "new"} className={`tab draft ${view === "new" ? "active" : ""}`} title={t("tabs.new")} onPointerDown={(e) => e.button === 0 && store.setView("new")} {...middleClickCloses("new")}>
+        <div role="tab" aria-selected={view === "new"} className={`tab draft ${view === "new" ? "active" : ""}`} data-tooltip={t("tabs.new")} onPointerDown={(e) => e.button === 0 && store.setView("new")} {...middleClickCloses("new")}>
           <span className="tab-icon">{draft.busy ? <span className="spinner tiny" /> : <IconMonitor size={15} />}</span>
           <span className="tab-title">{t("tabs.new")}</span>
           {(sessions.length > 0 || IS_REMOTE_WINDOW) && <CloseButton view="new" title={t("tabs.closeDraft")} />}
@@ -167,7 +188,7 @@ function TabStrip() {
       )}
       <button
         className="tab-add"
-        title={t("tabs.newTip")}
+        aria-label={t("tabs.newTip")} data-tooltip={t("tabs.newTip")}
         onMouseDown={keepFocus}
         onClick={() => store.newTab()}
       >
@@ -219,7 +240,7 @@ function TabContextMenu({ x, y, session, hostDesktopCount, onClose }: {
         <button className="dd-item" onClick={() => {
           onClose();
           if (detached) desktop.dockDisplay(target);
-          else desktop.popOut(target, true);
+          else void moveTab(desktop);
         }}>
           <span className="tab-ctx-label">
             {detached ? <IconPopIn size={16} /> : <IconPopOut size={16} />}
@@ -272,7 +293,7 @@ function SessionTab({ s, active, onPress, onContextMenu }: {
     <div
       role="tab" aria-selected={active} data-session={s.id}
       className={`tab ${active ? "active" : ""} ${s.state} ${terminal ? "terminal" : ""}`}
-      title={title}
+      data-tooltip={title}
       onPointerDown={(e) => onPress(e, s.id)}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onContextMenu(e.clientX, e.clientY, s.id); }}
       {...middleClickCloses(s.id)}
@@ -299,7 +320,7 @@ function SessionTab({ s, active, onPress, onContextMenu }: {
 
 function CloseButton({ view, title }: { view: string; title: string }) {
   return (
-    <button className="tab-close" title={title} onPointerDown={(e) => e.stopPropagation()} onMouseDown={keepFocus} onClick={(e) => { e.stopPropagation(); closeTab(view); }}>
+    <button className="tab-close" aria-label={title} data-tooltip={title} onPointerDown={(e) => e.stopPropagation()} onMouseDown={keepFocus} onClick={(e) => { e.stopPropagation(); closeTab(view); }}>
       <IconClose size={12} />
     </button>
   );
@@ -321,13 +342,13 @@ export function WindowButtons({ maximizable = false }: { maximizable?: boolean }
   }, [frame, maximizable]);
   return (
     <div className="win-buttons">
-      <button type="button" className="win-btn" title={t("window.minimize")} onMouseDown={keepFocus} onClick={() => void frame.minimize()}><IconWinMinimize /></button>
+      <button type="button" className="win-btn" aria-label={t("window.minimize")} data-tooltip={t("window.minimize")} onMouseDown={keepFocus} onClick={() => void frame.minimize()}><IconWinMinimize /></button>
       {maximizable && (
-        <button type="button" className="win-btn" title={t(maximized ? "window.restore" : "window.maximize")} onMouseDown={keepFocus} onClick={() => void frame.toggleMaximize()}>
+        <button type="button" className="win-btn" data-tooltip={t(maximized ? "window.restore" : "window.maximize")} onMouseDown={keepFocus} onClick={() => void frame.toggleMaximize()}>
           {maximized ? <IconWinRestore /> : <IconWinMaximize />}
         </button>
       )}
-      <button type="button" className="win-btn close" title={t("window.close")} onClick={() => void frame.close()}><IconWinClose /></button>
+      <button type="button" className="win-btn close" aria-label={t("window.close")} data-tooltip={t("window.close")} onClick={() => void frame.close()}><IconWinClose /></button>
     </div>
   );
 }

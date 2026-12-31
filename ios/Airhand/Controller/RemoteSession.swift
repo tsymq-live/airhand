@@ -846,9 +846,9 @@ final class RemoteSession {
     }
 
     private func decodableMaxShort(_ q: Quality) -> Int {
-        var s = q.maxShort
-        if let d = displays.first(where: { $0.index == currentDisplay }), let viewport {
-            s = viewport.limit(d.width, d.height, cap: s, auto: q.maxShort > 0 && Preset.match(q) != nil)
+        var s = q.resolutionOverride.flatMap { $0 >= 0 ? $0 : nil } ?? q.maxShort
+        if (q.resolutionOverride ?? -1) < 0, let d = displays.first(where: { $0.index == currentDisplay }), let viewport {
+            s = viewport.limit(d.width, d.height, cap: s, auto: q.resolutionOverride == -1 || (q.maxShort > 0 && Preset.match(q) != nil))
         }
         if let (c, limit) = frameLimit, c == q.codec { s = VideoFit.stricter(s, limit) }
         return s

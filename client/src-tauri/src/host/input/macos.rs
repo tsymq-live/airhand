@@ -9,7 +9,50 @@ use objc2_core_graphics::{
 };
 use tracing::warn;
 
-use super::mackeys::{self, Modifier};
+use super::mackeys::{self, Modifier, ForceQuit};
+use std::sync::Weak;
+use block2::{DynBlock, RcBlock};
+use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
+use objc2::runtime::Bool;
+unsafe extern "C" {
+    fn ah_show_force_quit(remaining: &DynBlock<dyn Fn(Bool) -> f32>) -> i32;
+}
+
+/// 模拟的 ⌘⌥Esc 不一定能打开系统窗口。让访达打开苹果菜单里的“强制退出…”。
+fn show_force_quit(active: Weak<()>, start: Instant) -> i32 {
+    // 所有 AX 查询共用一秒。访达响应期间可能已断开、切到仅观看或锁屏。
+    let remaining = RcBlock::new(move |press: Bool| {
+        if (press.as_bool() && macos::screen_locked() != Some(false)) || active.strong_count() == 0
+        {
+            return 0.0;
+        }
+        1.0 - start.elapsed().as_secs_f32()
+    });
+    unsafe { ah_show_force_quit(&remaining) }
+}
+
+fn request_force_quit(active: Weak<()>) -> bool {
+    if !macos::accessibility_allowed() {
+        return false; // 只有 CGEvent 权限时仍按原样发键
+    }
+    // 不能等访达响应才松开修饰键。
+    let start = Instant::now();
+    DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(
+        DispatchQoS::UserInitiated,
+    ))
+    .exec_async(move || {
+        if active.strong_count() == 0 || macos::screen_locked() != Some(false) {
+            return;
+        }
+        let ax_error = show_force_quit(active, start);
+        if ax_error != 0 {
+            warn!(ax_error, "Finder didn't confirm the Force Quit menu action");
+        }
+    });
+    true
+}
+
+
 use crate::host::macos::{self, Display};
 
 const UNITS_PER_PIXEL: f64 = 1.2;
@@ -76,6 +119,7 @@ unsafe extern "C" {
 pub struct MacInjector {
     source: Option<Source>,
     keys: HashSet<u16>,
+    force_quit: ForceQuit,
     buttons: HashSet<MouseButton>,
     caps: bool,
     caps_synced: bool,
@@ -118,6 +162,9 @@ impl MacInjector {
                     let Some(kc) = mackeys::lookup(code) else {
                         continue;
                     };
+                    if self.force_quit.intercept(kc, *down, &self.keys, request_force_quit) {
+                        continue;
+                    }
                     let repeat = if *down {
                         !self.keys.insert(kc)
                     } else if self.keys.remove(&kc) {
@@ -141,6 +188,7 @@ impl MacInjector {
     }
 
     pub fn release_all(&mut self) {
+        self.force_quit = ForceQuit::default();
         let mut keys: Vec<u16> = self.keys.iter().copied().collect();
         keys.sort_by_key(|&k| mackeys::modifier(k).is_some());
         for kc in keys {

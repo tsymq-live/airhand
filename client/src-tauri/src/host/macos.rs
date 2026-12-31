@@ -58,6 +58,8 @@ pub fn screen_allowed() -> bool {
     unsafe { CGPreflightScreenCaptureAccess() }
 }
 
+pub fn accessibility_allowed() -> bool { unsafe { AXIsProcessTrusted() != 0 } }
+
 pub fn input_allowed() -> bool {
     unsafe { AXIsProcessTrusted() != 0 || CGPreflightPostEventAccess() }
 }

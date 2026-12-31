@@ -393,7 +393,10 @@ fun PhoneSession(
                 if (settings.showStats && !covered && !(inputBar && landscape)) StatsHud(session)
                 messages.forEach { (key, text) ->
                     Box(Modifier.padding(horizontal = 44.dp)) {
-                        NoticePill(text) { dismissed = dismissed + key }
+                        androidx.compose.runtime.key(key, text) {
+                            val seconds = noticeSeconds()
+                            if (seconds > 0) NoticePill("$text  ·  ${seconds}s") { dismissed = dismissed + key }
+                        }
                     }
                 }
             }
@@ -520,7 +523,8 @@ fun PhoneSession(
         }
 
         if (guestThrottled && phase == RemoteSession.Phase.Live && "guestThrottled" !in dismissed) {
-            Surface(
+            val seconds = noticeSeconds()
+            if (seconds > 0) Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = Color(0xE6261E10),
                 modifier = Modifier
@@ -534,7 +538,7 @@ fun PhoneSession(
                 ) {
                     Icon(Icons.Outlined.WarningAmber, null, tint = Brand.warn, modifier = Modifier.size(18.dp))
                     Text(
-                        stringResource(R.string.guest_throttled_banner),
+                        stringResource(R.string.guest_throttled_banner) + "  ·  ${seconds}s",
                         color = Color.White,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f, fill = false),
@@ -1403,12 +1407,23 @@ private fun Quality(session: RemoteSession) {
     val q by session.quality.collectAsState()
     val hello by session.hello.collectAsState()
     val encoder by session.encoder.collectAsState()
+    Text(stringResource(R.string.hud_resolution), modifier = Modifier.padding(horizontal = 24.dp))
+    FlowRow(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(-1, 0, 540, 720, 1080, 1440, 2160).forEach { short ->
+            FilterChip(selected = (q.resolution ?: if (q.maxShort == 0) 0 else -1) == short, onClick = { session.setQuality(q.copy(resolution = short)) },
+                label = { Text(when (short) {
+                    -1 -> stringResource(R.string.quality_auto)
+                    0 -> stringResource(R.string.quality_native)
+                    else -> "${short}p"
+                }) })
+        }
+    }
     val current = Preset.match(q)
     Preset.entries.forEach { p ->
         Row(
             Modifier
                 .fillMaxWidth()
-                .clickable { session.setQuality(p.quality(q.codec)) }
+                .clickable { session.setQuality(p.quality(q.codec).copy(resolution = q.resolution)) }
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

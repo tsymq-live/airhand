@@ -67,6 +67,8 @@ for (const [key, names] of Object.entries({
 }))
   for (const name of names) folders.set(name, folders.get(key));
 
+export const isShortcutFolder = (name: string) => folders.has(name.toLowerCase());
+
 export function fileExtension(name: string) {
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";

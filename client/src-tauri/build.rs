@@ -38,6 +38,11 @@ fn main() {
                 .file(curtain)
                 .file(annotation)
                 .compile("airhand_curtain");
+            for src in ["src/host/input/force_quit.m", "src/host/encoder/riv/snapshot.m", "src/hotkeys.m"] {
+                println!("cargo:rerun-if-changed={src}");
+            }
+            println!("cargo:rustc-link-lib=framework=Carbon");
+            println!("cargo:rustc-link-lib=framework=ApplicationServices");
             let video = "src/metal/player.m";
             println!("cargo:rerun-if-changed={video}");
             cc::Build::new()
@@ -45,6 +50,9 @@ fn main() {
                 .flag("-fobjc-arc")
                 .flag("-fblocks")
                 .file(video)
+                .file("src/host/input/force_quit.m")
+                .file("src/host/encoder/riv/snapshot.m")
+                .file("src/hotkeys.m")
                 .compile("airhand_metal");
             awdl_helper();
             for framework in [

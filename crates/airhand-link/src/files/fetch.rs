@@ -198,6 +198,8 @@ impl RemoteOffer {
     }
 
     /// 图片公告才自动读取；即使是名叫 clipboard.png 的普通文件也必须等用户粘贴。
+    pub(crate) fn is_image(&self) -> bool { self.image_size.is_some() }
+
     pub fn image(&self) -> Option<RemoteFile> {
         let size = self.image_size?;
         let [file] = self.items() else { return None };

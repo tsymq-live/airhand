@@ -899,6 +899,11 @@ pub(super) async fn run(
                         match &apply_slot {
                             Some((enabled, queue, notify)) => {
                                 if enabled.load(Ordering::Relaxed) {
+                                    if !offer.is_image() {
+                                        out.event(SessionEvent::ClipboardFiles {
+                                            clip: offer.clip(), items: offer.items().to_vec(),
+                                        }).map_err(|_| ui_closed())?;
+                                    }
                                     let prev =
                                         queue.lock().unwrap().replace(ClipApply::Files(offer));
                                     if let Some(ClipApply::Files(old)) = prev {

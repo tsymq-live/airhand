@@ -1083,7 +1083,11 @@ fn activate_console(app: &AppHandle) {
 #[tauri::command]
 async fn open_session_tool(app: AppHandle, request: serde_json::Value) -> Result<(), Problem> {
     app.state::<AppState>().ensure_unlocked()?;
+    let move_id = request["moveId"].as_str().filter(|id| {
+        id.len() == 36 && id.bytes().all(|ch| ch.is_ascii_hexdigit() || ch == b'-')
+    });
     let tool = match request["opts"]["tool"].as_str() {
+        None if move_id.is_some() && request["kind"] == "desktop" => "desktop",
         Some("files") => "files",
         Some("ports") => "ports",
         _ => return Err(Problem::failed("invalid session tool")),
@@ -1092,12 +1096,14 @@ async fn open_session_tool(app: AppHandle, request: serde_json::Value) -> Result
     if code.is_empty() || code.len() > 16 || !code.bytes().all(|c| c.is_ascii_digit()) {
         return Err(Problem::failed("invalid device code"));
     }
-    let title = if tool == "files" {
+    let title = if tool == "desktop" {
+        tr!("远程控制", "Remote control")
+    } else if tool == "files" {
         tr!("文件传输", "File transfer")
     } else {
         tr!("端口映射", "Port mapping")
     };
-    let label = format!("{TOOL_PREFIX}{tool}-{code}");
+    let label = format!("{TOOL_PREFIX}{tool}-{}", move_id.unwrap_or(code));
     if let Some(w) = app.get_webview_window(&label) {
         let _ = w.unminimize();
         return w.set_focus().map_err(Problem::failed);
@@ -1113,14 +1119,37 @@ async fn open_session_tool(app: AppHandle, request: serde_json::Value) -> Result
     let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()));
     #[cfg(not(target_os = "macos"))]
     let builder = builder.data_directory(shared_webview_dir(&app.state::<AppState>()));
-    let result = builder
-        .initialization_script(format!(
+    let builder = if tool == "desktop" {
+        let handle = app.clone();
+        let builder = builder
+            .on_permission_request(|view, kind| {
+                if matches!(kind, PermissionKind::Microphone | PermissionKind::Camera)
+                    && console::is_console_page(&view)
+                { PermissionResponse::Allow } else { PermissionResponse::Default }
+            })
+            .on_new_window(move |url, features| popout::on_new_window(&handle, url, features))
+            .initialization_script(format!(
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_WINDOW__ = 'remote';",
+                i18n::current().code()
+            ))
+            .inner_size(1280., 812.)
+            .min_inner_size(820., 560.);
+        #[cfg(target_os = "macos")]
+        let builder = builder.initialization_script(metal::decoder_script())
+            .title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(16.0, 20.0));
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.decorations(false);
+        builder
+    } else {
+        builder.initialization_script(format!(
             "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_WINDOW__ = 'remote'; window.__AIRHAND_TOOL__ = '{tool}';",
             i18n::current().code()
         ))
-        .title(format!("{title} · Airhand Plus"))
         .inner_size(980., 650.)
         .min_inner_size(760., 540.)
+    };
+    let result = builder.title(format!("{title} · Airhand Plus"))
         .center()
         .incognito(true)
         .disable_drag_drop_handler()
@@ -1221,6 +1250,22 @@ fn window_fullscreen(window: tauri::WebviewWindow) -> Result<bool, Problem> {
 #[tauri::command]
 fn warp_pointer(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(), Problem> {
     pointer::warp(&window, x, y).map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn mac_shortcuts(app: AppHandle, window: tauri::WebviewWindow, state: tauri::State<'_, AppState>,
+                 active: bool, label: Option<String>) -> bool {
+    unsafe extern "C" {
+        fn ah_window_hotkeys(raw: *mut std::ffi::c_void, enable: bool) -> bool;
+    }
+    let target = match label {
+        Some(label) => popout::window(&app, &label),
+        None => Some(window),
+    };
+    target.and_then(|w| w.ns_window().ok()).is_some_and(|ptr| unsafe {
+        ah_window_hotkeys(ptr, active && !state.is_app_locked())
+    })
 }
 
 #[tauri::command]
@@ -2977,6 +3022,8 @@ pub fn run() {
             set_fullscreen,
             window_fullscreen,
             warp_pointer,
+            #[cfg(target_os = "macos")]
+            mac_shortcuts,
             set_keyboard_capture,
             popout_set_fullscreen,
             popout_fullscreen,

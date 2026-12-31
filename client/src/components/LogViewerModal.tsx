@@ -153,7 +153,7 @@ export function LogViewerModal() {
             type="button"
             className="log-close-btn"
             aria-label={t("logs.close")}
-            title={t("logs.close")}
+            data-tooltip={t("logs.close")}
             onClick={() => store.closeLogViewer()}
           >
             <IconClose size={16} />
@@ -162,7 +162,7 @@ export function LogViewerModal() {
 
         {snap?.logDir && (
           <div className="log-modal-meta">
-            <span className="log-dir-path" title={snap.logDir}>{snap.logDir}</span>
+            <span className="log-dir-path" data-tooltip={snap.logDir}>{snap.logDir}</span>
             <button
               type="button"
               className="chip-btn"
@@ -257,7 +257,7 @@ export function LogViewerModal() {
         {error && <div className="log-status error">{error}</div>}
         {exportedPath && (
           <div className="log-status ok">
-            <span className="log-status-text" title={exportedPath}>
+            <span className="log-status-text" data-tooltip={exportedPath}>
               {t("logs.exportedTo", { path: exportedPath })}
             </span>
             <button

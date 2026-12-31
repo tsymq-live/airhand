@@ -59,7 +59,7 @@ struct DevicePrefs: Codable, Equatable {
         if let mic { o["mic"] = mic }
         if let clipboardSync { o["clipboardSync"] = clipboardSync }
         if let gamepad { o["gamepad"] = gamepad }
-        if let quality { o["quality"] = quality.json }
+        if let quality { o["quality"] = quality.preferenceJSON }
         if let codec { o["codec"] = codec }
         if let swapCtrlCommand { o["swapCtrlCommand"] = swapCtrlCommand }
         if let displayName { o["displayName"] = displayName }
@@ -174,7 +174,7 @@ struct DevicePrefs: Codable, Equatable {
         if let mic = next.mic { out["mic"] = mic }
         if let clipboardSync = next.clipboardSync { out["clipboardSync"] = clipboardSync }
         if let gamepad = next.gamepad { out["gamepad"] = gamepad }
-        if let quality = next.quality { out["quality"] = quality.json }
+        if let quality = next.quality { out["quality"] = quality.preferenceJSON }
         if let codec = next.codec { out["codec"] = codec }
         if let swapCtrlCommand = next.swapCtrlCommand { out["swapCtrlCommand"] = swapCtrlCommand }
         if let displayName = next.displayName { out["displayName"] = displayName }
@@ -290,5 +290,13 @@ struct LocalDeviceIdentity: Equatable {
         if !localCode.isEmpty && !candCode.isEmpty && candCode == localCode { return true }
 
         return false
+    }
+}
+
+private extension Quality {
+    var preferenceJSON: JSON {
+        var result = json
+        result["resolution"] = resolutionOverride
+        return result
     }
 }

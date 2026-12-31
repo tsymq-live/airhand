@@ -1,3 +1,4 @@
+import { ConnectionDefaults } from "./ConnectionDefaults";
 import { DeviceActions } from "./DeviceActions";
 import { CopyDeviceCode } from "./CopyDeviceCode";
 import { useWallpaper } from "./Wallpaper";
@@ -126,7 +127,7 @@ export function ConnectView({ integratedChrome = false }: { integratedChrome?: b
           <header className="home-topbar" data-tauri-drag-region="deep">
             <div className="home-topbar-actions">
               <BeingControlledBadge /><ServerIndicator /><AccountButton />
-              {canLock && <button type="button" className="title-btn" title={t("settings.security.lockNow")} aria-label={t("settings.security.lockNow")} onClick={lockApp}><IconLock size={15} /></button>}
+              {canLock && <button type="button" className="title-btn" data-tooltip={t("settings.security.lockNow")} aria-label={t("settings.security.lockNow")} onClick={lockApp}><IconLock size={15} /></button>}
             </div>
             {api.frame && !NATIVE_WINDOW_BUTTONS && <WindowButtons />}
           </header>
@@ -305,7 +306,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
           <input value={query} aria-label={t("home.deviceSearch")} placeholder={t("home.deviceSearch")} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQuery("")} />
           {query && <button type="button" className="dl-search-clear" aria-label={t("connect.clear")} onClick={() => setQuery("")}><IconClose size={13} /></button>}
         </label>
-        <button type="button" className="dl-refresh-btn" title={t("home.refresh")} aria-label={t("home.refresh")} onClick={() => void handleRefresh()}>
+        <button type="button" className="dl-refresh-btn" data-tooltip={t("home.refresh")} aria-label={t("home.refresh")} onClick={() => void handleRefresh()}>
           <IconRefresh size={18} className={refreshing || cloudLoading ? "spin" : undefined} />
         </button>
       </div>
@@ -329,8 +330,8 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
                   <button type="button" className="dl-chip-btn" onClick={() => setGroupFilter(g.id)}>
                     <span>{g.name}</span><span className="dl-chip-count">{groupCounts.map.get(g.id) ?? 0}</span>
                   </button>
-                  <button type="button" className="group-mini-btn" title={t("devices.rename")} onClick={() => setEditingGroupId(g.id)}><IconPencil size={11} /></button>
-                  <button type="button" className="group-mini-btn" title={t("cloud.deleteGroup")} onClick={() => void deleteCloudGroup(g.id).catch(onErrNotice)}><IconClose size={11} /></button>
+                  <button type="button" className="group-mini-btn" aria-label={t("devices.rename")} data-tooltip={t("devices.rename")} onClick={() => setEditingGroupId(g.id)}><IconPencil size={11} /></button>
+                  <button type="button" className="group-mini-btn" aria-label={t("cloud.deleteGroup")} data-tooltip={t("cloud.deleteGroup")} onClick={() => void deleteCloudGroup(g.id).catch(onErrNotice)}><IconClose size={11} /></button>
                 </>
               )}
             </div>
@@ -399,7 +400,7 @@ function DeviceListPage({ onGoAssist }: { onGoAssist: () => void }) {
           <div className="dl-table" role="table" aria-label={t("home.nav.devices")}>
             <div className="dl-thead" role="row">
               <div className="dl-th dl-col-name" role="columnheader" aria-sort={sortMode === "name" ? "ascending" : "none"}>
-                <button type="button" className="dl-sort-btn" title={t("home.sortHint")} onClick={() => setSortMode(m => m === "name" ? "default" : "name")}>
+                <button type="button" className="dl-sort-btn" data-tooltip={t("home.sortHint")} onClick={() => setSortMode(m => m === "name" ? "default" : "name")}>
                   {t("home.colName")}<IconSort size={13} className={sortMode === "name" ? "active" : undefined} />
                 </button>
               </div>
@@ -504,7 +505,7 @@ function DeviceTableRow({
       className={`dl-tr ${row.online === false && !session ? "is-offline" : ""} ${canConnect && !editing ? "can-connect" : ""}`}
       role="row"
       tabIndex={canConnect && !editing ? 0 : undefined}
-      title={[rowConnectHint, statusLabel, rtt != null && Math.round(rtt) + " ms",
+      data-tooltip={[rowConnectHint, statusLabel, rtt != null && Math.round(rtt) + " ms",
         seen && t("home.lastSeen", { time: lastSeen(seen) })].filter(Boolean).join(" · ")}
       onDoubleClick={(e) => {
         if (canQuickConnectFromRowEvent(e.target, { canConnect, editing, menuOpen })) onConnect();
@@ -533,8 +534,8 @@ function DeviceTableRow({
           ) : (
             <>
               <div className="dl-title-line">
-                <span className="dl-name-text" title={[row.hostname, row.os, row.code && fmtCode(row.code), rowConnectHint].filter(Boolean).join(" · ")}>{row.title}</span>
-                {row.local?.unlockPin && <span className="dl-pin-badge" title={t("devices.unlockPinBadge")} aria-label={t("devices.unlockPinBadge")}><IconLock size={12} /></span>}
+                <span className="dl-name-text" data-tooltip={[row.hostname, row.os, row.code && fmtCode(row.code), rowConnectHint].filter(Boolean).join(" · ")}>{row.title}</span>
+                {row.local?.unlockPin && <span className="dl-pin-badge" data-tooltip={t("devices.unlockPinBadge")} aria-label={t("devices.unlockPinBadge")}><IconLock size={12} /></span>}
               </div>
             </>
           )}
@@ -545,7 +546,7 @@ function DeviceTableRow({
         {row.source === "local" || !groups.length ? "—" : (
           <div className="menu-anchor dl-group-anchor">
             <button type="button" className="dl-group-tag" aria-expanded={groupOpen}
-              title={t("cloud.moveGroup")} aria-label={t("cloud.moveGroup") + " · " + (group || t("home.noGroup"))}
+              data-tooltip={t("cloud.moveGroup")} aria-label={t("cloud.moveGroup") + " · " + (group || t("home.noGroup"))}
               onClick={() => setGroupOpen(v => !v)}>{group || "—"}</button>
             {groupOpen && (
               <Popover className="dropdown left dl-group-popup" onClose={() => setGroupOpen(false)}>
@@ -564,7 +565,7 @@ function DeviceTableRow({
         <DeviceActions compact disabled={!canStart} onFiles={onFiles} onPorts={onPorts} onApp={isWindowsOrUnknownOs(row.os) ? onApp : undefined}
           onViewOnly={onViewOnly} onTerminal={onTerminal} />
         {row.online === false && !session ? (
-          <span title={t(wakeStatus === "ready" ? "home.wake.ready" : wakeStatus === "noRelay" ? "home.wake.noRelay" : "home.wake.unsupported")}>
+          <span data-tooltip={t(wakeStatus === "ready" ? "home.wake.ready" : wakeStatus === "noRelay" ? "home.wake.noRelay" : "home.wake.unsupported")}>
             <button type="button" disabled={!canWake} aria-busy={waking} className="dl-connect-btn" onClick={() => void wake()}>
               {waking ? <span className="spinner tiny" /> : <IconPower size={14} />}{t("home.wake")}
             </button>
@@ -575,11 +576,12 @@ function DeviceTableRow({
           </button>
         )}
         <div className="menu-anchor">
-          <button type="button" className={`dl-more-btn ${menuOpen ? "on" : ""}`} title={t("home.more")} aria-label={t("home.more")} aria-expanded={menuOpen} onClick={onToggleMenu}>
+          <button type="button" className={`dl-more-btn ${menuOpen ? "on" : ""}`} data-tooltip={t("home.more")} aria-label={t("home.more")} aria-expanded={menuOpen} onClick={onToggleMenu}>
             <IconMoreVertical size={16} />
           </button>
           {menuOpen && (
             <Popover className="dropdown dl-row-menu" onClose={onCloseMenu}>
+              <div className="dl-overflow-actions">
               <button type="button" className="dd-item" disabled={!canStart} onClick={onFiles}><span className="dd-main"><IconFileTransfer size={15} /><span>{t("devices.files")}</span></span></button>
               {onPorts && <button type="button" className="dd-item" disabled={!canStart} onClick={onPorts}><span className="dd-main"><IconPortMapping size={15} /><span>{t("devices.ports")}</span></span></button>}
               {isWindowsOrUnknownOs(row.os) && (
@@ -587,6 +589,8 @@ function DeviceTableRow({
               )}
               <button type="button" className="dd-item" disabled={!canStart} onClick={onViewOnly}><span className="dd-main"><IconEye size={15} /><span>{t("connect.viewOnly")}</span></span></button>
               <button type="button" className="dd-item" disabled={!canStart} onClick={onTerminal}><span className="dd-main"><IconTerminal size={15} /><span>{t("devices.terminal")}</span></span></button>
+              </div>
+              <ConnectionDefaults code={row.code} />
               <CopyDeviceCode code={row.code} menu />
               <button type="button" className="dd-item" onClick={onStartEdit}><span className="dd-main"><IconPencil size={14} /><span>{t("devices.rename")}</span></span></button>
               {row.code.length === 6 && isWindowsOrUnknownOs(row.os) && (
@@ -646,7 +650,7 @@ function UnlockPinDialog({ row, savedPin, onClose }: { row: UnifiedDevice; saved
               maxLength={UNLOCK_PIN_MAX_LEN} autoFocus aria-label={t("devices.unlockPinTitle")} placeholder={t("devices.unlockPinPlaceholder")}
               value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, UNLOCK_PIN_MAX_LEN))}
             />
-            <button type="button" className="auth-eye-btn" aria-label={t(show ? "devices.unlockPinHide" : "devices.unlockPinShow")} title={t(show ? "devices.unlockPinHide" : "devices.unlockPinShow")} onClick={() => setShow((v) => !v)}>
+            <button type="button" className="auth-eye-btn" aria-label={t(show ? "devices.unlockPinHide" : "devices.unlockPinShow")} data-tooltip={t(show ? "devices.unlockPinHide" : "devices.unlockPinShow")} onClick={() => setShow((v) => !v)}>
               {show ? <IconEyeOff size={15} /> : <IconEye size={15} />}
             </button>
           </div>
@@ -738,7 +742,7 @@ function HostCodeSection() {
         <div className="assist-host-head-row">
           <div className="assist-host-title-wrap">
             <h2>{t("assist.hostTitle")}</h2>
-            {app?.hostname && <span className="assist-host-name ellipsis" title={app.hostname}>{app.hostname}</span>}
+            {app?.hostname && <span className="assist-host-name ellipsis" data-tooltip={app.hostname}>{app.hostname}</span>}
           </div>
           <span className={`assist-host-status ${statusKind}${fetching ? " trying" : ""}`}>
             <span className="dot" />
@@ -760,7 +764,7 @@ function HostCodeSection() {
               type="button"
               className="chip-btn"
               disabled={busyAction !== null || !rawCode}
-              title={t("assist.refreshCodeHint")}
+              data-tooltip={t("assist.refreshCodeHint")}
               onClick={() => store.setConfirm({ kind: "newCode" })}
             >
               <IconRefresh size={13} className={busyAction === "newCode" ? "spin" : undefined} />
@@ -843,7 +847,7 @@ function HostCodeSection() {
                 return (
                   <li key={c.id} className="assist-controller-item">
                     <span className="assist-controller-main">
-                      <span className="assist-controller-name ellipsis" title={displayName}>{displayName}</span>
+                      <span className="assist-controller-name ellipsis" data-tooltip={displayName}>{displayName}</span>
                       {c.viewOnly && (
                         <span className="badge soft">
                           <IconEye size={11} />
@@ -1093,13 +1097,13 @@ function RemoteAssistPage() {
               {busy && draft.mode === "desktop" ? <span className="spinner" /> : <IconBolt size={18} />}
               <span>{busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}</span>
             </button>
-            <button type="button" className="secondary-btn" disabled={!ready || busy || !online} title={t("connect.viewOnlyTip")} onClick={connectViewOnly}>
+            <button type="button" className="secondary-btn" disabled={!ready || busy || !online} data-tooltip={t("connect.viewOnlyTip")} onClick={connectViewOnly}>
               {busy && draft.mode === "viewOnly" ? <span className="spinner" /> : <IconEye size={18} />}<span>{t("connect.viewOnly")}</span>
             </button>
-            <button type="button" className="secondary-btn" disabled={!ready || busy || !online} title={t("connect.applicationTip")} onClick={connectApp}>
+            <button type="button" className="secondary-btn" disabled={!ready || busy || !online} data-tooltip={t("connect.applicationTip")} onClick={connectApp}>
               {busy && draft.mode === "application" ? <span className="spinner" /> : <IconAppWindow size={18} />}<span>{t("connect.application")}</span>
             </button>
-            <button type="button" className="secondary-btn" disabled={!ready || busy || !online} title={t("connect.terminalTip")} onClick={connectTerminal}>
+            <button type="button" className="secondary-btn" disabled={!ready || busy || !online} data-tooltip={t("connect.terminalTip")} onClick={connectTerminal}>
               {busy && draft.mode === "terminal" ? <span className="spinner" /> : <IconTerminal size={18} />}<span>{t("connect.terminal")}</span>
             </button>
             {busy && (

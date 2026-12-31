@@ -135,6 +135,50 @@ export class TerminalSession {
   private resizeObs: ResizeObserver | null = null;
   private resizeTimer: number | undefined;
   private termId = 0;
+  private counter = 0;
+  private owner?: TerminalSession;
+  tabs: TerminalSession[] = [this];
+  active: TerminalSession = this;
+  alias = "Shell 1";
+  unread = false;
+  private serial = 1;
+
+  newShell() {
+    if (this.appLocked || this.sid === null || this.tabs.length >= 8 || this.owner) return;
+    const child = new TerminalSession(this.code);
+    child.owner = this;
+    child.sid = this.sid;
+    child.state = "live";
+    child.term.options.windowsPty = this.term.options.windowsPty;
+    child.alias = "Shell " + ++this.serial;
+    this.tabs.push(child);
+    child.openTerminal();
+    this.selectShell(child);
+  }
+
+  selectShell(tab: TerminalSession) {
+    if (!this.tabs.includes(tab)) return;
+    this.active = tab;
+    tab.unread = false;
+    this.emit();
+    tab.focus();
+  }
+
+  closeShell(tab: TerminalSession) {
+    const i = this.tabs.indexOf(tab);
+    if (i < 0 || this.tabs.length === 1) return;
+    this.tabs.splice(i, 1);
+    if (tab !== this) tab.dispose();
+    else {
+      if (this.sid !== null) this.command({ cmd: "terminalClose", sid: this.sid, term: this.termId });
+      this.clearSessionTimers();
+      this.termId = 0;
+      this.token = null;
+      this.termState = "exited";
+      this.term.reset();
+    }
+    this.selectShell(this.active === tab ? this.tabs[Math.min(i, this.tabs.length - 1)] : this.active);
+  }
   private token: string | null = null;
   private received = 0;
   private processed = 0;
@@ -146,6 +190,7 @@ export class TerminalSession {
   setAppLocked(locked: boolean) {
     if (this.appLocked === locked) return;
     this.appLocked = locked;
+    for (const tab of this.tabs) if (tab !== this) tab.setAppLocked(locked);
     if (locked) this.term.blur();
   }
 
@@ -199,6 +244,7 @@ export class TerminalSession {
   getVersion = () => this.version;
 
   private emit() {
+    this.owner?.emit();
     this.version++;
     for (const l of this.listeners) l();
   }
@@ -246,7 +292,11 @@ export class TerminalSession {
     this.retries = 0;
     this.closedReason = null;
     this.state = "live";
-    this.openTerminal();
+    for (const tab of this.tabs) {
+      tab.sid = this.sid;
+      tab.state = "live";
+      tab.openTerminal();
+    }
     this.emit();
     this.onConnected?.(this);
   }
@@ -355,6 +405,7 @@ export class TerminalSession {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    for (const tab of this.tabs) if (tab !== this) tab.dispose();
     this.attempt.invalidate();
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
@@ -362,8 +413,8 @@ export class TerminalSession {
     this.resizeTimer = undefined;
     this.clearSessionTimers();
     if (this.sid !== null) {
-      this.command({ cmd: "terminalClose", sid: this.sid, term: this.termId });
-      this.command({ cmd: "disconnect", sid: this.sid });
+      if (this.termId) this.command({ cmd: "terminalClose", sid: this.sid, term: this.termId });
+      if (!this.owner) this.command({ cmd: "disconnect", sid: this.sid });
     }
     this.sid = null;
     this.state = "closed";
@@ -376,7 +427,7 @@ export class TerminalSession {
     if (this.sid === null) return;
     if (this.termState === "exited" || this.termState === "failed") return;
     this.termState = "opening";
-    this.termId++;
+    this.termId = ++(this.owner ?? this).counter;
     const resume = this.token !== null ? { token: this.token, offset: this.received } : undefined;
     this.command({ cmd: "terminalOpen", sid: this.sid, term: this.termId, size: this.size(), resume });
     const term = this.termId;
@@ -422,6 +473,10 @@ export class TerminalSession {
   }
 
   private onEvent(ev: SessionEvent) {
+    if (!this.owner && "term" in ev && ev.term !== this.termId) {
+      this.tabs.find(tab => tab !== this && tab.termId === ev.term)?.onEvent(ev);
+      return;
+    }
     switch (ev.type) {
       case "hello":
         this.hostName = ev.hostname;
@@ -450,6 +505,10 @@ export class TerminalSession {
       case "terminalOutput": {
         const termId = this.termId;
         if (ev.term !== termId) return;
+        if ((this.owner ?? this).active !== this && !this.unread) {
+          this.unread = true;
+          this.emit();
+        }
         this.received += ev.bytes;
         const end = this.received;
         this.term.write(ev.data, () => {
@@ -482,6 +541,11 @@ export class TerminalSession {
         this.termError = { error: ev.error, detail: ev.detail };
         break;
       case "closed":
+        for (const tab of this.tabs) if (tab !== this) {
+          tab.clearSessionTimers();
+          tab.sid = null;
+          tab.state = "closed";
+        }
         if (this.disposed) return;
         this.attempt.invalidate();
         clearTimeout(this.retryTimer);

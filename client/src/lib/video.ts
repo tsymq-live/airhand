@@ -56,6 +56,7 @@ export interface VideoDebugStats {
 const MAX_DECODING = 8;
 const RIV_FIRST_PICTURE_MS = 250;
 const MAX_QUEUED = 120;
+const MAX_LATE_MS = 100;
 const MAX_BYTES = 32 * 1024 * 1024;
 const FIRST_FRAME_TIMEOUT_MS = 2500;
 const HEVC_FALLBACK_TIMEOUT_MS = 1200;
@@ -308,7 +309,8 @@ export class VideoPlayer {
     this.queuedBytes += v.data.byteLength;
     const behind = this.rivPending !== null && this.queue.length > MAX_DECODING &&
       this.queue[this.queue.length - MAX_DECODING - 1].due <= now + 1;
-    if (behind || this.queue.length > MAX_QUEUED || this.queuedBytes > MAX_BYTES) {
+    const stale = this.decoded > 0 && this.queue.length > 2 && now - this.queue[0].due > MAX_LATE_MS;
+    if (stale || behind || this.queue.length > MAX_QUEUED || this.queuedBytes > MAX_BYTES) {
       // Do not burst 120 stale frames into the decoder after a stalled UI.
       // 高帧率下可能在首图超时前就排满。下一次刷新直接用软件解；两条路径都
       // 不出图时只撤回此视频格式，避免「等首图 → 排满 → 重新要关键帧」循环。
@@ -644,7 +646,10 @@ export class VideoPlayer {
       this.unsupported(this.codec);
       return;
     }
-    if (decoder.decodeQueueSize > 8) {
+    const oldest = this.pending.values().next().value;
+    const delayed = this.decoded > 0 && decoder.decodeQueueSize > 3 &&
+      oldest !== undefined && performance.now() - oldest > MAX_LATE_MS;
+    if (delayed || decoder.decodeQueueSize > MAX_DECODING) {
       if (this.decoded === 0) {
         if (performance.now() - this.configuredAt > 2000) this.unsupported(this.codec);
         else this.armOutputTimer(decoder);

@@ -31,7 +31,7 @@ export const fmtKbps = (k: number) =>
 
 function Label({ text, hint, htmlFor }: { text: string; hint?: string; htmlFor?: string }) {
   return (
-    <label className="qp-label" title={hint} htmlFor={htmlFor}>
+    <label className="qp-label" data-tooltip={hint} htmlFor={htmlFor}>
       {text}
       {hint && <IconInfo size={12} />}
     </label>
@@ -78,7 +78,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
             <button
               key={p.id}
               className={preset === p.id ? "active" : ""}
-              title={presetDesc(p.id)}
+              data-tooltip={presetDesc(p.id)}
               onClick={() => {
                 clearTimeout(timer.current);
                 timer.current = undefined;
@@ -151,7 +151,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
                   : t("quality.noDecoder")
                 : t("quality.noEncoder");
               return (
-                <span key={c} className="segmented-item" title={ok ? codecHint(c) : why}>
+                <span key={c} className="segmented-item" data-tooltip={ok ? codecHint(c) : why}>
                   <button
                     className={activeCodec === c ? "active" : ""}
                     disabled={!ok}
@@ -186,7 +186,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
       </div>
 
       {encoderLine && (
-        <div className="qp-foot" title={encoderLine}>
+        <div className="qp-foot" data-tooltip={encoderLine}>
           {encoderLine}
         </div>
       )}

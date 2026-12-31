@@ -42,6 +42,7 @@ struct Quality: Equatable, Codable {
     var fps: Int
     var kbps: Int
     var maxShort: Int
+    var resolutionOverride: Int? = nil
     var adaptive = true
     var codec: Codec = .h264
     var rivVideoMask: UInt8 = 0
@@ -50,6 +51,7 @@ struct Quality: Equatable, Codable {
         case fps
         case kbps = "bitrateKbps"
         case maxShort
+        case resolutionOverride
         case adaptive
         case codec
     }
@@ -67,6 +69,7 @@ struct Quality: Equatable, Codable {
         fps = try c.decode(Int.self, forKey: .fps)
         kbps = try c.decode(Int.self, forKey: .kbps)
         maxShort = try c.decode(Int.self, forKey: .maxShort)
+        resolutionOverride = try? c.decode(Int.self, forKey: .resolutionOverride)
         adaptive = (try? c.decode(Bool.self, forKey: .adaptive)) ?? true
         if let s = try? c.decode(String.self, forKey: .codec), let parsed = Codec.fromWire(s) {
             codec = parsed
@@ -82,6 +85,7 @@ struct Quality: Equatable, Codable {
         try c.encode(fps, forKey: .fps)
         try c.encode(kbps, forKey: .kbps)
         try c.encode(maxShort, forKey: .maxShort)
+        try c.encodeIfPresent(resolutionOverride, forKey: .resolutionOverride)
         try c.encode(adaptive, forKey: .adaptive)
         try c.encode(codec.wire, forKey: .codec)
     }
@@ -100,7 +104,9 @@ struct Quality: Equatable, Codable {
         else { return nil }
         let adaptive = o.optBool("adaptive") ?? true
         let codec = Codec.fromWire(o.str("codec")) ?? .h264
-        return Quality(fps: fps, kbps: kbps, maxShort: maxShort, adaptive: adaptive, codec: codec)
+        var q = Quality(fps: fps, kbps: kbps, maxShort: maxShort, adaptive: adaptive, codec: codec)
+        if let n = o.int("resolution"), (-1...0).contains(n) || (64...65535).contains(n) { q.resolutionOverride = n }
+        return q
     }
 }
 

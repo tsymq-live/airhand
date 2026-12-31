@@ -578,7 +578,10 @@ export class RemoteInput {
           this.ime.position((e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height);
         }
       }
+      const wasCapturing = this._capturing;
       this.focus();
+      // Retry a foreground check that raced window activation.
+      if (wasCapturing && this._capturing && !this.pressed.size) this.onCaptureChange?.(true);
       if (this.gamePaused) {
         try { c.setPointerCapture(e.pointerId); } catch {}
         this.swallowing = true;

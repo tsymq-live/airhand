@@ -30,6 +30,8 @@ pub use dxgi::{D3dSource, GpuFrame, ignore_gpu_preference};
 pub(crate) use dxgi::{Rotation, adapter1_luid, create_device, hardware_adapters};
 #[cfg(target_os = "macos")]
 pub use sck::GpuFrame;
+#[cfg(target_os = "macos")]
+pub(crate) use sck::Nv12;
 
 #[cfg(not(any(windows, target_os = "macos")))]
 #[derive(Clone)]
@@ -647,7 +649,7 @@ impl Source {
         match self {
             Self::Display(i) => open(*i, fps, max_short, draw),
             #[cfg(windows)]
-            Self::Window(target) => window::open(target.clone()),
+            Self::Window(target) => window::open(target.clone(), fps),
             #[cfg(target_os = "linux")]
             Self::Wayland(super::wayland::Share::Wlr(desktop), i) => Ok(Box::new(wlr::Capture::open(desktop, *i)?)),
             #[cfg(target_os = "linux")]

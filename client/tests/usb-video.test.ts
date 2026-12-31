@@ -105,3 +105,18 @@ test("屏幕输出只允许本地端点，保留原始尺寸；读者打开时�
     assert.equal(copies, 1);
   } finally { globalThis.WebSocket = old; }
 });
+
+test("OBS output coalesces presentation callbacks and cancels on close", async () => {
+  let reads = 0;
+  const output = new ScreenOutput("ws://127.0.0.1", () => { reads++; return null; }, () => {});
+  const initial = reads;
+  output.schedule();
+  output.schedule();
+  assert.equal(reads, initial);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(reads, initial + 1);
+  output.schedule();
+  output.close();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(reads, initial + 1);
+});
