@@ -1,5 +1,6 @@
 package app.airhand.android.ui.session
 
+import app.airhand.android.core.VirtualDisplayRes
 import app.airhand.android.core.PhoneScreenMode
 import app.airhand.android.core.PortraitAutoState
 import app.airhand.android.core.PrivacyState
@@ -11,6 +12,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PortraitAutoStateTest {
+    @Test
+    fun portraitPresetRequestsPrivacyUnlessBlockedOrAlreadyActive() {
+        assertTrue(VirtualDisplayRes.needsPortraitPrivacy(1440, 3468, null, null))
+        assertTrue(VirtualDisplayRes.needsPortraitPrivacy(1080, 1920, null, PrivacyState.OFF))
+        assertFalse(VirtualDisplayRes.needsPortraitPrivacy(1920, 1080, null, PrivacyState.OFF))
+        assertFalse(VirtualDisplayRes.needsPortraitPrivacy(0, 0, null, null))
+        assertFalse(VirtualDisplayRes.needsPortraitPrivacy(1080, 1920, false, PrivacyState.OFF))
+        for (state in listOf(PrivacyState.NOT_ALLOWED, PrivacyState.UNAVAILABLE, PrivacyState.ON,
+            PrivacyState.STARTING, PrivacyState.SCREEN_ONLY)) {
+            assertFalse(VirtualDisplayRes.needsPortraitPrivacy(1080, 1920, null, state))
+        }
+    }
+
     @Test
     fun defaultDesktopKeepsPrivacyWhenRotated() {
         var state = PortraitAutoState()

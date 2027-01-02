@@ -67,7 +67,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material3.AlertDialog
+import app.airhand.android.ui.AppDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -517,7 +517,7 @@ private fun TerminalScreen(
         }, onDismiss = { copying = null })
     }
     if (help) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { help = false },
             title = { Text(stringResource(R.string.terminal)) },
             text = { Text(stringResource(R.string.terminal_help)) },

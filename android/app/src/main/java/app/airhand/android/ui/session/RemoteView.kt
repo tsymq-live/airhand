@@ -520,7 +520,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             val y = content.top + gestures.cursorY * content.height()
             val bmp: Bitmap? = cursor.bitmap
             if (bmp != null) {
-                val s = (content.width() / max(1, videoW)).coerceIn(22 * density / bmp.height, 44 * density / bmp.height)
+                val span = max(bmp.width, bmp.height)
+                val s = (content.width() / max(1, videoW)).coerceIn(22 * density / span, 44 * density / span)
                 canvas.save()
                 canvas.translate(x - cursor.hotX * s, y - cursor.hotY * s)
                 canvas.scale(s, s)

@@ -58,8 +58,7 @@ struct SessionOverlay: View {
 struct SessionBanner: View {
     let session: RemoteSession
     let app: AppModel
-    @State private var hidden: Set<String> = []
-    @State private var remaining: [String: Int] = [:]
+    @State private var hidden: [String: String] = [:]
 
     private var lines: [(String, String, Color)] {
         var out: [(String, String, Color)] = []
@@ -72,55 +71,71 @@ struct SessionBanner: View {
             if let text = Messages.notice(n, host: session.os) { out.append((k, text, Theme.warn)) }
         }
         if let e = session.audioError { out.append(("audio", L.t("audio_playback_failed", e), Theme.warn)) }
-        return out.filter { !hidden.contains($0.0) }
+        return out
     }
 
     var body: some View {
+        let notices = lines
         VStack(spacing: 8) {
             if let t = app.toast {
-                HStack(spacing: 10) {
-                    Text(t.text).font(.footnote.weight(.medium)).foregroundStyle(.white)
-                    if let a = t.action {
-                        Button(a) {
-                            app.toastAction?()
-                            app.toast = nil
-                        }.font(.footnote.weight(.bold)).foregroundStyle(Theme.c3)
-                    }
-                }
-                .padding(.horizontal, 14).padding(.vertical, 9)
-                .background(.ultraThinMaterial, in: Capsule())
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .task(id: t.id) {
-                    try? await Task.sleep(for: .seconds(t.action == nil ? 2.4 : 6))
+                ToastView(toast: t) {
+                    app.toastAction?()
+                    if app.toast?.id == t.id { app.toast = nil }
+                } dismiss: {
                     if app.toast?.id == t.id { withAnimation { app.toast = nil } }
                 }
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
-            ForEach(lines, id: \.0) { k, text, color in
-                Button {
-                    withAnimation { _ = hidden.insert(k) }
-                } label: {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: color == Theme.warn ? "exclamationmark.triangle.fill" : "eye").foregroundStyle(color)
-                        Text(text).font(.footnote).foregroundStyle(.white).multilineTextAlignment(.leading)
-                        Text("\(remaining[k] ?? 8)s").font(.caption.monospacedDigit()).foregroundStyle(Theme.sub)
-                        Image(systemName: "xmark").font(.caption2).foregroundStyle(Theme.faint)
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            if let (key, text, color) = notices.first(where: { hidden[$0.0] != $0.1 }) {
+                SessionNotice(text: text, warning: color == Theme.warn) {
+                    withAnimation { hidden[key] = text }
                 }
-                .buttonStyle(.plain)
-                .task(id: text) {
-                    for second in (1...8).reversed() {
-                        remaining[k] = second
-                        do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                    }
-                    withAnimation { _ = hidden.insert(k) }
-                }
+                .id([key, text])
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .frame(maxWidth: 560)
+        .onChange(of: notices.map { $0.0 }) { _, keys in
+            hidden = hidden.filter { keys.contains($0.key) }
+        }
+        .frame(maxWidth: 480)
         .animation(.spring(duration: 0.3), value: app.toast)
         .preferredColorScheme(.dark)
+    }
+}
+
+private struct SessionNotice: View {
+    let text: String
+    let warning: Bool
+    let dismiss: () -> Void
+    private static let duration = 8
+    @State private var remaining = Self.duration
+
+    var body: some View {
+        let accent = Color(hex: warning ? 0xFFC267 : 0x78E5B1)
+        HStack(spacing: 8) {
+            Image(systemName: warning ? "exclamationmark.triangle" : "eye")
+                .font(.subheadline.weight(.medium)).foregroundStyle(accent)
+                .frame(width: 30, height: 30).background(accent.opacity(0.14), in: Circle())
+            Text(text).font(.subheadline).foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true).padding(.vertical, 12)
+            Text("\(remaining)s").font(.caption.monospacedDigit().weight(.semibold))
+                .foregroundStyle(accent).fixedSize().accessibilityHidden(true)
+            Button(action: dismiss) {
+                Image(systemName: "xmark").font(.footnote.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.8)).frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityLabel(L.t("close"))
+        }
+        .padding(.leading, 12)
+        .modifier(TimedCard(accent: accent, duration: Double(Self.duration)))
+        .task {
+            for second in (1...Self.duration).reversed() {
+                remaining = second
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+            dismiss()
+        }
     }
 }
 
@@ -204,7 +219,8 @@ struct KeyBar: View {
 
     private func keyButton(_ label: String, highlight: KeyboardState.Sticky, _ f: @escaping () -> Void) -> some View {
         Button(action: f) {
-            Text(label).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+            KeyboardKeyFace(label: label, active: highlight != .off)
+                .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
                 .frame(minWidth: 42, minHeight: 34).padding(.horizontal, 6)
                 .background(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)

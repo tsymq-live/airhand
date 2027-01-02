@@ -7,6 +7,25 @@ final class ProtocolTests: XCTestCase {
         return Json.parse(try! Data(contentsOf: url))!
     }()
 
+    func testCursorBoundsKeepHotspotWhenDesktopImageIsPadded() throws {
+        var packet = Data(count: Media.header + 64 * 64 * 4)
+        packet[0] = Media.cursor
+        packet[3] = UInt8(Media.header)
+        func decode(_ data: Data) -> CursorState? {
+            data.withUnsafeBytes { RemoteSession.decodeCursor($0, 64, 64, 32, 24) }
+        }
+        XCTAssertNil(decode(packet))
+        for row in 12...35 { packet[Media.header + (row * 64 + 32) * 4 + 3] = 255 }
+        packet[Media.header + (12 * 64 + 29) * 4 + 3] = 128
+        packet[Media.header + (35 * 64 + 35) * 4 + 3] = 255
+        let shape = try XCTUnwrap(decode(packet))
+        XCTAssertEqual(shape.image?.width, 7)
+        XCTAssertEqual(shape.image?.height, 24)
+        XCTAssertEqual(shape.hotX, 3)
+        XCTAssertEqual(shape.hotY, 12)
+        XCTAssertNil(decode(Data(packet.dropLast())))
+    }
+
     private func hex(_ s: String) -> Data {
         var d = Data()
         var i = s.startIndex

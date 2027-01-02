@@ -46,7 +46,7 @@ import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Support
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material3.AlertDialog
+import app.airhand.android.ui.AppDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -190,7 +190,7 @@ fun ConnectTab(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = if (compactHeader) 12.dp else 20.dp, end = if (compactHeader) 8.dp else 16.dp, top = 16.dp, bottom = 10.dp),
+                    .padding(start = if (compactHeader) 12.dp else 20.dp, end = if (compactHeader) 8.dp else 16.dp, top = 4.dp, bottom = 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 4.dp else 8.dp),
             ) {
@@ -330,7 +330,7 @@ fun ConnectTab(
                     .padding(
                         start = 20.dp,
                         end = if (acct.signedIn) 8.dp else 20.dp,
-                        top = if (acct.signedIn) 12.dp else 20.dp,
+                        top = if (acct.signedIn) 0.dp else 6.dp,
                         bottom = if (acct.signedIn) 4.dp else 8.dp,
                     ),
                 verticalAlignment = Alignment.CenterVertically,
@@ -758,7 +758,7 @@ fun ConnectTab(
         )
     }
     if (serverDetails) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { serverDetails = false },
             title = { Text(stringResource(R.string.server)) },
             text = {

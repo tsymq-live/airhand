@@ -526,11 +526,13 @@ fun TvMenuItem(
     }
 }
 
+internal const val NOTICE_SECONDS = 8
+
 @Composable
 internal fun noticeSeconds(): Int {
-    var seconds by remember { mutableStateOf(8) }
+    var seconds by remember { mutableStateOf(NOTICE_SECONDS) }
     LaunchedEffect(Unit) {
-        repeat(8) {
+        repeat(NOTICE_SECONDS) {
             kotlinx.coroutines.delay(1000)
             seconds--
         }

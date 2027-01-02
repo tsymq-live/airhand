@@ -449,6 +449,10 @@ struct ScreenResolution: Equatable {
 }
 
 enum VirtualDisplayRes {
+    static func needsPortraitPrivacy(width: Int, height: Int, overrideOn: Bool?, state: PrivacyState?) -> Bool {
+        width > 0 && height > width && overrideOn != false && (state.map { $0.usable && !$0.active } ?? true)
+    }
+
     static let minWidth = 640
     static let maxWidth = 7680
     static let minHeight = 480

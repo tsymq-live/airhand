@@ -6,6 +6,10 @@ struct SubscriptionPaywall: View {
     let account: AccountManager
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var inlinePayment: Bool { verticalSizeClass == .compact || typeSize.isAccessibilitySize }
+
     @State private var plans: [JSON] = []
     @State private var selected = ""
     @State private var order: JSON?
@@ -70,28 +74,11 @@ struct SubscriptionPaywall: View {
                 .frame(maxWidth: 680)
                 .padding(16)
                 .frame(maxWidth: .infinity)
+                if inlinePayment { paymentBar }
             }
             .id(order != nil)
             .safeAreaInset(edge: .bottom) {
-                if order == nil, let plan {
-                    VStack(spacing: 8) {
-                        HStack {
-                            Text([text("本次应付", "Due now"), groupName(plan), period(plan)].joined(separator: " · "))
-                                .font(.footnote).foregroundStyle(ink).lineLimit(2)
-                            Spacer(minLength: 6)
-                            Text(price(plan["priceCents"])).font(.title2.bold().monospacedDigit())
-                                .foregroundStyle(ink).layoutPriority(1)
-                        }
-                        Button { Task { await buy() } } label: {
-                            Text(busy ? text("正在创建订单…", "Creating order…") : text("支付宝支付", "Pay with Alipay"))
-                                .font(.headline).foregroundStyle(.white)
-                                .frame(maxWidth: .infinity, minHeight: 48)
-                                .background(blue, in: RoundedRectangle(cornerRadius: 15))
-                        }.disabled(busy)
-                    }
-                    .frame(maxWidth: 680).padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity)
-                    .background(.regularMaterial)
-                }
+                if !inlinePayment { paymentBar }
             }
             .navigationTitle("Airhand Plus")
             .navigationBarTitleDisplayMode(.inline)
@@ -106,6 +93,31 @@ struct SubscriptionPaywall: View {
             .preferredColorScheme(.light)
             .task { await load() }
             .task(id: pending) { await watch(pending) }
+        }
+    }
+
+    @ViewBuilder private var paymentBar: some View {
+        if order == nil, let plan {
+            VStack(spacing: 8) {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(spacing: 6))
+                layout {
+                    Text([text("本次应付", "Due now"), groupName(plan), period(plan)].joined(separator: " · "))
+                        .font(.footnote).foregroundStyle(ink).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                    Text(price(plan["priceCents"])).font(.title2.bold().monospacedDigit())
+                        .foregroundStyle(ink).layoutPriority(1)
+                }
+                Button { Task { await buy() } } label: {
+                    Text(busy ? text("正在创建订单…", "Creating order…") : text("支付宝支付", "Pay with Alipay"))
+                        .font(.headline).foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(blue, in: RoundedRectangle(cornerRadius: 15))
+                }.buttonStyle(.plain).disabled(busy)
+            }
+            .frame(maxWidth: 680).padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity)
+            .background(.regularMaterial)
         }
     }
 

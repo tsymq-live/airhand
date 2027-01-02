@@ -88,6 +88,19 @@ class ProtocolTest {
     }
 
     @Test
+    fun cursorBoundsKeepHotspotWhenDesktopImageIsPadded() {
+        val px = IntArray(64 * 64)
+        val shape = Media.Shape(64, 64, 32, 24)
+        assertNull(RemoteSession.cursorBounds(px, shape))
+        for (row in 12..35) px[row * 64 + 32] = 0xff000000.toInt()
+        px[12 * 64 + 29] = 0x80ffffff.toInt()
+        px[35 * 64 + 35] = 0xffffffff.toInt()
+        assertEquals(Media.Shape(7, 24, 3, 12), RemoteSession.cursorBounds(px, shape))
+        assertEquals(Media.Shape(7, 24, -29, -12), RemoteSession.cursorBounds(px, shape.copy(hotX = 0, hotY = 0)))
+        assertNull(RemoteSession.cursorBounds(IntArray(5), shape))
+    }
+
+    @Test
     fun cursorPixelsRejectOverflowAndConvertRgba() {
         val hdr = ByteArray(Media.HEADER)
         hdr[0] = Media.CURSOR.toByte()

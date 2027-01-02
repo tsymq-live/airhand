@@ -16,6 +16,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +43,12 @@ import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.TabletMac
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -432,6 +440,33 @@ fun CodeInput(
 }
 
 @Composable
+internal fun AppDialog(
+    onDismissRequest: () -> Unit,
+    title: @Composable () -> Unit,
+    text: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null,
+    icon: (@Composable () -> Unit)? = null,
+) {
+    AlertDialog(
+        modifier = Modifier.padding(horizontal = 12.dp),
+        onDismissRequest = onDismissRequest,
+        shape = RoundedCornerShape(24.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        icon = icon,
+        title = {
+            androidx.compose.material3.ProvideTextStyle(
+                MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold), title,
+            )
+        },
+        text = text,
+        confirmButton = confirmButton,
+        dismissButton = dismissButton,
+    )
+}
+
+@Composable
 fun EditTextDialog(
     title: String,
     initial: String,
@@ -448,12 +483,13 @@ fun EditTextDialog(
     var text by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
     val error = validate(text.text)
     val focus = remember { FocusRequester() }
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 OutlinedTextField(
+                    shape = RoundedCornerShape(14.dp),
                     value = text,
                     onValueChange = { text = it },
                     label = label?.let { { Text(it) } },
@@ -469,9 +505,9 @@ fun EditTextDialog(
             LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(text.text) }, enabled = error == null) { Text(confirmLabel) }
+            Button(onClick = { onSave(text.text) }, enabled = error == null, shape = RoundedCornerShape(14.dp)) { Text(confirmLabel) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = { FilledTonalButton(onClick = onDismiss, shape = RoundedCornerShape(14.dp)) { Text(stringResource(R.string.cancel)) } },
     )
 }
 
@@ -484,16 +520,21 @@ fun ConfirmDialog(
     onConfirm: () -> Unit,
     destructive: Boolean = false,
 ) {
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { Text(text) },
+        text = { Text(text, modifier = Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodyMedium) },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(confirm, color = if (destructive) MaterialTheme.colorScheme.error else Color.Unspecified)
-            }
+            Button(
+                onClick = onConfirm,
+                shape = RoundedCornerShape(14.dp),
+                colors = if (destructive) ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ) else ButtonDefaults.buttonColors(),
+            ) { Text(confirm) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        dismissButton = { FilledTonalButton(onClick = onDismiss, shape = RoundedCornerShape(14.dp)) { Text(stringResource(R.string.cancel)) } },
     )
 }
 
@@ -506,27 +547,39 @@ fun <T> ChoiceDialog(
     onDismiss: () -> Unit,
     onSelect: (T) -> Unit,
 ) {
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 options.forEach { o ->
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelect(o) }
-                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                            .background(if (o == selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else Color.Transparent)
+                            .selectable(selected = o == selected, onClick = { onSelect(o) })
+                            .padding(vertical = 14.dp, horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        androidx.compose.material3.RadioButton(selected = o == selected, onClick = { onSelect(o) })
-                        Spacer(Modifier.width(8.dp))
                         Box(Modifier.weight(1f)) { label(o) }
+                        if (o == selected) Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     }
                 }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) } },
     )
+}
+
+@Composable
+internal fun NoticeProgress(accent: Color, durationMs: Int, modifier: Modifier = Modifier) {
+    val fraction = remember(durationMs) { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(durationMs) {
+        fraction.animateTo(0f, tween(durationMs, easing = androidx.compose.animation.core.LinearEasing))
+    }
+    Spacer(modifier.height(3.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.14f)).drawBehind {
+        drawRoundRect(accent, size = size.copy(width = size.width * fraction.value),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2))
+    })
 }

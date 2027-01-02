@@ -99,6 +99,8 @@ final class RemoteSession {
     @ObservationIgnored private var connectedOnce = false
     @ObservationIgnored private var handle: Int64 = 0
     @ObservationIgnored private var sid: Int64 = -1
+    @ObservationIgnored private var loggedCursorState = false
+    @ObservationIgnored private var loggedCursorImage = false
     @ObservationIgnored private var cursorSlots: [Int: CursorState] = [:]
     @ObservationIgnored let sync = AvSync()
     @ObservationIgnored private(set) var decoder: VideoDecoder!
@@ -446,7 +448,6 @@ final class RemoteSession {
             let (settings, privacy, vd, withAudio) = DispatchQueue.main.sync {
                 let eligible = !self.viewOnly && !self.os.isPhone
                 let wantVirtual = eligible && self.portraitAuto.wantsVirtualOnConnect(baseVirtualWanted: self.virtualDisplayWanted)
-                let wantPriv = eligible && self.privacyWanted
                 let cfg: VirtualDisplayConfig?
                 if wantVirtual {
                     let res = self.effectiveVirtualResolution()
@@ -456,6 +457,11 @@ final class RemoteSession {
                     self.lastSentVirtualRes = nil
                     cfg = nil
                 }
+                let portraitPrivacy = cfg.map {
+                    VirtualDisplayRes.needsPortraitPrivacy(width: $0.width, height: $0.height,
+                        overrideOn: self.privacyOverride, state: self.privacyState)
+                } ?? false
+                let wantPriv = eligible && (self.privacyWanted || portraitPrivacy)
                 self.portraitAuto = self.portraitAuto.onConnectPrepared(sentVirtual: cfg != nil, sentPrivacy: wantPriv)
                 return (self.currentSettings(), wantPriv, cfg, self.audioOn && !self.background)
             }
@@ -548,6 +554,8 @@ final class RemoteSession {
         handle = h
         sid = Int64(s)
         cursorSlots.removeAll()
+        loggedCursorState = false
+        loggedCursorImage = false
         resume = Resume.fromJson(ok.arr("resume")) ?? resume
         if let k = ok.str("hostKey"), !k.isEmpty { hostKey = k }
         let safety = ok.str("safety")
@@ -556,6 +564,8 @@ final class RemoteSession {
         grantName = ok.str("hostName") ?? ""
         grantOs = ok.str("hostOs") ?? ""
         main {
+            self.cursor = CursorState()
+            self.onCursor?(self.cursor)
             self.guestThrottled = throttled
             self.safety = safety?.isEmpty == false ? safety : nil
             if !self.grantName.isEmpty, self.saved?.alias.isEmpty != false { self.hostName = self.grantName }
@@ -644,20 +654,29 @@ final class RemoteSession {
                 })
             case Media.cursor:
                 let c = Media.cursor(raw)
-                var shape: CursorState?
+                let shape: CursorState?
                 if let sh = c.shape {
-                    if let img = Self.cursorImage(raw, sh.w, sh.h) {
-                        shape = CursorState(visible: c.visible, image: img, hotX: sh.hx, hotY: sh.hy)
-                        cursorSlots[c.slot] = shape
-                    }
-                } else if c.cached {
-                    shape = cursorSlots[c.slot]
+                    shape = Self.decodeCursor(raw, sh.w, sh.h, sh.hx, sh.hy)
+                    cursorSlots[c.slot] = shape
+                } else {
+                    shape = c.cached ? cursorSlots[c.slot] : nil
                 }
-                var next = shape ?? cursor
-                next.visible = c.visible
-                next.inFrame = c.inFrame
-                cursor = next
-                main { self.onCursor?(next) }
+                if !loggedCursorState {
+                    loggedCursorState = true
+                    Log.info("remote cursor visible=\(c.visible) inFrame=\(c.inFrame)")
+                }
+                if !loggedCursorImage, let image = shape?.image {
+                    loggedCursorImage = true
+                    Log.info("remote cursor image \(image.width)x\(image.height) slot=\(c.slot)")
+                }
+                // Publish the image and its hotspot together on the UI thread.
+                main {
+                    var next = shape ?? (c.shape == nil && !c.cached ? self.cursor : CursorState())
+                    next.visible = c.visible
+                    next.inFrame = c.inFrame
+                    self.cursor = next
+                    self.onCursor?(next)
+                }
             case Media.audio:
                 let hl = Media.headerLen(raw)
                 let start = raw[1] & 1 != 0
@@ -1285,6 +1304,15 @@ final class RemoteSession {
         persistPrefs()
     }
 
+    private func requestPortraitPrivacy() {
+        guard !os.isPhone else { return }
+        let res = effectiveVirtualResolution()
+        guard VirtualDisplayRes.needsPortraitPrivacy(width: res.width, height: res.height,
+            overrideOn: privacyOverride, state: privacyState) else { return }
+        privacyWanted = true
+        sendPrivacy(true)
+    }
+
     func setMatchScreenMode(_ mode: PhoneScreenMode, activate: Bool) {
         guard !viewOnly else { return }
         if mode.enabled {
@@ -1305,6 +1333,7 @@ final class RemoteSession {
             virtualDisplayTouched = true
             syncLinkedScreenMode()
             sendVirtualDisplay(true)
+            requestPortraitPrivacy()
         } else {
             syncLinkedScreenMode()
         }
@@ -1374,6 +1403,7 @@ final class RemoteSession {
         virtualDisplayTouched = true
         syncLinkedScreenMode()
         sendVirtualDisplay(on)
+        if on { requestPortraitPrivacy() }
         persistPrefs()
     }
 
@@ -1491,16 +1521,27 @@ final class RemoteSession {
         if case .failed = phase {} else { phase = .closed }
     }
 
-    static func cursorImage(_ b: UnsafeRawBufferPointer, _ w: Int, _ h: Int) -> CGImage? {
+    static func decodeCursor(_ b: UnsafeRawBufferPointer, _ w: Int, _ h: Int, _ hx: Int, _ hy: Int) -> CursorState? {
         let o = Media.headerLen(b)
         guard o > 0, w > 0, h > 0, w <= 512, h <= 512,
               Int64(b.count) - Int64(o) >= Int64(w) * Int64(h) * 4,
               let base = b.baseAddress else { return nil }
+        var left = w, top = h, right = -1, bottom = -1
+        for i in 0..<(w * h) where b[o + i * 4 + 3] != 0 {
+            left = min(left, i % w)
+            top = min(top, i / w)
+            right = max(right, i % w)
+            bottom = i / w
+        }
+        guard right >= left else { return nil }
         let data = Data(bytes: base.advanced(by: o), count: w * h * 4)
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
-        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+        guard let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
-                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+              let cropped = image.cropping(to: CGRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1))
+        else { return nil }
+        return CursorState(image: cropped, hotX: hx - left, hotY: hy - top)
     }
 }
 

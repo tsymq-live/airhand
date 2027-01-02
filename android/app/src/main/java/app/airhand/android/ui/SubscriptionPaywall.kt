@@ -11,7 +11,9 @@ import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -106,117 +108,114 @@ fun SubscriptionPaywall(account: AccountManager, onClose: () -> Unit) {
         }
     }
 
-    Dialog(onDismissRequest = { if (!busy) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = { if (!busy) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         PaywallSurface {
-            Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFD5E9FF), PaywallBg, Color(0xFFF8FBFF)))).windowInsetsPadding(WindowInsets.safeDrawing)) {
+            PaywallLayout(scroll, header = {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("AIRHAND  PLUS", color = PaywallBlue, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     TextButton(onClick = onClose, enabled = !busy) { Text(stringResource(R.string.cancel), color = PaywallBlue) }
                 }
-                Column(
-                    Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Column(Modifier.widthIn(max = 700.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val activeOrder = order
-                        if (activeOrder == null) {
-                            PlanHeading(label("选择适合你的套餐", "Choose your plan"))
-                            if (plans == null && error == null) CircularProgressIndicator(color = PaywallBlue)
-                            if (plans == null && error != null) {
-                                TextButton(onClick = { error = null; attempt++ }) { Text(label("重新加载", "Reload"), color = PaywallBlue) }
-                            }
-                            if (plans?.isEmpty() == true) Text(label("当前没有可购买的套餐。", "No plans are available to purchase."))
-                            if (plan != null && group != null) {
-                                if (groups.size > 1) {
-                                    TierPicker(groups.keys.toList(), group, !busy) { name ->
-                                        val variants = groups.getValue(name)
-                                        val next = variants.firstOrNull { it.optString("billingPeriod") == plan.optString("billingPeriod") }
-                                            ?: variants.firstOrNull { it.optString("billingPeriod") == "yearly" }
-                                            ?: variants.first()
-                                        selection = next.optString("id")
-                                    }
-                                }
-                                fun quota(key: String) = if (plan.isNull(key)) label("不限", "Unlimited") else plan.optString(key)
-                                val benefits = buildList {
-                                    add(label("设备额度", "Devices") to quota("maxOwnedDevices"))
-                                    add(label("并发会话", "Concurrent sessions") to quota("maxConcurrentSessions"))
-                                    if (!plan.isNull("maxRelayKbps")) {
-                                        val kbps = plan.optLong("maxRelayKbps")
-                                        val speed = if (kbps >= 1024) {
-                                            val mbps = NumberFormat.getNumberInstance().apply { maximumFractionDigits = 1 }
-                                            "${mbps.format(kbps / 1024.0)} Mbps"
-                                        } else "$kbps kbps"
-                                        add(label("中继带宽", "Relay bandwidth") to speed)
-                                    }
-                                }
-                                val features = plan.optJSONArray("features")
-                                val included = (0 until (features?.length() ?: 0)).mapNotNull { index ->
-                                    val feature = features?.optJSONObject(index) ?: return@mapNotNull null
-                                    if (!feature.optBoolean("included", true)) return@mapNotNull null
-                                    listOf(feature.optString("label"), feature.optString("value"))
-                                        .filter(String::isNotBlank).joinToString(" · ").takeIf(String::isNotBlank)
-                                }
-                                PlanSummary(group, plan.optString("badge"), plan.optString("description"), benefits, included)
-                                Text(label("付款周期", "Billing period"), style = MaterialTheme.typography.titleMedium)
-                                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    groups.getValue(group).forEach { item ->
-                                        val id = item.optString("id")
-                                        val title = period(item)
-                                        BillingOption(title, duration(item)?.takeUnless { it == title },
-                                            price(item.optLong("priceCents")), id == selection, !busy) { selection = id }
-                                    }
+            }, body = {
+                Column(Modifier.widthIn(max = 700.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val activeOrder = order
+                    if (activeOrder == null) {
+                        PlanHeading(label("选择适合你的套餐", "Choose your plan"))
+                        if (plans == null && error == null) CircularProgressIndicator(color = PaywallBlue)
+                        if (plans == null && error != null) {
+                            TextButton(onClick = { error = null; attempt++ }) { Text(label("重新加载", "Reload"), color = PaywallBlue) }
+                        }
+                        if (plans?.isEmpty() == true) Text(label("当前没有可购买的套餐。", "No plans are available to purchase."))
+                        if (plan != null && group != null) {
+                            if (groups.size > 1) {
+                                TierPicker(groups.keys.toList(), group, !busy) { name ->
+                                    val variants = groups.getValue(name)
+                                    val next = variants.firstOrNull { it.optString("billingPeriod") == plan.optString("billingPeriod") }
+                                        ?: variants.firstOrNull { it.optString("billingPeriod") == "yearly" }
+                                        ?: variants.first()
+                                    selection = next.optString("id")
                                 }
                             }
-                        } else {
-                            Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text(
-                                    when {
-                                        activeOrder.optString("status") == "paid" -> label("支付成功", "Payment complete")
-                                        pending.isNotBlank() -> label("支付宝扫码付款", "Scan with Alipay")
-                                        else -> label("订单已结束", "Order ended")
-                                    },
-                                    style = MaterialTheme.typography.titleLarge,
-                                )
-                                Text(price(activeOrder.optLong("totalAmountCents")))
-                                if (pending.isNotBlank()) {
-                                    paymentUri?.let { uri ->
-                                        Button(
-                                            enabled = !busy,
-                                            colors = ButtonDefaults.buttonColors(containerColor = PaywallBlue, contentColor = Color.White),
-                                            onClick = {
-                                                try {
-                                                    context.startActivity(Intent(Intent.ACTION_VIEW, uri)
-                                                        .setPackage("com.eg.android.AlipayGphone")
-                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                                } catch (_: android.content.ActivityNotFoundException) {
-                                                    error = label("无法打开支付宝，请使用二维码付款。", "Could not open Alipay. Use the QR code to pay.")
-                                                } catch (_: SecurityException) {
-                                                    error = label("无法打开支付宝，请使用二维码付款。", "Could not open Alipay. Use the QR code to pay.")
-                                                }
-                                            },
-                                        ) { Text(label("打开支付宝", "Open Alipay")) }
-                                    }
-                                    qr?.let { Image(it.asImageBitmap(), label("支付宝付款二维码", "Alipay payment QR code"), Modifier.size(212.dp).background(Color.White, RoundedCornerShape(12.dp)).padding(12.dp)) }
-                                    Text(label("可用另一台设备扫码，付款后自动确认。", "Scan with another device. Payment is confirmed automatically."))
-                                    TextButton(enabled = !busy, onClick = {
-                                        busy = true
-                                        scope.launch {
-                                            try {
-                                                val confirmed = account.payment("cancel", "orderNo", pending).optJSONObject("order")
-                                                order = confirmed?.takeIf { it.optString("status") == "paid" }
-                                                if (order != null) scope.launch { account.restore() }
-                                                qr = null; paymentUri = null; error = null
-                                            } catch (e: CancellationException) { throw e }
-                                            catch (_: Exception) { error = label("暂时无法取消，请等待状态刷新。", "Could not cancel. Wait for the order status to refresh.") }
-                                            finally { busy = false }
-                                        }
-                                    }) { Text(label("取消订单", "Cancel order"), color = PaywallBlue) }
+                            fun quota(key: String) = if (plan.isNull(key)) label("不限", "Unlimited") else plan.optString(key)
+                            val benefits = buildList {
+                                add(label("设备额度", "Devices") to quota("maxOwnedDevices"))
+                                add(label("并发会话", "Concurrent sessions") to quota("maxConcurrentSessions"))
+                                if (!plan.isNull("maxRelayKbps")) {
+                                    val kbps = plan.optLong("maxRelayKbps")
+                                    val speed = if (kbps >= 1024) {
+                                        val mbps = NumberFormat.getNumberInstance().apply { maximumFractionDigits = 1 }
+                                        "${mbps.format(kbps / 1024.0)} Mbps"
+                                    } else "$kbps kbps"
+                                    add(label("中继带宽", "Relay bandwidth") to speed)
+                                }
+                            }
+                            val features = plan.optJSONArray("features")
+                            val included = (0 until (features?.length() ?: 0)).mapNotNull { index ->
+                                val feature = features?.optJSONObject(index) ?: return@mapNotNull null
+                                if (!feature.optBoolean("included", true)) return@mapNotNull null
+                                listOf(feature.optString("label"), feature.optString("value"))
+                                    .filter(String::isNotBlank).joinToString(" · ").takeIf(String::isNotBlank)
+                            }
+                            PlanSummary(group, plan.optString("badge"), plan.optString("description"), benefits, included)
+                            Text(label("付款周期", "Billing period"), style = MaterialTheme.typography.titleMedium)
+                            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                groups.getValue(group).forEach { item ->
+                                    val id = item.optString("id")
+                                    val title = period(item)
+                                    BillingOption(title, duration(item)?.takeUnless { it == title },
+                                        price(item.optLong("priceCents")), id == selection, !busy) { selection = id }
                                 }
                             }
                         }
-                        error?.let { Text(it, color = Color(0xFF9B321C)) }
+                    } else {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                when {
+                                    activeOrder.optString("status") == "paid" -> label("支付成功", "Payment complete")
+                                    pending.isNotBlank() -> label("支付宝扫码付款", "Scan with Alipay")
+                                    else -> label("订单已结束", "Order ended")
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                            )
+                            Text(price(activeOrder.optLong("totalAmountCents")))
+                            if (pending.isNotBlank()) {
+                                paymentUri?.let { uri ->
+                                    Button(
+                                        enabled = !busy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = PaywallBlue, contentColor = Color.White),
+                                        onClick = {
+                                            try {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, uri)
+                                                    .setPackage("com.eg.android.AlipayGphone")
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                            } catch (_: android.content.ActivityNotFoundException) {
+                                                error = label("无法打开支付宝，请使用二维码付款。", "Could not open Alipay. Use the QR code to pay.")
+                                            } catch (_: SecurityException) {
+                                                error = label("无法打开支付宝，请使用二维码付款。", "Could not open Alipay. Use the QR code to pay.")
+                                            }
+                                        },
+                                    ) { Text(label("打开支付宝", "Open Alipay")) }
+                                }
+                                qr?.let { Image(it.asImageBitmap(), label("支付宝付款二维码", "Alipay payment QR code"), Modifier.size(212.dp).background(Color.White, RoundedCornerShape(12.dp)).padding(12.dp)) }
+                                Text(label("可用另一台设备扫码，付款后自动确认。", "Scan with another device. Payment is confirmed automatically."))
+                                TextButton(enabled = !busy, onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        try {
+                                            val confirmed = account.payment("cancel", "orderNo", pending).optJSONObject("order")
+                                            order = confirmed?.takeIf { it.optString("status") == "paid" }
+                                            if (order != null) scope.launch { account.restore() }
+                                            qr = null; paymentUri = null; error = null
+                                        } catch (e: CancellationException) { throw e }
+                                        catch (_: Exception) { error = label("暂时无法取消，请等待状态刷新。", "Could not cancel. Wait for the order status to refresh.") }
+                                        finally { busy = false }
+                                    }
+                                }) { Text(label("取消订单", "Cancel order"), color = PaywallBlue) }
+                            }
+                        }
                     }
+                    error?.let { Text(it, color = Color(0xFF9B321C)) }
                 }
+            }) {
                 if (order == null && plan != null) {
                     PaymentBar(
                         summary = listOf(label("本次应付", "Due now"), plan.optString("name"), period(plan)).joinToString(" · "),
@@ -249,6 +248,35 @@ private fun PaywallSurface(content: @Composable () -> Unit) {
     // The blue glass surfaces stay light even when the surrounding app is dark.
     MaterialTheme(colorScheme = lightColorScheme(primary = PaywallBlue, onSurface = PaywallInk)) {
         Surface(Modifier.fillMaxSize(), color = PaywallBg, contentColor = PaywallInk, content = content)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PaywallLayout(
+    scroll: ScrollState,
+    header: @Composable () -> Unit,
+    body: @Composable () -> Unit,
+    footer: @Composable () -> Unit,
+) {
+    val safeArea = WindowInsets.safeDrawing.union(WindowInsets.navigationBarsIgnoringVisibility)
+    BoxWithConstraints(
+        Modifier.fillMaxSize()
+            .background(Brush.verticalGradient(listOf(Color(0xFFD5E9FF), PaywallBg, Color(0xFFF8FBFF))))
+            .windowInsetsPadding(safeArea),
+    ) {
+        // Keep one scroll owner. On short windows the footer must be reachable even at large text sizes.
+        val inline = maxHeight < 420.dp || LocalDensity.current.fontScale >= 1.5f
+        Column(Modifier.fillMaxSize().then(if (inline) Modifier.verticalScroll(scroll) else Modifier)) {
+            header()
+            Column(
+                Modifier.fillMaxWidth()
+                    .then(if (inline) Modifier else Modifier.weight(1f).verticalScroll(scroll))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) { body() }
+            footer()
+        }
     }
 }
 
@@ -321,10 +349,15 @@ private fun PaymentBar(summary: String, total: String, action: String, enabled: 
     Box(Modifier.fillMaxWidth().background(Color(0xEEFFFFFF)), contentAlignment = Alignment.Center) {
         Column(Modifier.widthIn(max = 700.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(summary, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 2,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (LocalDensity.current.fontScale >= 1.5f) {
+                Text(summary, style = MaterialTheme.typography.bodySmall)
                 Text(total, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(summary, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Text(total, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                }
             }
             Button(onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled, shape = RoundedCornerShape(15.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = PaywallBlue, contentColor = Color.White)) { Text(action) }

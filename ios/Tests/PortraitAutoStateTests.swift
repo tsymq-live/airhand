@@ -2,6 +2,16 @@ import XCTest
 @testable import Airhand
 
 final class PortraitAutoStateTests: XCTestCase {
+    func testPortraitPresetPrivacy() {
+        XCTAssertTrue(VirtualDisplayRes.needsPortraitPrivacy(width: 1440, height: 3468, overrideOn: nil, state: nil))
+        XCTAssertTrue(VirtualDisplayRes.needsPortraitPrivacy(width: 1080, height: 1920, overrideOn: nil, state: .off))
+        XCTAssertFalse(VirtualDisplayRes.needsPortraitPrivacy(width: 1920, height: 1080, overrideOn: nil, state: .off))
+        XCTAssertFalse(VirtualDisplayRes.needsPortraitPrivacy(width: 1080, height: 1920, overrideOn: false, state: .off))
+        for state in [PrivacyState.notAllowed, .unavailable, .on, .starting, .screenOnly] {
+            XCTAssertFalse(VirtualDisplayRes.needsPortraitPrivacy(width: 1080, height: 1920, overrideOn: nil, state: state))
+        }
+    }
+
     func testDefaultDesktopKeepsPrivacyWhenRotated() {
         var state = PortraitAutoState()
 

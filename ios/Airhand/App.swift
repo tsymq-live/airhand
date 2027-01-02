@@ -98,10 +98,12 @@ struct RootView: View {
         .sheet(item: $app.pairingFor) { req in
             PairingSheet(app: app, request: req)
                 .presentationDetents([.medium, .large])
+                .presentationCornerRadius(28).presentationDragIndicator(.visible)
         }
         .sheet(item: $app.authModal) { mode in
             AuthSheet(app: app, initialMode: mode)
                 .presentationDetents([.large])
+                .presentationCornerRadius(28).presentationDragIndicator(.visible)
         }
         .alert(
             L.t("connect_title"),

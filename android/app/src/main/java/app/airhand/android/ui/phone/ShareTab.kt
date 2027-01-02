@@ -51,7 +51,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.TouchApp
-import androidx.compose.material3.AlertDialog
+import app.airhand.android.ui.AppDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -593,7 +593,7 @@ fun ShareTab(
     }
     if (serverDetails) {
         val activeServer = if (st.running) st.server else server
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { serverDetails = false },
             title = { Text(stringResource(R.string.server)) },
             text = {
@@ -1131,7 +1131,7 @@ internal fun AccessibilityGuide(
     onOpenSettings: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Outlined.TouchApp, null) },
         title = { Text(title) },

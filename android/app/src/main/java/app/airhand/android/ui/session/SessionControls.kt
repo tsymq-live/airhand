@@ -53,6 +53,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
+import androidx.compose.material.icons.automirrored.rounded.KeyboardTab
+import androidx.compose.material.icons.automirrored.outlined.Backspace
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.KeyboardCapslock
+import androidx.compose.material.icons.rounded.KeyboardCommandKey
+import androidx.compose.material.icons.rounded.KeyboardOptionKey
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.Computer
@@ -730,6 +744,74 @@ private val PC_SYM_ROW3 = listOf(
     "↵" to "Enter",
 )
 
+// Keep physical directions fixed even when the interface uses right-to-left text.
+@Composable
+internal fun KeyFace(label: String, compact: Boolean, active: Boolean = false, text: @Composable () -> Unit) {
+    val side = if (compact) 19.dp else 21.dp
+    if (label == "⇧") {
+        Canvas(Modifier.size(side).semantics { contentDescription = "Shift" }) {
+            val scale = size.minDimension / 24f
+            withTransform({ scale(scale, scale, Offset.Zero) }) {
+                val shift = Path().apply {
+                    moveTo(12f, 2.5f)
+                    lineTo(22f, 13f)
+                    lineTo(16.5f, 13f)
+                    lineTo(16.5f, 21f)
+                    lineTo(7.5f, 21f)
+                    lineTo(7.5f, 13f)
+                    lineTo(2f, 13f)
+                    close()
+                }
+                if (active) drawPath(shift, Color.White)
+                drawPath(shift, Color.White, style = Stroke(1.8f, join = StrokeJoin.Round))
+            }
+        }
+        return
+    }
+    val icon = when (label) {
+        "↵" -> Icons.AutoMirrored.Rounded.KeyboardReturn
+        "⌫" -> Icons.AutoMirrored.Outlined.Backspace
+        "Tab" -> Icons.AutoMirrored.Rounded.KeyboardTab
+        "Caps" -> Icons.Rounded.KeyboardCapslock
+        "⌘" -> Icons.Rounded.KeyboardCommandKey
+        "⌥" -> Icons.Rounded.KeyboardOptionKey
+        "◯" -> Icons.Rounded.RadioButtonUnchecked
+        "←", "↑", "↓", "→" -> Icons.Rounded.ArrowUpward
+        else -> return text()
+    }
+    val angle = when (label) {
+        "←" -> -90f
+        "→" -> 90f
+        "↓" -> 180f
+        else -> 0f
+    }
+    val description = when (label) {
+        "↵" -> "Enter"
+        "⌫" -> "Backspace"
+        "⌘" -> "Command"
+        "⌥" -> "Option"
+        "◯" -> "Meta"
+        else -> label
+    }
+    Icon(icon, description, Modifier.size(if (label == "↵") side + 3.dp else side).rotate(angle), tint = Color.White)
+}
+
+// Fit long key names without shrinking the whole row or changing its hit targets.
+private fun Modifier.fitKeyLabel() = layout { measurable, constraints ->
+    val label = measurable.measure(constraints.copy(maxWidth = Constraints.Infinity))
+    val width = minOf(label.width, constraints.maxWidth)
+    layout(width, label.height) {
+        if (label.width > width) {
+            label.placeWithLayer((width - label.width) / 2, 0) {
+                scaleX = width.toFloat() / label.width
+                scaleY = scaleX
+            }
+        } else {
+            label.place(0, 0)
+        }
+    }
+}
+
 @Composable
 private fun PcMiniKey(label: String, compact: Boolean, modifier: Modifier, active: Boolean = false, onClick: () -> Unit) {
     val view = LocalView.current
@@ -746,7 +828,9 @@ private fun PcMiniKey(label: String, compact: Boolean, modifier: Modifier, activ
             .padding(horizontal = 1.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = Color.White, fontSize = if (compact) 12.sp else 13.sp, maxLines = 1)
+        KeyFace(label, compact) {
+            Text(label, modifier = Modifier.fitKeyLabel(), color = Color.White, fontSize = if (compact) 12.sp else 13.sp, maxLines = 1)
+        }
     }
 }
 
@@ -776,14 +860,18 @@ private fun PcGridKey(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            label,
-            color = Color.White,
-            fontSize = if (label.length > 1) 12.sp else if (compact) 15.sp else 17.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false,
-        )
+        KeyFace(label, compact) {
+            Text(
+                label,
+                modifier = Modifier.fitKeyLabel(),
+                letterSpacing = 0.sp,
+                color = Color.White,
+                fontSize = if (label.length > 1) 12.sp else if (compact) 15.sp else 17.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
 }
 
@@ -813,13 +901,17 @@ private fun PcModKey(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            label,
-            color = Color.White,
-            fontSize = if (compact) 12.sp else 13.sp,
-            fontWeight = if (st != KeyboardController.Sticky.OFF) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
-        )
+        KeyFace(label, compact, active = st != KeyboardController.Sticky.OFF) {
+            Text(
+                label,
+                modifier = Modifier.fitKeyLabel(),
+                letterSpacing = 0.sp,
+                color = Color.White,
+                fontSize = if (compact) 12.sp else 13.sp,
+                fontWeight = if (st != KeyboardController.Sticky.OFF) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+            )
+        }
     }
 }
 

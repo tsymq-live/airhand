@@ -301,6 +301,40 @@ struct RightQuickRail: View {
     }
 }
 
+struct KeyboardKeyFace: View {
+    let label: String
+    var active = false
+
+    private var symbol: String? {
+        switch label {
+        case "↵": return "return"
+        case "⌫": return "delete.left"
+        case "⇧", "Shift": return active ? "shift.fill" : "shift"
+        case "Caps": return "capslock"
+        case "Tab": return "arrow.right.to.line"
+        case "⌘": return "command"
+        case "⌥": return "option"
+        case "⌃": return "control"
+        case "◯": return "circle"
+        case "←": return "arrow.left"
+        case "↑": return "arrow.up"
+        case "↓": return "arrow.down"
+        case "→": return "arrow.right"
+        default: return nil
+        }
+    }
+
+    var body: some View {
+        if let symbol {
+            Image(systemName: symbol)
+                .font(.system(size: label == "↵" ? 18 : 15, weight: .semibold))
+                .accessibilityLabel(Text(verbatim: label))
+        } else {
+            Text(verbatim: label)
+        }
+    }
+}
+
 struct VirtualPcKeyboardView: View {
     let state: KeyboardState
     let os: OsKind
@@ -478,7 +512,7 @@ struct VirtualPcKeyboardView: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
             action()
         } label: {
-            Text(label)
+            KeyboardKeyFace(label: label)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.white)
                 .frame(minWidth: 44, maxWidth: .infinity, minHeight: 34)
@@ -492,7 +526,7 @@ struct VirtualPcKeyboardView: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
             action()
         } label: {
-            Text(label)
+            KeyboardKeyFace(label: label)
                 .font(.system(size: label.count == 1 ? 16 : 12, weight: .medium))
                 .foregroundStyle(.white)
                 .lineLimit(1)
@@ -513,7 +547,7 @@ struct VirtualPcKeyboardView: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             state.toggle(mod)
         } label: {
-            Text(label)
+            KeyboardKeyFace(label: label, active: st != .off)
                 .font(.system(size: 13, weight: st != .off ? .bold : .medium))
                 .foregroundStyle(.white)
                 .lineLimit(1)

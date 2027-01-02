@@ -15,11 +15,10 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
@@ -86,7 +85,7 @@ import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
-import androidx.compose.material3.AlertDialog
+import app.airhand.android.ui.AppDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -163,6 +162,7 @@ import app.airhand.android.data.ShortcutDefaults
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
 import app.airhand.android.ui.ConfirmDialog
+import app.airhand.android.ui.NoticeProgress
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.phone.presetDesc
@@ -207,7 +207,6 @@ fun PhoneSession(
     val ctx = LocalContext.current
     val settings by app.settings.flow.collectAsState()
     val video by session.videoSize.collectAsState()
-    val cursor by session.cursor.collectAsState()
     val hello by session.hello.collectAsState()
     val hostOs by session.hostOs.collectAsState()
     val name by session.hostName.collectAsState()
@@ -256,9 +255,8 @@ fun PhoneSession(
     }
     var page by remember { mutableStateOf(Page.MAIN) }
     var confirmExit by remember { mutableStateOf(false) }
-    var dismissed by remember { mutableStateOf(setOf<String>()) }
-    LaunchedEffect(privacy, privacyDetail) { dismissed = dismissed - PRIVACY_NOTICE }
-    LaunchedEffect(virtualDisplay) { if (virtualDisplay != VirtualDisplayState.FAILED) dismissed = dismissed - VIRTUAL_NOTICE }
+    var dismissed by remember { mutableStateOf(setOf<Pair<String, String>>()) }
+
     val gm = gestureMode(mode, os, touch)
     val tipKey = gm.name.lowercase()
     val showTips = !session.viewOnly && phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
@@ -274,7 +272,7 @@ fun PhoneSession(
     val currentDisplay by session.currentDisplay.collectAsState()
     val mouseLock by session.mouseLock.collectAsState()
     LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
-    LaunchedEffect(cursor) { view.setCursor(cursor) }
+    LaunchedEffect(session, view) { session.cursor.collect { view.setCursor(it) } }
     LaunchedEffect(mouseLock) { view.mouseLock = mouseLock }
     LaunchedEffect(settings.localCursor) { view.localCursor = settings.localCursor }
     LaunchedEffect(settings.reverseWheel, settings.wheelSpeed, settings.wheelMode, settings.smoothWheel) {
@@ -355,11 +353,12 @@ fun PhoneSession(
         val padLayout = gameOn && gameLayout?.usesPad == true
         LaunchedEffect(padLayout) { if (!padLayout) view.screenPadGone() }
 
-        val messages = notices.entries.filter { it.key !in dismissed }.mapNotNull {
+        val messages = notices.entries.mapNotNull {
             val n = if (session.viewOnly) Messages.forViewer(it.value) ?: return@mapNotNull null else it.value
             it.key to Messages.notice(ctx, n, os)
         } +
             listOfNotNull(
+                if (guestThrottled && live) "guestThrottled" to stringResource(R.string.guest_throttled_banner) else null,
                 if (session.viewOnly && live) "viewOnly" to stringResource(R.string.view_only) else null,
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
                 mic.failure?.let { "localMic" to Messages.micHint(ctx, mic) },
@@ -376,7 +375,8 @@ fun PhoneSession(
                     else -> null
                 },
                 (VIRTUAL_NOTICE to ctx.getString(R.string.virtual_failed, virtualDisplayDetail ?: "—")).takeIf { virtualDisplay == VirtualDisplayState.FAILED },
-            ).filter { it.first !in dismissed }
+            )
+        LaunchedEffect(messages) { dismissed = dismissed.intersect(messages.toSet()) }
         if (editor == null) {
             Column(
                 Modifier
@@ -387,14 +387,13 @@ fun PhoneSession(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (settings.showStats && !covered && !(inputBar && landscape)) StatsHud(session)
-                messages.forEach { (key, text) ->
-                    Box(Modifier.padding(horizontal = 44.dp)) {
-                        androidx.compose.runtime.key(key, text) {
-                            val seconds = noticeSeconds()
-                            if (seconds > 0) NoticePill("$text  ·  ${seconds}s") { dismissed = dismissed + key }
+                messages.filterNot { it in dismissed }
+                    .minByOrNull { if (it.first == PRIVACY_NOTICE || it.first == VIRTUAL_NOTICE) 0 else 1 }
+                    ?.let { (id, text) ->
+                        androidx.compose.runtime.key(id, text) {
+                            NoticePill(text, info = id == "viewOnly") { dismissed = dismissed + (id to text) }
                         }
                     }
-                }
             }
         }
 
@@ -517,34 +516,6 @@ fun PhoneSession(
             FloatingWheel(landscape, if (mouseBar) 68.dp + navBar else navBar, settings.touchScrollSpeed,
                 wheelX, wheelY, { x, y -> wheelX = x; wheelY = y }) { dy ->
                 session.input(listOf(Input.wheel(0, dy)), false)
-            }
-        }
-
-        if (guestThrottled && phase == RemoteSession.Phase.Live && "guestThrottled" !in dismissed) {
-            val seconds = noticeSeconds()
-            if (seconds > 0) Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xE6261E10),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 12.dp, start = 16.dp, end = 16.dp),
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Outlined.WarningAmber, null, tint = Brand.warn, modifier = Modifier.size(18.dp))
-                    Text(
-                        stringResource(R.string.guest_throttled_banner) + "  ·  ${seconds}s",
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    IconButton(onClick = { dismissed = dismissed + "guestThrottled" }, modifier = Modifier.size(24.dp)) {
-                        Icon(Icons.Outlined.Close, stringResource(R.string.close), tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(16.dp))
-                    }
-                }
             }
         }
 
@@ -1308,12 +1279,13 @@ private fun ShortcutDialog(
         )
         return
     }
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(if (isNew) R.string.shortcut_add else R.string.shortcut_edit)) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
+                    shape = RoundedCornerShape(14.dp),
                     value = title,
                     onValueChange = { title = it },
                     label = { Text(stringResource(R.string.shortcut_name)) },
@@ -2233,7 +2205,9 @@ private fun Key(label: String, compact: Boolean = false, feedback: Boolean = fal
         bg = if (feedback && (pressed || flashSerial > 0)) Color(0xFF474A53) else Color(0xFF303E50),
         click = click,
     ) {
-        Text(label, color = Color.White, fontSize = if (compact) 13.sp else 14.sp)
+        KeyFace(label, compact) {
+            Text(label, color = Color.White, fontSize = if (compact) 13.sp else 14.sp)
+        }
     }
 }
 
@@ -2251,7 +2225,9 @@ private fun ModKey(label: String, kb: KeyboardController, m: KeyboardController.
         border = if (st == KeyboardController.Sticky.LOCK) Modifier.border(2.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(8.dp)) else Modifier,
         click = Modifier.clickable { kb.toggle(m) },
     ) {
-        Text(label, color = Color.White, fontSize = if (compact) 13.sp else 14.sp, fontWeight = if (st != KeyboardController.Sticky.OFF) FontWeight.Bold else FontWeight.Normal)
+        KeyFace(label, compact, active = st != KeyboardController.Sticky.OFF) {
+            Text(label, color = Color.White, fontSize = if (compact) 13.sp else 14.sp, fontWeight = if (st != KeyboardController.Sticky.OFF) FontWeight.Bold else FontWeight.Normal)
+        }
     }
 }
 
@@ -2290,17 +2266,32 @@ private fun NavKey(symbol: String, desc: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun NoticePill(text: String, onDismiss: () -> Unit) {
-    AnimatedVisibility(true, enter = fadeIn(), exit = fadeOut()) {
-        Surface(shape = RoundedCornerShape(14.dp), color = Color(0xE6261E10)) {
-            Row(Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.WarningAmber, null, tint = Brand.warn, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(text, color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f, fill = false))
-                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Outlined.Close, stringResource(R.string.close), tint = Color.White, modifier = Modifier.size(16.dp))
+private fun NoticePill(text: String, info: Boolean, onDismiss: () -> Unit) {
+    val accent = if (info) Color(0xFF78E5B1) else Color(0xFFFFC267)
+    val seconds = noticeSeconds()
+    val dismiss by androidx.compose.runtime.rememberUpdatedState(onDismiss)
+    LaunchedEffect(seconds) { if (seconds == 0) dismiss() }
+    Surface(
+        modifier = Modifier.widthIn(max = 480.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xF21B2227),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.13f)),
+        shadowElevation = 6.dp,
+    ) {
+        Column(Modifier.width(IntrinsicSize.Max)) {
+            Row(Modifier.padding(start = 12.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    if (info) Icons.Outlined.Visibility else Icons.Outlined.WarningAmber, null,
+                    tint = accent, modifier = Modifier.size(30.dp).background(accent.copy(alpha = 0.14f), CircleShape).padding(6.dp),
+                )
+                Text(text, color = Color.White, style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 12.dp))
+                Text("${seconds}s", color = accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Outlined.Close, stringResource(R.string.close), tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(17.dp))
                 }
             }
+            NoticeProgress(accent, NOTICE_SECONDS * 1000, Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 9.dp))
         }
     }
 }

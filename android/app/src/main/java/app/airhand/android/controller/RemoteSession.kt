@@ -455,6 +455,8 @@ class RemoteSession(
     private var background = false
     private var connectedOnce = false
 
+    private var loggedCursorState = false
+    private var loggedCursorImage = false
     private val cursorSlots = HashMap<Int, CursorState>()
     private val wake = Object()
     private var woken = false
@@ -561,7 +563,6 @@ class RemoteSession(
                 val (wantPrivacy, vd) = synchronized(screenResLock) {
                     val eligible = mode == Mode.CONTROL && !isTv && !os.isPhone
                     val wantVirtual = eligible && portraitAuto.wantsVirtualOnConnect(virtualDisplayWanted)
-                    val wantPriv = eligible && privacyWanted
                     val cfg = if (wantVirtual) {
                         val res = effectiveVirtualResolution()
                         lastSentVirtualRes = res
@@ -570,6 +571,8 @@ class RemoteSession(
                         lastSentVirtualRes = null
                         null
                     }
+                    val wantPriv = eligible && (privacyWanted || (cfg != null &&
+                        VirtualDisplayRes.needsPortraitPrivacy(cfg.width, cfg.height, privacyOverride, privacyState.value)))
                     portraitAuto = portraitAuto.onConnectPrepared(sentVirtual = cfg != null, sentPrivacy = wantPriv)
                     wantPriv to cfg
                 }
@@ -669,6 +672,9 @@ class RemoteSession(
         handle = h
         sid = ok.getInt("sid")
         cursorSlots.clear()
+        loggedCursorState = false
+        loggedCursorImage = false
+        cursor.value = CursorState()
         hostMute.value = null
         resetPrivacy()
         if (mode == Mode.CONTROL && !isTv && !os.isPhone) watchPrivacy()
@@ -749,13 +755,24 @@ class RemoteSession(
                 val c = Media.cursor(b)
                 val s = c.shape
                 val shape = when {
-                    s != null -> cursorBitmap(b, s.width, s.height)
-                        ?.let { CursorState(c.visible, it, s.hotX, s.hotY) }
-                        ?.also { cursorSlots[c.slot] = it }
+                    s != null -> {
+                        cursorSlots.remove(c.slot)
+                        decodeCursor(b, s)?.also { cursorSlots[c.slot] = it }
+                    }
                     c.cached -> cursorSlots[c.slot]
                     else -> null
                 }
-                cursor.value = (shape ?: cursor.value).copy(visible = c.visible, inFrame = c.inFrame)
+                if (!loggedCursorState) {
+                    loggedCursorState = true
+                    Log.i(TAG, "remote cursor visible=${c.visible} inFrame=${c.inFrame}")
+                }
+                if (!loggedCursorImage && shape?.bitmap != null) {
+                    loggedCursorImage = true
+                    Log.i(TAG, "remote cursor image ${shape.bitmap.width}x${shape.bitmap.height} slot=${c.slot}")
+                }
+                // A visibility-only update keeps the previous image while the bulk lane catches up.
+                val base = shape ?: if (s == null && !c.cached) cursor.value else CursorState()
+                cursor.value = base.copy(visible = c.visible, inFrame = c.inFrame)
             }
             Media.AUDIO -> {
                 val a = Media.audio(b)
@@ -1296,6 +1313,14 @@ class RemoteSession(
         persistPrefs()
     }
 
+    private fun requestPortraitPrivacy() {
+        if (isTv || os.isPhone) return
+        val (w, h) = effectiveVirtualResolution()
+        if (!VirtualDisplayRes.needsPortraitPrivacy(w, h, privacyOverride, privacyState.value)) return
+        privacyWanted = true
+        sendPrivacy(true)
+    }
+
     fun setMatchScreenMode(mode: PhoneScreenMode, activate: Boolean) {
         if (this.mode != Mode.CONTROL || isTv) return
         val s = virtualDisplayState.value
@@ -1318,6 +1343,7 @@ class RemoteSession(
             virtualDisplayTouched = true
             syncLinkedScreenMode()
             if (s != null) sendVirtualDisplay(true)
+            requestPortraitPrivacy()
         } else {
             syncLinkedScreenMode()
         }
@@ -1395,6 +1421,7 @@ class RemoteSession(
         virtualDisplayTouched = true
         syncLinkedScreenMode()
         sendVirtualDisplay(on)
+        if (on) requestPortraitPrivacy()
         persistPrefs()
     }
 
@@ -1553,9 +1580,32 @@ class RemoteSession(
             return px
         }
 
-        fun cursorBitmap(b: ByteArray, w: Int, h: Int): Bitmap? {
-            val px = parseCursorPixels(b, w, h) ?: return null
-            return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+        // Measure the actual glyph once per slot, not the padded desktop cursor canvas.
+        internal fun cursorBounds(px: IntArray, shape: Media.Shape): Media.Shape? {
+            val w = shape.width
+            val h = shape.height
+            if (w !in 1..MAX_CURSOR_DIM || h !in 1..MAX_CURSOR_DIM || px.size != w * h) return null
+            var left = w
+            var top = h
+            var right = -1
+            var bottom = -1
+            for (i in px.indices) {
+                if (px[i] ushr 24 == 0) continue
+                left = minOf(left, i % w)
+                top = minOf(top, i / w)
+                right = maxOf(right, i % w)
+                bottom = i / w
+            }
+            if (right < left) return null
+            return Media.Shape(right - left + 1, bottom - top + 1, shape.hotX - left, shape.hotY - top)
+        }
+
+        private fun decodeCursor(b: ByteArray, s: Media.Shape): CursorState? {
+            val px = parseCursorPixels(b, s.width, s.height) ?: return null
+            val crop = cursorBounds(px, s) ?: return null
+            val offset = (s.hotY - crop.hotY) * s.width + (s.hotX - crop.hotX)
+            val bitmap = Bitmap.createBitmap(px, offset, s.width, crop.width, crop.height, Bitmap.Config.ARGB_8888)
+            return CursorState(bitmap = bitmap, hotX = crop.hotX, hotY = crop.hotY)
         }
     }
 }

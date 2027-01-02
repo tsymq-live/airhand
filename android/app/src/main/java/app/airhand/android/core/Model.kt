@@ -408,6 +408,9 @@ enum class PhoneScreenMode(val wire: String) {
 }
 
 object VirtualDisplayRes {
+    fun needsPortraitPrivacy(width: Int, height: Int, overrideOn: Boolean?, state: PrivacyState?): Boolean =
+        width > 0 && height > width && overrideOn != false && (state == null || (state.usable && !state.active))
+
     const val MIN_WIDTH = 640
     const val MAX_WIDTH = 7680
     const val MIN_HEIGHT = 480

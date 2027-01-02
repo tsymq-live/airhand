@@ -63,7 +63,7 @@ import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
-import androidx.compose.material3.AlertDialog
+import app.airhand.android.ui.AppDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -1016,7 +1016,7 @@ private fun AccountSettingsPanel(
 private fun CrashLogDialog(onDismiss: () -> Unit, onCopy: (String) -> Unit, onShare: (String) -> Unit, onClear: () -> Unit) {
     val text by produceState<String?>(null) { value = withContext(Dispatchers.IO) { CrashLog.export() } }
     val ready = !text.isNullOrEmpty()
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.crash_log)) },
         text = {
@@ -1290,7 +1290,7 @@ private fun PercentSliderDialog(
     onSave: (Int) -> Unit,
 ) {
     var value by remember(initial, min, max) { mutableIntStateOf(initial.coerceIn(min, max)) }
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {

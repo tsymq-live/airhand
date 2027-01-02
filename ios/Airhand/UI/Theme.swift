@@ -339,22 +339,59 @@ private struct OsBrandBadge: View {
     }
 }
 
+// The countdown is an overlay so its width never expands a short message.
+struct TimedCard: ViewModifier {
+    let accent: Color
+    let duration: Double
+    @State private var elapsed = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        content
+            .padding(.bottom, 10)
+            .background(Color(hex: 0x1B2227, alpha: 0.96), in: shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.13), lineWidth: 1))
+            .overlay(alignment: .bottom) {
+                Capsule().fill(.white.opacity(0.14))
+                    .overlay {
+                        Capsule().fill(accent)
+                            .scaleEffect(x: elapsed ? 0 : 1, y: 1, anchor: .leading)
+                            .animation(.linear(duration: duration), value: elapsed)
+                    }
+                    .frame(height: 3)
+                    .padding(.horizontal, 14).padding(.bottom, 9)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
+            .onAppear { elapsed = true }
+    }
+}
+
 struct ToastView: View {
     let toast: AppModel.Toast
     let action: () -> Void
+    let dismiss: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            Text(toast.text).font(.subheadline).foregroundStyle(.white).lineLimit(3)
+        let mint = Color(hex: 0x78E5B1)
+        let duration = toast.action == nil ? 2.6 : 6.0
+        HStack(spacing: 10) {
+            Image(systemName: "info.circle").foregroundStyle(mint)
+                .frame(width: 30, height: 30).background(mint.opacity(0.14), in: Circle())
+            Text(toast.text).font(.subheadline).foregroundStyle(.white).fixedSize(horizontal: false, vertical: true)
             if let a = toast.action {
-                Spacer(minLength: 4)
-                Button(a, action: action).font(.subheadline.weight(.medium)).foregroundStyle(Color(hex: 0x6DE0A4))
+                Button(a, action: action).font(.subheadline.weight(.semibold)).foregroundStyle(mint)
+                    .frame(minHeight: 44).layoutPriority(1)
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
-        .background(Color(hex: 0x202124), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: .black.opacity(0.22), radius: 14, y: 6)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .modifier(TimedCard(accent: mint, duration: duration))
+        .frame(maxWidth: 480)
+        .id(toast.id)
+        .task(id: toast.id) {
+            do { try await Task.sleep(for: .seconds(duration)) } catch { return }
+            dismiss()
+        }
     }
 }
 
@@ -366,14 +403,12 @@ struct ToastHost: ViewModifier {
             if let t = app.toast {
                 ToastView(toast: t) {
                     app.toastAction?()
-                    app.toast = nil
-                }
-                .padding(.bottom, 24)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .task(id: t.id) {
-                    try? await Task.sleep(for: .seconds(t.action == nil ? 2.6 : 6))
+                    if app.toast?.id == t.id { app.toast = nil }
+                } dismiss: {
                     if app.toast?.id == t.id { withAnimation { app.toast = nil } }
                 }
+                .padding(.horizontal, 16).padding(.bottom, 24)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(.spring(duration: 0.35), value: app.toast)

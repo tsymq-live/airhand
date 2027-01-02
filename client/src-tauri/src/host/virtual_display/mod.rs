@@ -1316,6 +1316,29 @@ mod tests {
         drop(b);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn portrait_privacy_isolates_on_the_requested_virtual_display() {
+        let now = Instant::now();
+        for saver in [false, true] {
+            let mut w = usable_wanted(&[1]);
+            w.saver = saver;
+            let cfg = VirtualDisplayConfig {
+                on: true,
+                width: 1080,
+                height: 1920,
+                scale: None,
+                position: None,
+            };
+            w.start_privacy(1, true, Some(cfg), true, true, now);
+            assert!(w.holders.contains(&1));
+            assert!(!w.wants_saver(now));
+            assert!(w.privacy_auto_virtuals.is_empty());
+            let vd = &w.virtuals[&1];
+            assert_eq!((vd.width, vd.height), (1080, 1920));
+        }
+    }
+
     #[test]
     fn privacy_and_virtual_display_coupling() {
         let now = Instant::now();

@@ -789,8 +789,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         game.frame = availableRect()
         game.setNeedsLayout()
         layoutFloatingControls()
-        let bannerSize = bannerHost.view.intrinsicContentSize
-        let w = min(b.width - 32, max(bannerSize.width, 10))
+        let w = min(480, max(1, b.width - 32))
+        let bannerSize = bannerHost.sizeThatFits(in: CGSize(width: w, height: b.height))
         bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: view.safeAreaInsets.top + 8, width: w, height: max(bannerSize.height, 0))
         if let nav = navHost {
             let h: CGFloat = 52 + view.safeAreaInsets.bottom
@@ -1042,7 +1042,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let c = session.cursor
         let mouse = hoverPoint != nil
         let show = session.phase == .live && !session.viewOnly && !session.os.isPhone && !relative && c.visible
-            && (gestures.mode == .trackpad || mouse) && (!c.inFrame || app.settings.localCursor)
+            && (gestures.mode == .trackpad || gestures.mode == .touch || mouse) && (!c.inFrame || app.settings.localCursor)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -1057,7 +1057,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if let custom = c.image {
             let d = session.displays.first { $0.index == session.currentDisplay }
             let srcW = CGFloat(d?.width ?? Int(session.videoSize?.width ?? CGFloat(custom.width)))
-            let scale = max(0.5, min(rect.width / max(srcW, 1), 2.5))
+            let span = CGFloat(max(custom.width, custom.height))
+            let scale = max(22 / span, min(rect.width / max(srcW, 1), 44 / span))
             img = custom
             size = CGSize(width: CGFloat(custom.width) * scale, height: CGFloat(custom.height) * scale)
             hot = CGPoint(x: CGFloat(c.hotX) * scale, y: CGFloat(c.hotY) * scale)

@@ -23,7 +23,7 @@ struct ConnectView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 6) {
                     header
                     if case .disconnected(let p) = app.controller.server {
                         ServerProblemCard(message: Messages.problem(p)) {
@@ -239,7 +239,7 @@ struct ConnectView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(app.account.session?.user.label ?? L.t("account_sign_in_short"))
         }
-        .padding(.top, 10)
+        .padding(.top, 4)
     }
 
     private func openTerminal(_ code: String, hostKey: String? = nil, resume: String? = nil) {
@@ -853,33 +853,40 @@ struct PairingSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Text(L.t("pairing_title")).font(.title2.weight(.bold)).foregroundStyle(Theme.text)
-                Spacer()
-                Button { dismiss() } label: { Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(Theme.faint) }
-            }
-            Label(Messages.problem(request.problem), systemImage: request.problem.kind == "hostKeyChanged" ? "exclamationmark.shield.fill" : "lock.shield.fill")
-                .font(.subheadline)
-                .foregroundStyle(request.problem.kind == "pairingRequired" ? Theme.sub : Theme.warn)
-                .fixedSize(horizontal: false, vertical: true)
-            CodeBoxes(digits: code, focused: focused, error: false)
-                .contentShape(Rectangle())
-                .onTapGesture { focused = true }
-                .overlay {
-                    TextField("", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode).focused($focused).opacity(0.01)
-                        .onChange(of: code) { _, v in
-                            let c = String(v.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                            if c != v { code = c } else if c.count == 6 { submit() }
-                        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack {
+                    Text(L.t("pairing_title")).font(.title2.weight(.bold)).foregroundStyle(Theme.text)
+                    Spacer()
+                    Button { dismiss() } label: { Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(Theme.faint).frame(width: 44, height: 44) }
+                        .accessibilityLabel(L.t("close"))
                 }
-            Text(L.t("pairing_hint")).font(.footnote).foregroundStyle(Theme.sub)
-            Button(L.t("connect")) { submit() }
-                .buttonStyle(PrimaryButtonStyle(enabled: code.count == 6))
-                .disabled(code.count != 6)
-            Spacer()
+                Label(Messages.problem(request.problem), systemImage: request.problem.kind == "hostKeyChanged" ? "exclamationmark.shield.fill" : "lock.shield.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(request.problem.kind == "pairingRequired" ? Theme.sub : Theme.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(request.problem.kind == "pairingRequired" ? Theme.card : Theme.warnSoft,
+                                in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                CodeBoxes(digits: code, focused: focused, error: false)
+                    .contentShape(Rectangle())
+                    .onTapGesture { focused = true }
+                    .overlay {
+                        TextField("", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode).focused($focused).opacity(0.01)
+                            .onChange(of: code) { _, v in
+                                let c = String(v.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                                if c != v { code = c } else if c.count == 6 { submit() }
+                            }
+                    }
+                Text(L.t("pairing_hint")).font(.footnote).foregroundStyle(Theme.sub)
+                Button(L.t("connect")) { submit() }
+                    .buttonStyle(PrimaryButtonStyle(enabled: code.count == 6))
+                    .disabled(code.count != 6)
+            }
+            .padding(20)
         }
-        .padding(24)
+        .scrollBounceBehavior(.basedOnSize)
         .background(Theme.surface.ignoresSafeArea())
         .onAppear { focused = true }
     }

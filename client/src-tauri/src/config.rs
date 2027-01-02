@@ -208,7 +208,7 @@ impl Default for Settings {
             language: None,
             privacy_policy: PrivacyPolicy::Manual,
             #[cfg(windows)]
-            privacy_saver: crate::host::virtual_display::saver::supported(),
+            privacy_saver: false,
             #[cfg(windows)]
             privacy_saver_usb: false,
             lock_on_end: false,
@@ -1683,8 +1683,8 @@ pub fn save_privacy_saver(on: bool) -> Result<()> {
 fn put_privacy_saver(doc: &mut DocumentMut, on: bool) {
     put_setting(doc, "privacy_saver", toml_edit::value(on), || {
         tr!(
-            "# Windows 防窥方式：true 隐私屏保（Windows 10 2004 起默认），false 物理屏幕隔离（虚拟显示器）。在设置 → 安全设置里切换\n",
-            "# Windows privacy method: true for privacy screen (default since Windows 10 2004), false for physical display isolation (virtual display). Set in Settings → Security\n"
+            "# Windows 防窥方式：true 隐私屏保（Windows 10 2004 起支持），false 物理屏幕隔离（默认，使用虚拟显示器）。在设置 → 安全设置里切换\n",
+            "# Windows privacy method: true for privacy screen (Windows 10 2004+), false for physical display isolation (default, virtual display). Set in Settings → Security\n"
         )
     });
 }
@@ -3937,10 +3937,7 @@ mod tests {
     #[test]
     fn privacy_method_does_not_grant_permission() {
         let defaults = parse(&template()).unwrap();
-        assert_eq!(
-            defaults.privacy_saver,
-            crate::sysinfo::windows_build() >= 19041
-        );
+        assert!(!defaults.privacy_saver);
         assert!(!defaults.privacy_saver_usb);
         let invalid = parse("privacy_saver_usb = 'true'").unwrap();
         assert!(!invalid.privacy_saver_usb);

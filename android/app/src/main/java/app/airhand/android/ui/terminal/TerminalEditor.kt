@@ -17,7 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material3.AlertDialog
+import app.airhand.android.ui.AppDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -145,7 +145,7 @@ private fun EditorActions(
 @Composable
 internal fun PasteReview(text: String, enter: Boolean, onCancel: () -> Unit, onConfirm: () -> Unit) {
     val parts = remember(text) { TerminalSession.chunks(text, 4096) }
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onCancel,
         title = { Text(stringResource(R.string.terminal_paste_review)) },
         text = {

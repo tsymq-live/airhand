@@ -27,6 +27,16 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -253,7 +263,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { AppSnackbarHost(snackbar) },
         bottomBar = {
             androidx.compose.foundation.layout.Column {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -374,5 +384,50 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
             showBrowserOAuth = true,
             onDismiss = { authModal = null },
         )
+    }
+}
+
+@Composable
+private fun AppSnackbarHost(state: SnackbarHostState) {
+    SnackbarHost(state) { data ->
+        key(data) {
+            val accent = Color(0xFF78E5B1)
+            // Match Material 3 and the system accessibility timeout used by SnackbarHost.
+            val base = when (data.visuals.duration) {
+                SnackbarDuration.Short -> 4000L
+                SnackbarDuration.Long -> 10000L
+                SnackbarDuration.Indefinite -> Long.MAX_VALUE
+            }
+            val timeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
+                base, containsIcons = true, containsText = true, containsControls = data.visuals.actionLabel != null,
+            ) ?: base
+            Surface(
+                modifier = Modifier.widthIn(max = 504.dp).padding(12.dp),
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xFF1B2227),
+                contentColor = Color.White,
+                shadowElevation = 6.dp,
+            ) {
+                Column {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(data.visuals.message, Modifier.weight(1f).padding(end = 8.dp, top = 12.dp, bottom = 10.dp),
+                            style = MaterialTheme.typography.bodyMedium)
+                        data.visuals.actionLabel?.let { label ->
+                            TextButton(onClick = data::performAction) { Text(label, color = accent) }
+                        }
+                        if (data.visuals.withDismissAction) {
+                            IconButton(onClick = data::dismiss) {
+                                Icon(Icons.Outlined.Close, stringResource(R.string.close))
+                            }
+                        }
+                    }
+                    if (timeout in 1L..Int.MAX_VALUE.toLong()) {
+                        NoticeProgress(accent, timeout.toInt(),
+                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp))
+                    }
+                }
+            }
+        }
     }
 }
