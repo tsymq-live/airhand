@@ -25,6 +25,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,6 +44,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -52,8 +62,6 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.KeyboardCommandKey
 import androidx.compose.material.icons.outlined.KeyboardHide
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -62,7 +70,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -73,6 +80,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -87,7 +103,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.airhand.android.R
-import app.airhand.android.controller.Input
 import app.airhand.android.core.OsKind
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.delay
@@ -176,12 +191,12 @@ internal fun VirtualScrollbar(
         modifier
             .width(width)
             .height(totalHeight)
-            .clip(RoundedCornerShape(15.dp))
-            .background(Color(0xB8121622))
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xE017202D))
             .border(
                 width = 1.dp,
                 color = if (dragging) Brand.accent.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.22f),
-                shape = RoundedCornerShape(15.dp),
+                shape = RoundedCornerShape(20.dp),
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -199,7 +214,7 @@ internal fun VirtualScrollbar(
                 Icons.Outlined.KeyboardArrowUp,
                 stringResource(R.string.virtual_scroll_up),
                 tint = Color.White.copy(alpha = 0.85f),
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(20.dp),
             )
         }
         Box(
@@ -250,11 +265,18 @@ internal fun VirtualScrollbar(
             Box(
                 Modifier
                     .offset { IntOffset(0, thumbOffsetPx.roundToInt()) }
-                    .width(14.dp)
+                    .width(24.dp)
                     .height(thumbHeight)
                     .clip(CircleShape)
-                    .background(if (dragging) Brand.accent else Color.White.copy(alpha = 0.7f)),
-            )
+                    .background(if (dragging) Color(0xFF57E1BF) else Color(0xFF516075)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    repeat(3) {
+                        Box(Modifier.size(11.dp, 2.dp).background(if (dragging) Color(0xFF073A32) else Color.White, CircleShape))
+                    }
+                }
+            }
         }
         Box(
             Modifier
@@ -270,170 +292,134 @@ internal fun VirtualScrollbar(
                 Icons.Outlined.KeyboardArrowDown,
                 stringResource(R.string.virtual_scroll_down),
                 tint = Color.White.copy(alpha = 0.85f),
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(20.dp),
             )
         }
     }
 }
 
 @Composable
-internal fun VirtualMouseBar(
-    dragLocked: Boolean,
-    onButton: (String, Boolean) -> Unit,
-    onDragLockChange: (Boolean) -> Unit,
+internal fun FloatingMouseKeys(
+    left: Offset, right: Offset,
+    onMove: (Boolean, Offset) -> Unit,
+    onTap: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    wheel: Offset? = null,
+    compact: Boolean = false,
 ) {
+    val density = LocalDensity.current
     val view = LocalView.current
-    val currentOnButton by rememberUpdatedState(onButton)
-    val currentOnDragLockChange by rememberUpdatedState(onDragLockChange)
-    val currentDragLocked by rememberUpdatedState(dragLocked)
-    val heldButtons = remember { mutableSetOf<String>() }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            heldButtons.toList().forEach { b -> currentOnButton(b, false) }
-            heldButtons.clear()
+    val move by rememberUpdatedState(onMove)
+    val tap by rememberUpdatedState(onTap)
+    BoxWithConstraints(modifier) {
+        val side = with(density) { 52.dp.toPx() }
+        val range = Offset((constraints.maxWidth - side).coerceAtLeast(0f),
+            (constraints.maxHeight - side).coerceAtLeast(0f))
+        fun location(p: Offset) = Offset(p.x * range.x, p.y * range.y)
+        // Both layers start 8 dp inside the safe area. The wheel ends 64 dp above the keys.
+        val wheelBounds = wheel?.let {
+            val height = with(density) { wheelHeight(compact).toPx() }
+            val width = with(density) { wheelWidth.toPx() }
+            val travelY = constraints.maxHeight - with(density) { 64.dp.toPx() } - height
+            if (travelY < 0) null else Rect(Offset(it.x * range.x, it.y * travelY), Size(width, height))
         }
-    }
-
-    Surface(
-        modifier = modifier.height(38.dp),
-        shape = RoundedCornerShape(19.dp),
-        color = Color(0xC8121622),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
-    ) {
-        Row(
-            Modifier.padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MouseHoldButton(
-                label = stringResource(R.string.mouse_btn_left),
-                desc = stringResource(R.string.mouse_btn_left_desc),
-                onPress = {
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    if (currentDragLocked) {
-                        currentOnDragLockChange(false)
-                    } else {
-                        heldButtons += Input.LEFT
-                        currentOnButton(Input.LEFT, true)
+        fun blocked(point: Offset) = wheelBounds?.overlaps(Rect(point, Size(side, side))) == true
+        fun freePosition(point: Offset, other: Offset, leftKey: Boolean): Offset {
+            if (!blocked(point) && (point - other).getDistance() >= side) return point
+            val home = Offset(if (leftKey) 0f else range.x, range.y)
+            return if ((home - other).getDistance() >= side) home else Offset(range.x - home.x, range.y)
+        }
+        val leftPoint = freePosition(location(left), location(right), true)
+        val rightPoint = freePosition(location(right), leftPoint, false)
+        for (isLeft in listOf(true, false)) {
+            val position by rememberUpdatedState(if (isLeft) leftPoint else rightPoint)
+            val other by rememberUpdatedState(if (isLeft) rightPoint else leftPoint)
+            val obstacle by rememberUpdatedState(wheelBounds)
+            val label = if (isLeft) stringResource(R.string.mouse_btn_left_desc)
+                else stringResource(R.string.mouse_btn_right_desc)
+            var pressed by remember { mutableStateOf(false) }
+            var moving by remember { mutableStateOf(false) }
+            Box(
+                Modifier.offset { IntOffset(position.x.roundToInt(), position.y.roundToInt()) }
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(if (pressed) Color(0xFF087A65) else Color(0xEA17202D))
+                    .border(if (moving) 2.dp else 1.dp,
+                        if (moving) Color(0xFF66F4D2) else Color.White.copy(alpha = 0.24f), CircleShape)
+                    .semantics {
+                        contentDescription = label
+                        onClick { tap(isLeft); true }
                     }
-                },
-                onRelease = {
-                    if (heldButtons.remove(Input.LEFT)) {
-                        currentOnButton(Input.LEFT, false)
-                    }
-                },
-            )
-            MouseHairline()
-            Row(
-                Modifier
-                    .height(30.dp)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(if (dragLocked) Brand.accent.copy(alpha = 0.85f) else Color.Transparent)
-                    .clickable(onClickLabel = stringResource(R.string.mouse_btn_drag_desc)) {
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                        heldButtons.remove(Input.LEFT)
-                        currentOnDragLockChange(!dragLocked)
-                    }
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    .pointerInput(isLeft, range) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            down.consume()
+                            pressed = true
+                            try {
+                                // Defer the remote click until a short tap is confirmed.
+                                val shortTap = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                                    var valid = false
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.singleOrNull() ?: break
+                                        if (change.id != down.id || change.isConsumed ||
+                                            (change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                                        change.consume()
+                                        if (!change.pressed) { valid = true; break }
+                                    }
+                                    valid
+                                }
+                                if (shortTap != null) {
+                                    if (shortTap) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                                        tap(isLeft)
+                                    }
+                                    return@awaitEachGesture
+                                }
+                                moving = true
+                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                var target = position
+                                while (true) {
+                                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                    change.consume()
+                                    if (!change.pressed) break
+                                    target += change.position - change.previousPosition
+                                    val x = target.x.coerceIn(0f, range.x)
+                                    val y = target.y.coerceIn(0f, range.y)
+                                    val next = Offset(x, y)
+                                    if ((next - other).getDistance() < side ||
+                                        obstacle?.overlaps(Rect(next, Size(side, side))) == true) continue
+                                    move(isLeft, Offset(x / range.x.coerceAtLeast(1f), y / range.y.coerceAtLeast(1f)))
+                                }
+                            } finally {
+                                pressed = false
+                                moving = false
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    if (dragLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
-                    stringResource(R.string.mouse_btn_drag_desc),
-                    tint = Color.White,
-                    modifier = Modifier.size(13.dp),
-                )
-                Text(
-                    stringResource(R.string.mouse_btn_drag),
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = if (dragLocked) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
-                )
-            }
-            MouseHairline()
-            MouseHoldButton(
-                label = stringResource(R.string.mouse_btn_middle),
-                desc = stringResource(R.string.mouse_btn_middle_desc),
-                onPress = {
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    heldButtons += Input.MIDDLE
-                    currentOnButton(Input.MIDDLE, true)
-                },
-                onRelease = {
-                    if (heldButtons.remove(Input.MIDDLE)) {
-                        currentOnButton(Input.MIDDLE, false)
+                Canvas(Modifier.size(24.dp, 34.dp)) {
+                    val radius = CornerRadius(size.width / 2)
+                    drawRoundRect(Brush.horizontalGradient(listOf(Color(0xFF8798AC),
+                        Color(0xFFF8FAFF), Color(0xFFB5C3D2))), cornerRadius = radius)
+                    val shell = Path().apply { addRoundRect(RoundRect(Rect(Offset.Zero, size), radius)) }
+                    clipPath(shell) {
+                        val w = size.width
+                        val h = size.height * .46f
+                        drawRect(Color(0xFF0A3440), size = Size(w, h))
+                        drawRect(Brush.verticalGradient(listOf(Color(0xFF91FFE1), Color(0xFF13B996)), endY = h),
+                            Offset(if (isLeft) 0f else w / 2, 0f), Size(w / 2, h))
+                        drawLine(Color(0xFF17202D), Offset(w / 2, 0f), Offset(w / 2, h), 1.5.dp.toPx())
+                        drawLine(Color(0xFF17202D), Offset(0f, h), Offset(w, h), 1.dp.toPx())
+                        drawRoundRect(Color(0xFF17202D), Offset(w * .38f, h * .27f),
+                            Size(w * .24f, h * .58f), CornerRadius(w * .12f))
+                        drawRoundRect(Color.White, Offset(w * .45f, h * .36f),
+                            Size(w * .1f, h * .36f), CornerRadius(w * .05f))
                     }
-                },
-            )
-            MouseHairline()
-            MouseHoldButton(
-                label = stringResource(R.string.mouse_btn_right),
-                desc = stringResource(R.string.mouse_btn_right_desc),
-                onPress = {
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    heldButtons += Input.RIGHT
-                    currentOnButton(Input.RIGHT, true)
-                },
-                onRelease = {
-                    if (heldButtons.remove(Input.RIGHT)) {
-                        currentOnButton(Input.RIGHT, false)
-                    }
-                },
-            )
-        }
-    }
-}
-
-@Composable
-private fun MouseHairline() {
-    Box(
-        Modifier
-            .width(1.dp)
-            .height(16.dp)
-            .background(Color.White.copy(alpha = 0.16f)),
-    )
-}
-
-@Composable
-private fun MouseHoldButton(
-    label: String,
-    desc: String,
-    onPress: () -> Unit,
-    onRelease: () -> Unit,
-) {
-    var pressed by remember { mutableStateOf(false) }
-    val currentPress by rememberUpdatedState(onPress)
-    val currentRelease by rememberUpdatedState(onRelease)
-
-    Box(
-        Modifier
-            .height(30.dp)
-            .clip(RoundedCornerShape(15.dp))
-            .background(if (pressed) Color.White.copy(alpha = 0.24f) else Color.Transparent)
-            .pointerInput(desc) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = true)
-                    down.consume()
-                    pressed = true
-                    currentPress()
-                    waitForUpOrCancellation()
-                    pressed = false
-                    currentRelease()
                 }
             }
-            .padding(horizontal = 11.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            label,
-            color = Color.White,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-        )
+        }
     }
 }
 
@@ -570,6 +556,7 @@ internal fun VirtualPcKeyboard(
     compact: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    var functions by remember { mutableStateOf(false) }
     var symLayer by remember { mutableStateOf(false) }
     val shifted = kb.state(KeyboardController.Mod.SHIFT) != KeyboardController.Sticky.OFF
     val metaLabel = when (os) {
@@ -578,29 +565,39 @@ internal fun VirtualPcKeyboard(
         else -> "Win"
     }
     val altLabel = if (os == OsKind.MAC) "⌥" else "Alt"
-    val keyGap = if (compact) 3.dp else 4.dp
-    val topRowHeight = if (compact) 28.dp else 32.dp
+    val keyGap = 3.dp
+    val topRowHeight = if (compact) 30.dp else 36.dp
 
     Column(
         modifier
             .fillMaxWidth()
-            .background(Color(0xFF161A24))
+            .background(Color(0xFF111822))
             .padding(horizontal = 4.dp, vertical = if (compact) 3.dp else 5.dp),
         verticalArrangement = Arrangement.spacedBy(keyGap),
     ) {
         Row(
-            Modifier
-                .fillMaxWidth()
-                .height(topRowHeight)
-                .horizontalScroll(rememberScrollState()),
+            Modifier.fillMaxWidth().height(topRowHeight),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            for ((label, code) in PC_TOP_STRIP) {
-                PcMiniKey(label, compact) { kb.press(code) }
-            }
-            for (i in 1..12) {
-                PcMiniKey("F$i", compact) { kb.press("F$i") }
+            PcMiniKey("Fn", compact, Modifier.width(44.dp), functions) { functions = !functions }
+            BoxWithConstraints(Modifier.weight(1f)) {
+                val keys = if (functions) PC_FUNCTION_KEYS else PC_TOP_STRIP
+                val visible = ((maxWidth.value + 4) / 48).toInt().coerceIn(1, keys.size)
+                val fits = visible == keys.size
+                val keyWidth = (maxWidth - 4.dp * (visible - 1)) / visible
+                val scroll = rememberScrollState()
+                LaunchedEffect(functions) { scroll.scrollTo(0) }
+                Row(
+                    if (fits) Modifier.fillMaxWidth() else Modifier.horizontalScroll(scroll),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    for ((label, code) in keys) {
+                        PcMiniKey(label, compact, if (fits) Modifier.weight(1f) else Modifier.width(keyWidth)) {
+                            kb.press(code)
+                        }
+                    }
+                }
             }
         }
 
@@ -693,16 +690,17 @@ internal fun VirtualPcKeyboard(
 private val PC_DIGIT_NORMAL = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
 private val PC_DIGIT_SHIFTED = listOf("!", "@", "#", "$", "%", "^", "&", "*", "(", ")")
 
+private val PC_FUNCTION_KEYS = (1..12).map { "F$it" to "F$it" }
 private val PC_TOP_STRIP = listOf(
     "Esc" to "Escape",
     "Tab" to "Tab",
-    "PrtSc" to "PrintScreen",
-    "Ins" to "Insert",
     "Del" to "Delete",
     "Home" to "Home",
     "End" to "End",
     "PgUp" to "PageUp",
     "PgDn" to "PageDown",
+    "Ins" to "Insert",
+    "PrtSc" to "PrintScreen",
 )
 
 private val PC_SYM_ROW1 = listOf(
@@ -733,23 +731,22 @@ private val PC_SYM_ROW3 = listOf(
 )
 
 @Composable
-private fun PcMiniKey(label: String, compact: Boolean, onClick: () -> Unit) {
+private fun PcMiniKey(label: String, compact: Boolean, modifier: Modifier, active: Boolean = false, onClick: () -> Unit) {
     val view = LocalView.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     Box(
-        Modifier
-            .height(if (compact) 26.dp else 28.dp)
+        modifier.fillMaxHeight()
             .clip(RoundedCornerShape(6.dp))
-            .background(if (pressed) Color(0xFF474E66) else Color(0xFF282E40))
+            .background(if (pressed || active) Color(0xFF087A65) else Color(0xFF243141))
             .clickable(interactionSource = interaction, indication = null) {
                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 onClick()
             }
-            .padding(horizontal = 9.dp),
+            .padding(horizontal = 1.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = Color.White, fontSize = if (compact) 11.sp else 12.sp, maxLines = 1)
+        Text(label, color = Color.White, fontSize = if (compact) 12.sp else 13.sp, maxLines = 1)
     }
 }
 
@@ -764,11 +761,15 @@ private fun PcGridKey(
     val view = LocalView.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val base = if (special) Color(0xFF242A3A) else Color(0xFF31384C)
+    val base = when {
+        label == "↵" -> Color(0xFF087A65)
+        special -> Color(0xFF263344)
+        else -> Color(0xFF39485B)
+    }
     Box(
         modifier
             .clip(RoundedCornerShape(7.dp))
-            .background(if (pressed) Color(0xFF525A74) else base)
+            .background(if (pressed) Color(0xFF607896) else base)
             .clickable(interactionSource = interaction, indication = null) {
                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 onClick()
@@ -778,7 +779,7 @@ private fun PcGridKey(
         Text(
             label,
             color = Color.White,
-            fontSize = if (compact) 12.sp else 13.sp,
+            fontSize = if (label.length > 1) 12.sp else if (compact) 15.sp else 17.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             softWrap = false,
@@ -797,9 +798,9 @@ private fun PcModKey(
     val view = LocalView.current
     val st = kb.state(mod)
     val bg = when (st) {
-        KeyboardController.Sticky.LOCK -> Brand.accent
-        KeyboardController.Sticky.ONCE -> Brand.accent.copy(alpha = 0.5f)
-        KeyboardController.Sticky.OFF -> Color(0xFF242A3A)
+        KeyboardController.Sticky.LOCK -> Color(0xFF087A65)
+        KeyboardController.Sticky.ONCE -> Color(0xFF236657)
+        KeyboardController.Sticky.OFF -> Color(0xFF263344)
     }
     Box(
         modifier
@@ -831,13 +832,12 @@ internal fun KeyboardTabBar(
     modifier: Modifier = Modifier,
 ) {
     val barHeight = if (compact) 36.dp else 42.dp
-    Column(modifier.fillMaxWidth().background(Color(0xFF141822))) {
-        HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+    Column(modifier.fillMaxWidth().background(Color(0xFF111822))) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .height(barHeight)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -864,7 +864,7 @@ internal fun KeyboardTabBar(
             )
             IconButton(
                 onClick = onHide,
-                modifier = Modifier.size(if (compact) 34.dp else 38.dp),
+                modifier = Modifier.size(if (compact) 36.dp else 40.dp),
             ) {
                 Icon(Icons.Outlined.KeyboardHide, stringResource(R.string.hide_keyboard), tint = Color.White, modifier = Modifier.size(19.dp))
             }
@@ -884,38 +884,45 @@ private fun RowScope.KeyboardTabChip(
     Row(
         Modifier
             .weight(1f)
-            .height(if (compact) 28.dp else 32.dp)
+            .height(if (compact) 30.dp else 36.dp)
             .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) Brand.accent.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.06f))
+            .background(if (selected) Color(0xFF163F3C) else Color.Transparent)
             .border(
                 width = 1.dp,
-                color = if (selected) Brand.accent.copy(alpha = 0.75f) else Color.Transparent,
+                color = if (selected) Color(0xFF347F72) else Color.Transparent,
                 shape = RoundedCornerShape(9.dp),
             )
             .clickable {
                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 onClick()
             }
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
         Icon(
             icon,
             null,
-            tint = if (selected) Brand.accent else Color.White.copy(alpha = 0.7f),
+            tint = if (selected) Color(0xFF68E7C7) else Color.White.copy(alpha = 0.7f),
             modifier = Modifier.size(if (compact) 14.dp else 15.dp),
         )
-        Spacer(Modifier.width(5.dp))
+        Spacer(Modifier.width(3.dp))
         Text(
             label,
             color = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
-            fontSize = if (compact) 12.sp else 13.sp,
+            fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+// Four 61 dp actions, three 6 dp gaps and two 13 dp margins.
+internal fun controlsDrawerWidth(available: Dp, endInset: Dp, fontScale: Float): Dp {
+    val content = 288.dp * fontScale.coerceIn(1f, 1.15f)
+    val limit = (available - 48.dp).coerceAtLeast(0.dp)
+    return minOf(content + endInset, limit)
 }
 
 @Composable
@@ -929,9 +936,9 @@ internal fun RightSideDrawer(
     val dismissThresholdPx = with(density) { 56.dp.toPx() }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val landscape = maxWidth > maxHeight
-        val drawerWidth = if (landscape) (maxWidth * 0.42f).coerceIn(310.dp, 396.dp).coerceAtMost(maxWidth)
-            else minOf(400.dp, maxWidth - 24.dp)
+        val insets = WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.End)
+        val endInset = insets.asPaddingValues().calculateEndPadding(LocalLayoutDirection.current)
+        val drawerWidth = controlsDrawerWidth(maxWidth, endInset, density.fontScale)
         val edgePx = with(density) { 24.dp.toPx() }
 
         AnimatedVisibility(
@@ -1004,7 +1011,7 @@ internal fun RightSideDrawer(
                     Column(
                         Modifier
                             .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.safeDrawing)
+                            .windowInsetsPadding(insets)
                             .imePadding(),
                         content = content,
                     )

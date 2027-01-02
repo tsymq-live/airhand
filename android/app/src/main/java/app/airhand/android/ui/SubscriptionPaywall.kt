@@ -1,5 +1,10 @@
 package app.airhand.android.ui
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material.icons.filled.Check
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -40,7 +45,7 @@ import java.util.Currency
 
 private val PaywallBg = Color(0xFFEBF5FF)
 private val PaywallInk = Color(0xFF102343)
-private val PaywallBlue = Color(0xFF174FBA)
+private val PaywallBlue = Color(0xFF175BD7)
 
 @Composable
 fun SubscriptionPaywall(account: AccountManager, onClose: () -> Unit) {
@@ -64,7 +69,16 @@ fun SubscriptionPaywall(account: AccountManager, onClose: () -> Unit) {
     val plan = plans?.firstOrNull { it.optString("id") == selection }
     val groups = plans.orEmpty().groupBy { it.optString("name").trim() }
     val group = plan?.optString("name")?.trim()
-    var groupsExpanded by remember { mutableStateOf(false) }
+    fun duration(item: JSONObject) = item.optInt("durationDays").takeIf { it > 0 }?.let { label("$it 天", "$it days") }
+    fun period(item: JSONObject) = when (item.optString("billingPeriod")) {
+        "monthly" -> label("按月", "Monthly")
+        "quarterly" -> label("按季度", "Quarterly")
+        "yearly" -> label("按年", "Yearly")
+        else -> duration(item) ?: label("一次性", "One-time")
+    }
+
+    val scroll = rememberScrollState()
+    LaunchedEffect(order != null) { scroll.scrollTo(0) }
 
     LaunchedEffect(attempt) {
         try {
@@ -93,92 +107,63 @@ fun SubscriptionPaywall(account: AccountManager, onClose: () -> Unit) {
     }
 
     Dialog(onDismissRequest = { if (!busy) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = PaywallBg, contentColor = PaywallInk) {
+        PaywallSurface {
             Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFFD5E9FF), PaywallBg, Color(0xFFF8FBFF)))).windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.account_upgrade_plan), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    Text("AIRHAND  PLUS", color = PaywallBlue, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     TextButton(onClick = onClose, enabled = !busy) { Text(stringResource(R.string.cancel), color = PaywallBlue) }
                 }
                 Column(
-                    Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                    Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Column(Modifier.widthIn(max = 700.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Column(
-                            Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(Color(0xFFF7FCFF), Color(0xFFAFCFFF))), RoundedCornerShape(22.dp)).padding(24.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text("AIRHAND PLUS", color = PaywallBlue, style = MaterialTheme.typography.labelLarge)
-                            Text(label("升级 Airhand Plus", "Upgrade to Airhand Plus"), style = MaterialTheme.typography.headlineLarge)
-                        }
+                    Column(Modifier.widthIn(max = 700.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         val activeOrder = order
                         if (activeOrder == null) {
-                            Text(label("选择套餐", "Choose a plan"), style = MaterialTheme.typography.titleLarge)
+                            PlanHeading(label("选择适合你的套餐", "Choose your plan"))
                             if (plans == null && error == null) CircularProgressIndicator(color = PaywallBlue)
                             if (plans == null && error != null) {
                                 TextButton(onClick = { error = null; attempt++ }) { Text(label("重新加载", "Reload"), color = PaywallBlue) }
                             }
                             if (plans?.isEmpty() == true) Text(label("当前没有可购买的套餐。", "No plans are available to purchase."))
-                            if (groups.size > 1 && group != null) {
-                                Box {
-                                    OutlinedButton(onClick = { groupsExpanded = true }, enabled = !busy) {
-                                        Text(label("套餐", "Plan") + " · " + group, color = PaywallBlue)
-                                    }
-                                    DropdownMenu(expanded = groupsExpanded, onDismissRequest = { groupsExpanded = false }) {
-                                        groups.forEach { (name, variants) ->
-                                            DropdownMenuItem(text = { Text(name) }, onClick = {
-                                                groupsExpanded = false
-                                                val next = variants.firstOrNull { it.optString("billingPeriod") == plan?.optString("billingPeriod") }
-                                                    ?: variants.firstOrNull { it.optString("billingPeriod") == "yearly" }
-                                                    ?: variants.first()
-                                                selection = next.optString("id")
-                                            })
-                                        }
+                            if (plan != null && group != null) {
+                                if (groups.size > 1) {
+                                    TierPicker(groups.keys.toList(), group, !busy) { name ->
+                                        val variants = groups.getValue(name)
+                                        val next = variants.firstOrNull { it.optString("billingPeriod") == plan.optString("billingPeriod") }
+                                            ?: variants.firstOrNull { it.optString("billingPeriod") == "yearly" }
+                                            ?: variants.first()
+                                        selection = next.optString("id")
                                     }
                                 }
-                            }
-                            if (group != null) Text(label("付款周期", "Billing period"), style = MaterialTheme.typography.labelLarge)
-                            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                (group?.let { groups[it] }).orEmpty().forEach { item ->
-                                    val id = item.optString("id")
-                                    val selected = id == selection
-                                    Surface(
-                                        Modifier.fillMaxWidth().selectable(selected, enabled = !busy, role = Role.RadioButton) { selection = id },
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = if (selected) Color(0xFFE1EEFF) else Color(0xF7FFFFFF),
-                                        border = androidx.compose.foundation.BorderStroke(if (selected) 2.dp else 1.dp, if (selected) PaywallBlue.copy(alpha = 0.7f) else Color.White),
-                                    ) {
-                                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            val days = item.optInt("durationDays", 0)
-                                            val period = when (item.optString("billingPeriod")) {
-                                                "monthly" -> label("按月", "Monthly")
-                                                "quarterly" -> label("按季度", "Quarterly")
-                                                "yearly" -> label("按年", "Yearly")
-                                                else -> if (days > 0) label("$days 天", "$days days") else label("一次性", "One-time")
-                                            }
-                                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                                Text(period, color = if (selected) PaywallBlue else PaywallInk, modifier = Modifier.weight(1f))
-                                                Text(price(item.optLong("priceCents")), style = MaterialTheme.typography.titleMedium)
-                                            }
-                                            if (days > 0) Text(label("$days 天", "$days days"), style = MaterialTheme.typography.bodySmall)
-                                        }
+                                fun quota(key: String) = if (plan.isNull(key)) label("不限", "Unlimited") else plan.optString(key)
+                                val benefits = buildList {
+                                    add(label("设备额度", "Devices") to quota("maxOwnedDevices"))
+                                    add(label("并发会话", "Concurrent sessions") to quota("maxConcurrentSessions"))
+                                    if (!plan.isNull("maxRelayKbps")) {
+                                        val kbps = plan.optLong("maxRelayKbps")
+                                        val speed = if (kbps >= 1024) {
+                                            val mbps = NumberFormat.getNumberInstance().apply { maximumFractionDigits = 1 }
+                                            "${mbps.format(kbps / 1024.0)} Mbps"
+                                        } else "$kbps kbps"
+                                        add(label("中继带宽", "Relay bandwidth") to speed)
                                     }
                                 }
-                            }
-                            if (plan != null) {
-                                Surface(shape = RoundedCornerShape(20.dp), color = Color.White.copy(alpha = 0.78f)) {
-                                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(plan.optString("name"), style = MaterialTheme.typography.titleLarge)
-                                        val description = plan.optString("description")
-                                        if (description.isNotBlank()) Text(description)
-                                        plan.optJSONArray("features")?.let { features ->
-                                            for (i in 0 until features.length()) {
-                                                val feature = features.optJSONObject(i) ?: continue
-                                                if (feature.optBoolean("included", true)) {
-                                                    Text(listOf(feature.optString("label"), feature.optString("value")).filter(String::isNotBlank).joinToString(" · "))
-                                                }
-                                            }
-                                        }
+                                val features = plan.optJSONArray("features")
+                                val included = (0 until (features?.length() ?: 0)).mapNotNull { index ->
+                                    val feature = features?.optJSONObject(index) ?: return@mapNotNull null
+                                    if (!feature.optBoolean("included", true)) return@mapNotNull null
+                                    listOf(feature.optString("label"), feature.optString("value"))
+                                        .filter(String::isNotBlank).joinToString(" · ").takeIf(String::isNotBlank)
+                                }
+                                PlanSummary(group, plan.optString("badge"), plan.optString("description"), benefits, included)
+                                Text(label("付款周期", "Billing period"), style = MaterialTheme.typography.titleMedium)
+                                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    groups.getValue(group).forEach { item ->
+                                        val id = item.optString("id")
+                                        val title = period(item)
+                                        BillingOption(title, duration(item)?.takeUnless { it == title },
+                                            price(item.optLong("priceCents")), id == selection, !busy) { selection = id }
                                     }
                                 }
                             }
@@ -233,10 +218,11 @@ fun SubscriptionPaywall(account: AccountManager, onClose: () -> Unit) {
                     }
                 }
                 if (order == null && plan != null) {
-                    Button(
+                    PaymentBar(
+                        summary = listOf(label("本次应付", "Due now"), plan.optString("name"), period(plan)).joinToString(" · "),
+                        total = price(plan.optLong("priceCents")),
+                        action = if (busy) label("正在创建订单…", "Creating order…") else label("支付宝支付", "Pay with Alipay"),
                         enabled = !busy,
-                        modifier = Modifier.align(Alignment.CenterHorizontally).widthIn(max = 700.dp).fillMaxWidth().padding(20.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = PaywallBlue, contentColor = Color.White),
                         onClick = {
                             busy = true; error = null; qr = null; paymentUri = null
                             scope.launch {
@@ -251,13 +237,124 @@ fun SubscriptionPaywall(account: AccountManager, onClose: () -> Unit) {
                                 finally { busy = false }
                             }
                         },
-                    ) {
-                        Text(if (busy) label("正在创建订单…", "Creating order…") else label("支付宝扫码支付", "Pay with Alipay"))
-                        Spacer(Modifier.width(12.dp))
-                        Text(price(plan.optLong("priceCents")))
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PaywallSurface(content: @Composable () -> Unit) {
+    // The blue glass surfaces stay light even when the surrounding app is dark.
+    MaterialTheme(colorScheme = lightColorScheme(primary = PaywallBlue, onSurface = PaywallInk)) {
+        Surface(Modifier.fillMaxSize(), color = PaywallBg, contentColor = PaywallInk, content = content)
+    }
+}
+
+@Composable
+private fun PlanHeading(title: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Box(Modifier.size(76.dp, 60.dp).rotate(14f), contentAlignment = Alignment.Center) {
+            val shape = RoundedCornerShape(13.dp)
+            Box(Modifier.offset(12.dp, (-5).dp).size(45.dp).background(Color(0xFF91BFFF), shape))
+            Box(Modifier.size(45.dp).background(Brush.linearGradient(listOf(Color(0xFF90D7FF), PaywallBlue)), shape))
+            Surface(Modifier.offset((-12).dp, 5.dp).size(45.dp), shape = shape, color = Color(0x85ACDAFF),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White)) {
+                Icon(Icons.Default.Add, null, Modifier.padding(5.dp), tint = Color.White)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TierPicker(names: List<String>, current: String, enabled: Boolean, choose: (String) -> Unit) {
+    FlowRow(Modifier.fillMaxWidth().selectableGroup().background(Color(0x3396B9E2), RoundedCornerShape(16.dp)).padding(4.dp),
+        maxItemsInEachRow = 3, horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        names.forEach { name ->
+            val active = name == current
+            Surface(Modifier.weight(1f).widthIn(min = 84.dp).heightIn(min = 48.dp)
+                .selectable(active, enabled = enabled, role = Role.Tab) { choose(name) },
+                color = if (active) Color.White else Color.Transparent, shape = RoundedCornerShape(12.dp)) {
+                Box(Modifier.padding(6.dp), contentAlignment = Alignment.Center) {
+                    Text(name, color = if (active) PaywallBlue else PaywallInk, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlanSummary(name: String, badge: String, description: String,
+                        benefits: List<Pair<String, String>>, features: List<String>) {
+    Surface(Modifier.fillMaxWidth(), color = Color(0xD9FFFFFF), contentColor = PaywallInk,
+        shape = RoundedCornerShape(20.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            if (badge.isNotBlank()) Text(badge, color = PaywallBlue, style = MaterialTheme.typography.labelLarge)
+            if (description.isNotBlank()) Text(description, color = PaywallInk.copy(alpha = .76f), style = MaterialTheme.typography.bodySmall)
+            benefits.forEach { (title, value) ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            if (features.isNotEmpty()) HorizontalDivider(color = Color(0xFFDCE7F4))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                features.forEach {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Icon(Icons.Default.Check, null, Modifier.size(17.dp), tint = PaywallBlue)
+                        Text(it, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PaymentBar(summary: String, total: String, action: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(Modifier.fillMaxWidth().background(Color(0xEEFFFFFF)), contentAlignment = Alignment.Center) {
+        Column(Modifier.widthIn(max = 700.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(summary, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(total, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            }
+            Button(onClick, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled, shape = RoundedCornerShape(15.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = PaywallBlue, contentColor = Color.White)) { Text(action) }
+        }
+    }
+}
+
+@Composable
+private fun BillingOption(
+    period: String, duration: String?, amount: String, selected: Boolean, enabled: Boolean,
+    onSelect: () -> Unit,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    Surface(
+        modifier = Modifier.fillMaxWidth().selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect),
+        shape = shape,
+        contentColor = PaywallInk,
+        color = if (selected) Color(0xFFE1EEFF) else Color(0xF7FFFFFF),
+        border = androidx.compose.foundation.BorderStroke(
+            if (selected) 2.dp else 1.dp, if (selected) PaywallBlue.copy(alpha = 0.7f) else Color.White,
+        ),
+    ) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(period, color = if (selected) PaywallBlue else PaywallInk, style = MaterialTheme.typography.titleMedium)
+                duration?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = PaywallInk.copy(alpha = 0.75f)) }
+            }
+            if (selected) Icon(Icons.Default.Check, null, Modifier.size(20.dp), tint = PaywallBlue)
+            Text(amount, style = MaterialTheme.typography.titleMedium)
         }
     }
 }

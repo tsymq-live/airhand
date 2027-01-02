@@ -1,5 +1,11 @@
 package app.airhand.android.ui.phone
 
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.foundation.layout.heightIn
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -178,17 +184,17 @@ fun ConnectTab(
     val waitingTerminals = terminals.filter { !it.presented && phases[it] is RemoteSession.Phase.WaitingHost }.associateBy { it.code }
     val desktopMode = RemoteSession.Mode.CONTROL
 
+    val compactHeader = LocalConfiguration.current.screenWidthDp < 380 || LocalDensity.current.fontScale > 1.15f
     LazyColumn(modifier, contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
+                    .padding(start = if (compactHeader) 12.dp else 20.dp, end = if (compactHeader) 8.dp else 16.dp, top = 16.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (compactHeader) 4.dp else 8.dp),
             ) {
-                Logo(32.dp)
-                Spacer(Modifier.width(2.dp))
+                Logo(if (compactHeader) 26.dp else 32.dp)
                 Text(
                     stringResource(R.string.app_name),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -207,6 +213,10 @@ fun ConnectTab(
                         BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
                     },
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .semantics {
+                            if (compactHeader && signedInUser != null) contentDescription = signedInUser.label
+                        }
                         .clip(CircleShape)
                         .clickable {
                             if (signedInUser != null) onOpenSettings() else onOpenAuth(AuthModalMode.LOGIN)
@@ -215,7 +225,7 @@ fun ConnectTab(
                     Row(
                         modifier = Modifier.padding(
                             start = if (signedInUser != null) 6.dp else 10.dp,
-                            end = 10.dp,
+                            end = if (compactHeader && signedInUser != null) 6.dp else 10.dp,
                             top = if (signedInUser != null) 4.dp else 5.dp,
                             bottom = if (signedInUser != null) 4.dp else 5.dp,
                         ),
@@ -244,7 +254,7 @@ fun ConnectTab(
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                         }
-                        Text(
+                        if (!compactHeader || signedInUser == null) Text(
                             text = signedInUser?.label ?: stringResource(R.string.account_sign_in_short),
                             style = MaterialTheme.typography.labelMedium,
                             color = if (signedInUser != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
@@ -868,12 +878,11 @@ private fun CloudDeviceRow(
                 TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
             } else {
                 if (osKind.canOpenTerminal) {
-                    Spacer(Modifier.width(6.dp))
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
                         modifier = Modifier
-                            .size(36.dp)
+                            .minimumInteractiveComponentSize().size(36.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onTerminal),
                     ) {
@@ -1059,7 +1068,7 @@ private fun EmptyDevices(onSignIn: () -> Unit = {}, onGoAssist: () -> Unit = {})
                 shape = CircleShape,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp),
+                    .heightIn(min = 48.dp),
             ) {
                 Icon(Icons.Outlined.Person, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
@@ -1072,7 +1081,7 @@ private fun EmptyDevices(onSignIn: () -> Unit = {}, onGoAssist: () -> Unit = {})
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp),
+                    .heightIn(min = 48.dp),
             ) {
                 Icon(Icons.Outlined.Support, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
@@ -1155,7 +1164,7 @@ private fun DeviceRow(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
                             modifier = Modifier
-                                .size(36.dp)
+                                .minimumInteractiveComponentSize().size(36.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable(onClick = onTerminal),
                         ) {

@@ -47,9 +47,9 @@ struct ConnectView: View {
                     }
                     devices
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 16)
                 .padding(.bottom, 32)
-                .frame(maxWidth: 640)
+                .frame(maxWidth: 720)
                 .frame(maxWidth: .infinity)
             }
             .background(background)
@@ -167,7 +167,7 @@ struct ConnectView: View {
     }
 
     private var background: some View {
-        Theme.bg.ignoresSafeArea()
+        Theme.surface.ignoresSafeArea()
     }
 
     private var serverStatusFullText: String {
@@ -195,11 +195,13 @@ struct ConnectView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
             }
+            .layoutPriority(1)
             Spacer(minLength: 6)
             Button {
                 showServerInfo = true
             } label: {
                 ServerPill(app: app, compact: true)
+                    .frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             Button {
@@ -216,9 +218,8 @@ struct ConnectView: View {
                             .foregroundStyle(.white)
                             .frame(width: 18, height: 18)
                             .background(Theme.accent, in: Circle())
-                        Text(u.label)
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
+                        Text(u.label).font(.caption.weight(.medium)).lineLimit(1)
+                            .frame(maxWidth: 84, alignment: .leading)
                     } else {
                         Image(systemName: "person.circle.fill")
                             .font(.caption.weight(.medium))
@@ -232,8 +233,11 @@ struct ConnectView: View {
                 .padding(.vertical, 5)
                 .background(app.account.signedIn ? Theme.cardHi : Theme.accentSoft, in: Capsule())
                 .overlay(Capsule().stroke(app.account.signedIn ? Theme.stroke : Theme.accent.opacity(0.24)))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(app.account.session?.user.label ?? L.t("account_sign_in_short"))
         }
         .padding(.top, 10)
     }
@@ -289,6 +293,8 @@ struct ConnectView: View {
             .foregroundStyle(selected ? Theme.accent : Theme.text)
             .background(selected ? Theme.accentSoft : Theme.card, in: Capsule())
             .overlay(Capsule().stroke(selected ? Theme.accent.opacity(0.35) : Theme.stroke))
+            .frame(minHeight: 44).contentShape(Rectangle())
+            .accessibilityAddTraits(selected ? .isSelected : [])
         }
         .buttonStyle(.plain)
     }
@@ -306,7 +312,7 @@ struct ConnectView: View {
         @ViewBuilder menu: () -> MenuContent
     ) -> some View {
         let busy = app.connectingCode == code || app.connectingTerminalCode == code
-        return HStack(spacing: 10) {
+        return HStack(spacing: 4) {
             Button {
                 if !busy { onConnect() }
             } label: {
@@ -335,6 +341,7 @@ struct ConnectView: View {
                         .foregroundStyle(Theme.accent)
                         .frame(width: 34, height: 34)
                         .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(L.t("terminal_open"))
@@ -344,7 +351,7 @@ struct ConnectView: View {
                     Image(systemName: "ellipsis")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.sub)
-                        .frame(width: 32, height: 34)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel(L.t("more"))
@@ -377,13 +384,18 @@ struct ConnectView: View {
                     Button {
                         runAccount { _ = try await app.account.refreshDevices() }
                     } label: {
-                        if acct.loading {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label(L.t("account_refresh"), systemImage: "arrow.clockwise")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(Theme.accent)
+                        Group {
+                            if acct.loading {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label(L.t("account_refresh"), systemImage: "arrow.clockwise")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Theme.accent)
+                            }
                         }
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                        .accessibilityLabel(L.t("account_refresh"))
                     }
                     .buttonStyle(.plain)
                     .disabled(acct.loading)
@@ -762,7 +774,7 @@ struct DeviceRow: View {
     private var connecting: Bool { app.connectingCode == device.code || app.connectingTerminalCode == device.code }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 4) {
             Button {
                 if waiting { return }
                 app.connect(code: device.code, viewOnly: OsKind.of(device.hostOs) == .ios)
@@ -798,6 +810,7 @@ struct DeviceRow: View {
                         .foregroundStyle(Theme.accent)
                         .frame(width: 34, height: 34)
                         .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(L.t("terminal_open"))
@@ -818,7 +831,7 @@ struct DeviceRow: View {
                         Image(systemName: "ellipsis")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Theme.sub)
-                            .frame(width: 32, height: 34)
+                            .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(L.t("more"))
@@ -867,7 +880,7 @@ struct PairingSheet: View {
             Spacer()
         }
         .padding(24)
-        .background(Theme.bg.ignoresSafeArea())
+        .background(Theme.surface.ignoresSafeArea())
         .onAppear { focused = true }
     }
 

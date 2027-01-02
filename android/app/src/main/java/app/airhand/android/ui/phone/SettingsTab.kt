@@ -1,5 +1,7 @@
 package app.airhand.android.ui.phone
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
 import app.airhand.android.ui.SubscriptionPaywall
 import app.airhand.android.ui.UpdateProxyDialog
 import app.airhand.android.ui.updateProxyName
@@ -292,7 +294,7 @@ fun SettingsTab(
                                 onClick = { onOpenAuth(AuthModalMode.LOGIN) },
                                 shape = CircleShape,
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                modifier = Modifier.height(34.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
                             ) {
                                 Text(stringResource(R.string.account_sign_in_short), style = MaterialTheme.typography.labelMedium)
                             }
@@ -1141,7 +1143,7 @@ private fun CategoryRow(
 ) {
     ListItem(
         headlineContent = { Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium)) },
-        supportingContent = { Text(summary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        supportingContent = { Text(summary, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         leadingContent = { IconBadge(icon) },
         trailingContent = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1194,11 +1196,11 @@ private fun Toggle(icon: ImageVector, title: String, desc: String, value: Boolea
         headlineContent = { Text(title) },
         supportingContent = { Text(desc) },
         leadingContent = { IconBadge(icon) },
-        trailingContent = { Switch(checked = value, onCheckedChange = onChange) },
+        trailingContent = { Switch(checked = value, onCheckedChange = null) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onChange(!value) }
+            .toggleable(value = value, role = Role.Switch, onValueChange = onChange)
             .padding(horizontal = 4.dp),
     )
 }

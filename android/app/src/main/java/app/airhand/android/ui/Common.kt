@@ -1,5 +1,6 @@
 package app.airhand.android.ui
 
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.MutableState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -260,7 +261,7 @@ fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
         shape = CircleShape,
         color = style.bg,
         border = BorderStroke(1.dp, style.border),
-        modifier = if (onClick != null) Modifier.clip(CircleShape).clickable(onClick = onClick) else Modifier,
+        modifier = if (onClick != null) Modifier.minimumInteractiveComponentSize().clip(CircleShape).clickable(onClick = onClick) else Modifier,
     ) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             if (state is ServerState.Connecting) {

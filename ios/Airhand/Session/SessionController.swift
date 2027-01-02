@@ -184,7 +184,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private let keyField = KeyField()
     private let keyboard = KeyboardState()
     private let inputPage = InputPageState()
-    private let virtualMouse = VirtualMouseState()
     private let game = GameLayerView()
     private let menuButton = FloatingMenuButton()
     private let edgeGrabber = UIView()
@@ -201,7 +200,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var scrollbarDragStart = CGPoint.zero
     private var scrollbarTravel = CGSize.zero
     private var scrollbarHost: UIHostingController<VirtualScrollbarView>!
-    private var mouseBarHost: UIHostingController<VirtualMouseBar>!
+    private var mouseKeys: [UIButton] = []
+    private var mousePositions = [MouseKeyPosition(normalized: CGPoint(x: 0, y: 1)),
+                                  MouseKeyPosition(normalized: CGPoint(x: 1, y: 1))]
+    private var mouseTravel = CGRect.zero
+    private var mouseGrab = [CGPoint.zero, CGPoint.zero]
     private var lastScrollCompact: Bool?
     private var edgePan: UIScreenEdgePanGestureRecognizer!
     private var scrollGesture: UIPanGestureRecognizer!
@@ -308,7 +311,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
         keyField.frame = CGRect(x: -100, y: -100, width: 10, height: 10)
         keyboard.send = { [weak self] e in self?.session.input(e) }
-        virtualMouse.sendButton = { [weak self] b, down in self?.session.input([Input.button(b, down)]) }
         keyField.onText = { [weak self] t in self?.keyboard.text(t) }
         keyField.onBackspace = { [weak self] in self?.keyboard.press("Backspace") }
         keyField.onEnter = { [weak self] in self?.keyboard.press("Enter") }
@@ -364,12 +366,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         hold.allowableMovement = 8
         scrollbarHost.view.addGestureRecognizer(hold)
 
-        mouseBarHost = UIHostingController(rootView: VirtualMouseBar(state: virtualMouse))
-        mouseBarHost.view.backgroundColor = .clear
-        mouseBarHost.sizingOptions = [.intrinsicContentSize]
-        addChild(mouseBarHost)
-        view.addSubview(mouseBarHost.view)
-        mouseBarHost.didMove(toParent: self)
+        addMouseKey(left: true)
+        addMouseKey(left: false)
 
         edgeGrabber.backgroundColor = .clear
         edgeGrabberPill.backgroundColor = UIColor.white.withAlphaComponent(0.35)
@@ -528,7 +526,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         super.viewWillDisappear(animated)
         game.releaseAll()
         releaseKeys()
-        virtualMouse.releaseAll()
         onScreen = false
         gamepadsChanged()
     }
@@ -565,7 +562,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if session.phase != .live {
             game.releaseAll()
             releaseKeys()
-            virtualMouse.releaseAll()
         }
     }
 
@@ -617,9 +613,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         edgeGrabber.isHidden = !showBall
         edgeRailHost.view.isHidden = !showRail
         scrollbarHost.view.isHidden = !showScroll
-        mouseBarHost.view.isHidden = !showMouse
+        for key in mouseKeys { key.isHidden = !showMouse }
 
-        if !showMouse { virtualMouse.releaseAll() }
         edgeRailHost.rootView = makeEdgeRail()
         let compact = view.bounds.width > view.bounds.height
         if lastScrollCompact != compact {
@@ -663,23 +658,81 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let desktopShortcuts = ![OsKind.android, .ios, .unknown].contains(session.os)
         let railItems: CGFloat = keyboardHeight > 0 || session.viewOnly ? 1 : (desktopShortcuts ? 4 : 2)
         let railH = railItems * 54 + (railItems - 1) * 2 + 16
-        let scrollW: CGFloat = 30
-        let scrollH: CGFloat = compact ? 122 : 152
+        let scrollW: CGFloat = 42
+        let scrollH: CGFloat = compact ? 138 : 166
         let railY = max(area.minY + 4, area.minY + (usableBottom - area.minY - railH) / 2)
         edgeRailHost.view.frame = CGRect(x: area.maxX - railW, y: railY, width: railW, height: railH)
 
         let minX = area.minX + 8
         let minY = area.minY + 8
         scrollbarTravel = CGSize(width: max(0, area.maxX - railW - scrollW - 10 - minX),
-                                  height: max(0, usableBottom - scrollH - minY))
+                                  height: max(0, usableBottom - scrollH - minY - (mouseKeys.first?.isHidden == false ? 66 : 0)))
         let x = minX + scrollbarPosition.x * scrollbarTravel.width
         let y = minY + scrollbarPosition.y * scrollbarTravel.height
         scrollbarHost.view.frame = CGRect(x: x, y: y, width: scrollW, height: scrollH)
 
-        let intrinsicMouseW = mouseBarHost.view.intrinsicContentSize.width
-        let mouseW = min(250, max(intrinsicMouseW.isFinite && intrinsicMouseW > 0 ? intrinsicMouseW : 204, 196))
-        let mouseH: CGFloat = 38
-        mouseBarHost.view.frame = CGRect(x: area.minX + 10, y: max(area.minY + 8, usableBottom - mouseH - 6), width: mouseW, height: mouseH)
+        mouseTravel = CGRect(x: minX, y: minY, width: max(0, area.maxX - railW - 52 - minX),
+                             height: max(0, usableBottom - 58 - minY))
+        for (index, key) in mouseKeys.enumerated() {
+            var frame = CGRect(origin: mousePositions[index].origin(in: mouseTravel), size: CGSize(width: 52, height: 52))
+            let other = index == 0 ? mousePositions[1].origin(in: mouseTravel) : mouseKeys[0].frame.origin
+            let otherFrame = CGRect(origin: other, size: frame.size)
+            if frame.intersects(otherFrame) || (!scrollbarHost.view.isHidden && frame.intersects(scrollbarHost.view.frame)) {
+                frame.origin = CGPoint(x: index == 0 ? mouseTravel.minX : mouseTravel.maxX, y: mouseTravel.maxY)
+                if frame.intersects(otherFrame) {
+                    frame.origin.x = index == 0 ? mouseTravel.maxX : mouseTravel.minX
+                }
+            }
+            key.frame = frame
+        }
+    }
+
+    private func addMouseKey(left: Bool) {
+        let key = UIButton(type: .custom)
+        let name = left ? "left" : "right"
+        key.accessibilityLabel = L.t(left ? "mouse_btn_left_desc" : "mouse_btn_right_desc")
+        let renderer = ImageRenderer(content: MouseKeyIcon(left: left))
+        renderer.scale = traitCollection.displayScale
+        key.setImage(renderer.uiImage?.withRenderingMode(.alwaysOriginal), for: .normal)
+        key.backgroundColor = UIColor(red: 0.09, green: 0.125, blue: 0.18, alpha: 0.92)
+        key.layer.cornerRadius = 26
+        key.layer.borderWidth = 1
+        key.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
+        key.addAction(UIAction { [weak self] _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            self?.session.input([Input.button(name, true), Input.button(name, false)])
+        }, for: .touchUpInside)
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(moveMouseKey(_:)))
+        hold.minimumPressDuration = 0.5
+        hold.allowableMovement = 8
+        hold.cancelsTouchesInView = true
+        key.addGestureRecognizer(hold)
+        view.addSubview(key)
+        mouseKeys.append(key)
+    }
+
+    @objc private func moveMouseKey(_ gesture: UILongPressGestureRecognizer) {
+        guard let key = gesture.view as? UIButton, let index = mouseKeys.firstIndex(of: key) else { return }
+        let point = gesture.location(in: view)
+        switch gesture.state {
+        case .began:
+            key.cancelTracking(with: nil)
+            mouseGrab[index] = CGPoint(x: point.x - key.frame.minX, y: point.y - key.frame.minY)
+            key.layer.borderColor = UIColor.systemMint.cgColor
+            key.layer.borderWidth = 2
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case .changed:
+            var next = mousePositions[index]
+            next.move(to: CGPoint(x: point.x - mouseGrab[index].x, y: point.y - mouseGrab[index].y), in: mouseTravel)
+            let frame = CGRect(origin: next.origin(in: mouseTravel), size: key.bounds.size)
+            guard !frame.intersects(mouseKeys[1 - index].frame),
+                  scrollbarHost.view.isHidden || !frame.intersects(scrollbarHost.view.frame) else { return }
+            mousePositions[index] = next
+            key.frame = frame
+        default:
+            key.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
+            key.layer.borderWidth = 1
+        }
     }
 
     @objc private func moveScrollbar(_ gesture: UILongPressGestureRecognizer) {
@@ -713,7 +766,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if let nav = navHost { view.bringSubviewToFront(nav.view) }
         view.bringSubviewToFront(edgeRailHost.view)
         view.bringSubviewToFront(scrollbarHost.view)
-        view.bringSubviewToFront(mouseBarHost.view)
+        for key in mouseKeys { view.bringSubviewToFront(key) }
         view.bringSubviewToFront(edgeGrabber)
         view.bringSubviewToFront(menuButton)
         view.bringSubviewToFront(bannerHost.view)
@@ -723,8 +776,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func drawerWidth(for bounds: CGRect) -> CGFloat {
-        let landscape = bounds.width > bounds.height
-        return min(360, bounds.width * (landscape ? 0.48 : 0.86))
+        // Size the content for three tiles and keep a tappable strip outside.
+        let preferred = UIFontMetrics.default.scaledValue(for: 288, compatibleWith: traitCollection)
+        let content = min(331, max(288, preferred))
+        return min(max(0, bounds.width - 48), content + view.safeAreaInsets.right)
     }
 
     override func viewDidLayoutSubviews() {
@@ -770,6 +825,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         if !isBeingDismissed && size.width > 0 && size.height > 0 {
+            systemKeyboardHeight = 0
             pendingTransitionSize = size
             syncPortraitMode(for: size)
             coordinator.animate(alongsideTransition: nil) { [weak self] _ in
@@ -777,6 +833,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
                 self.pendingTransitionSize = nil
                 if !self.isBeingDismissed, let b = self.viewIfLoaded?.bounds.size, b.width > 0, b.height > 0 {
                     self.syncPortraitMode(for: b)
+                    if self.keyField.inputView === self.customInputView, self.customInputView != nil {
+                        self.resizeKeyboard(for: b)
+                        if self.keyField.isFirstResponder { self.keyField.reloadInputViews() }
+                    }
                 }
             }
         }
@@ -1188,10 +1248,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if on {
             guard !session.viewOnly else { return }
             game.releaseAll()
-            virtualMouse.releaseAll()
             keyField.becomeFirstResponder()
             updateFloatingControls()
         } else {
+            keyboard.mods.removeAll()
             keyField.resignFirstResponder()
             setInputPage(0)
             becomeFirstResponder()
@@ -1206,23 +1266,23 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             setKeyboard(false)
             return
         }
-        virtualMouse.releaseAll()
         setInputPage(tab)
         if !keyField.isFirstResponder {
             setKeyboard(true)
         }
     }
 
+    private func resizeKeyboard(for size: CGSize) {
+        let minH: CGFloat = size.width > size.height ? 236 : 300
+        let baseH = systemKeyboardHeight > 0 ? systemKeyboardHeight - view.safeAreaInsets.bottom : minH
+        customInputView.frame.size.height = min(max(baseH, minH), size.height * 0.68)
+    }
+
     private func setInputPage(_ page: Int) {
         guard inputPage.selected != page else { return }
         inputPage.selected = page
         let custom = page != KeyboardTab.ime.rawValue
-        if custom {
-            let isLandscape = view.bounds.width > view.bounds.height
-            let minH: CGFloat = isLandscape ? 236 : 300
-            let baseH = systemKeyboardHeight > 0 ? systemKeyboardHeight - view.safeAreaInsets.bottom : minH
-            customInputView.frame.size.height = min(max(baseH, minH), view.bounds.height * 0.68)
-        }
+        if custom { resizeKeyboard(for: view.bounds.size) }
         accessory.view.frame.size.height = 86
         accessory.view.invalidateIntrinsicContentSize()
         keyField.inputAccessoryView = custom ? nil : accessory.view
@@ -1320,7 +1380,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     @objc private func resignActive() {
         game.releaseAll()
         releaseKeys()
-        virtualMouse.releaseAll()
         session.input([Input.releaseAll()])
     }
 
@@ -1433,7 +1492,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         guard drawerContainer == nil else { return }
         game.releaseAll()
         releaseKeys()
-        virtualMouse.releaseAll()
         if keyField.isFirstResponder { setKeyboard(false) }
         menuButton.menuOpen = true
 
@@ -1631,7 +1689,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         closeMenu(animated: false)
         game.releaseAll()
         releaseKeys()
-        virtualMouse.releaseAll()
         app.closeSession()
     }
 }

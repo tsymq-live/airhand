@@ -88,7 +88,7 @@ private val Light = lightColorScheme(
 val Mono = FontFamily.Monospace
 
 @Composable
-fun AirhandTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun AirhandTheme(dark: Boolean = isSystemInDarkTheme(), phoneHome: Boolean = false, content: @Composable () -> Unit) {
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
@@ -102,7 +102,14 @@ fun AirhandTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () 
     }
     val base = Typography()
     MaterialTheme(
-        colorScheme = if (dark) Dark else Light,
+        colorScheme = when {
+            !phoneHome -> if (dark) Dark else Light
+            dark -> Dark.copy(background = Dark.surfaceContainerLowest, surfaceContainerLow = Dark.surfaceContainer)
+            else -> Light.copy(
+                background = Color(0xFFF5F8F7),
+                surfaceContainerLow = Color.White,
+            )
+        },
         typography = base.copy(
             headlineMedium = base.headlineMedium.copy(fontWeight = FontWeight.Medium),
             titleLarge = base.titleLarge.copy(fontWeight = FontWeight.Medium),

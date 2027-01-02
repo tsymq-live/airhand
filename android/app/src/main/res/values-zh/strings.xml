@@ -845,15 +845,11 @@
     <string name="virtual_scrollbar">虚拟滚动条</string>
     <string name="virtual_scrollbar_desc">在屏幕右侧显示虚拟滚动条，拖动控制远程屏幕滚动</string>
     <string name="virtual_mouse_buttons">虚拟鼠标按键</string>
-    <string name="virtual_mouse_buttons_desc">在屏幕底部显示左键、拖拽锁定、中键与右键虚拟按键</string>
+    <string name="virtual_mouse_buttons_desc">轻点左右键执行点击，长按可分别移动按钮</string>
     <string name="mouse_btn_left">左键</string>
-    <string name="mouse_btn_middle">中键</string>
     <string name="mouse_btn_right">右键</string>
-    <string name="mouse_btn_drag">拖拽</string>
     <string name="mouse_btn_left_desc">鼠标左键</string>
-    <string name="mouse_btn_middle_desc">鼠标中键</string>
     <string name="mouse_btn_right_desc">鼠标右键</string>
-    <string name="mouse_btn_drag_desc">锁定鼠标左键拖拽</string>
     <string name="virtual_scroll_up">向上滚动</string>
     <string name="virtual_scroll_down">向下滚动</string>
     <string name="on_screen_controls_section">快捷按键与虚拟控件</string>

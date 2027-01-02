@@ -1,10 +1,23 @@
 package app.airhand.android.ui.session
 
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionControlsTest {
+    @Test
+    fun drawerUsesContentWidthAndOnlyReservesTheTrailingInset() {
+        for (width in listOf(390, 844, 1024)) {
+            assertEquals(288.dp, controlsDrawerWidth(width.dp, 0.dp, 1f))
+        }
+        assertEquals(332.dp, controlsDrawerWidth(740.dp, 44.dp, 1f))
+        assertEquals(272.dp, controlsDrawerWidth(320.dp, 0.dp, 1f))
+        assertEquals(272.dp, controlsDrawerWidth(320.dp, 0.dp, 2f))
+        assertEquals(331.2f, controlsDrawerWidth(844.dp, 0.dp, 2f).value, 0.01f)
+        assertEquals(0.dp, controlsDrawerWidth(32.dp, 0.dp, 1f))
+    }
+
     @Test
     fun onlyDeliberateLeftSwipesOpenControls() {
         assertTrue(shouldOpenControls(-32f, 8f, 24f))

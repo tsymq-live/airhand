@@ -154,7 +154,7 @@ final class UpdateTests: XCTestCase {
         XCTAssertFalse(o.landscape)
     }
 
-    func testVirtualScrollMathAndMouseRelease() {
+    func testVirtualScrollMath() {
         var acc: CGFloat = 0
         var total = 0
         for _ in 0..<4 {
@@ -172,18 +172,17 @@ final class UpdateTests: XCTestCase {
         XCTAssertLessThan(VirtualScrollMath.edgeAutoScrollStep(normalized: 1), 0)
         XCTAssertGreaterThan(VirtualScrollMath.arrowStep(up: true), 0)
         XCTAssertLessThan(VirtualScrollMath.arrowStep(up: false), 0)
+    }
 
-        let mouse = VirtualMouseState()
-        var events: [(String, Bool)] = []
-        mouse.sendButton = { b, down in events.append((b, down)) }
-        mouse.toggleDragLock()
-        XCTAssertTrue(mouse.dragLocked)
-        mouse.press("right")
-        XCTAssertTrue(mouse.held.contains("right"))
-        mouse.releaseAll()
-        XCTAssertFalse(mouse.dragLocked)
-        XCTAssertTrue(mouse.held.isEmpty)
-        XCTAssertEqual(events.filter { $0.0 == "left" && !$0.1 }.count, 1)
-        XCTAssertEqual(events.filter { $0.0 == "right" && !$0.1 }.count, 1)
+    func testIndependentMouseKeyPositions() {
+        let travel = CGRect(x: 8, y: 12, width: 200, height: 300)
+        let left = MouseKeyPosition(normalized: CGPoint(x: 0, y: 1))
+        var right = MouseKeyPosition(normalized: CGPoint(x: 1, y: 1))
+        right.move(to: CGPoint(x: 108, y: -30), in: travel)
+        XCTAssertEqual(right.origin(in: travel), CGPoint(x: 108, y: 12))
+        XCTAssertEqual(left.origin(in: travel), CGPoint(x: 8, y: 312))
+        XCTAssertEqual(right.origin(in: CGRect(x: 0, y: 0, width: 400, height: 100)), CGPoint(x: 200, y: 0))
+        right.move(to: CGPoint(x: -8, y: 800), in: travel)
+        XCTAssertEqual(right.normalized, CGPoint(x: 0, y: 1))
     }
 }

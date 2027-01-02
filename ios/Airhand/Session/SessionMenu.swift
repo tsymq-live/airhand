@@ -26,7 +26,7 @@ struct SessionMenu: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 14) {
                     header
                     Picker(L.t("session_settings"), selection: $settingsTab) {
                         Text(L.t("session_actions")).tag(false)
@@ -35,7 +35,8 @@ struct SessionMenu: View {
                     .pickerStyle(.segmented)
                     if settingsTab { pages } else { tiles }
                 }
-                .padding(.horizontal, 18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 12)
             }
             .background(Theme.bg.ignoresSafeArea())
@@ -46,10 +47,10 @@ struct SessionMenu: View {
     }
 
     private var header: some View {
-        HStack(spacing: 14) {
-            DeviceIcon(osString: session.hostOs, hostname: session.hostName, fallbackPlatform: session.os, size: 48, badgeRing: Theme.bg)
+        HStack(spacing: 8) {
+            DeviceIcon(osString: session.hostOs, hostname: session.hostName, fallbackPlatform: session.os, size: 40, badgeRing: Theme.bg)
             VStack(alignment: .leading, spacing: 4) {
-                Text(session.hostName).font(.title3.weight(.bold)).foregroundStyle(Theme.text).lineLimit(1)
+                Text(session.hostName).font(.headline.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1)
                 Text(statsLine).font(.caption).foregroundStyle(Theme.sub).lineLimit(2)
                 if let s = session.safety {
                     Label(L.t("session_safety", s), systemImage: "checkmark.shield").font(.caption2).foregroundStyle(Theme.faint)
@@ -63,6 +64,7 @@ struct SessionMenu: View {
                     .frame(width: 32, height: 32)
                     .background(Theme.card, in: Circle())
                     .overlay(Circle().stroke(Theme.stroke))
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(L.t("close"))
@@ -85,7 +87,7 @@ struct SessionMenu: View {
     }
 
     private var tiles: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 10)], spacing: 10) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 8)], spacing: 8) {
             if !session.viewOnly {
                 tile("keyboard", L.t("menu_keyboard")) { actions.keyboard() }
             }
@@ -126,7 +128,7 @@ struct SessionMenu: View {
             VStack(spacing: 8) {
                 Image(systemName: icon).font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(on ? .white : tint)
-                Text(title).font(.caption.weight(.medium)).foregroundStyle(on ? .white : Theme.sub).lineLimit(1).minimumScaleFactor(0.7)
+                Text(title).font(.caption.weight(.medium)).foregroundStyle(on ? .white : Theme.sub).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.85)
             }
             .frame(maxWidth: .infinity, minHeight: 74)
             .background {

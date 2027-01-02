@@ -262,7 +262,7 @@ struct SettingsView: View {
                     }
                     .frame(width: 42, height: 42)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(sess.user.label).font(.headline.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                        Text(sess.user.label).font(.headline.weight(.semibold)).foregroundStyle(Theme.text).lineLimit(2)
                         HStack(spacing: 6) {
                             Text("@\(sess.user.username)")
                                 .font(.caption)
@@ -312,7 +312,9 @@ struct SettingsView: View {
                 Button { showPaywall = true } label: {
                     HStack(spacing: 12) {
                         SettingsIconBadge(systemName: "sparkles", tint: Theme.accent, size: 28)
-                        Text(L.t("account_upgrade_plan")).foregroundStyle(Theme.text)
+                        Text(L.t("account_upgrade_plan")).font(.body.weight(.semibold)).foregroundStyle(Theme.accent)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Theme.sub).accessibilityHidden(true)
                     }
                 }
                 .fullScreenCover(isPresented: $showPaywall) {

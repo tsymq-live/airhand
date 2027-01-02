@@ -132,6 +132,7 @@ struct AuthSheet: View {
                             .frame(width: 30, height: 30)
                             .background(Theme.cardHi, in: Circle())
                             .overlay(Circle().stroke(Theme.stroke))
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .disabled(busy)
                     .accessibilityLabel(L.t("close"))
@@ -230,6 +231,8 @@ struct AuthSheet: View {
                 .foregroundStyle(active ? Theme.accent : Theme.sub)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
+                .frame(minHeight: 44)
+                .accessibilityAddTraits(active ? .isSelected : [])
                 .background {
                     if active {
                         Capsule()

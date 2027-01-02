@@ -1,5 +1,7 @@
 package app.airhand.android.ui
 
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.layout.heightIn
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
@@ -1236,7 +1238,7 @@ private fun AuthPrimaryButton(
         onClick = onClick,
         enabled = enabled,
         shape = CircleShape,
-        modifier = Modifier.fillMaxWidth().height(48.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
     ) {
         if (busy) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
@@ -1350,9 +1352,9 @@ private fun AuthSegmentedTabs(
                 Surface(
                     modifier = Modifier
                         .weight(1f)
-                        .height(38.dp)
+                        .heightIn(min = 48.dp)
                         .clip(CircleShape)
-                        .clickable { onSelect(item) },
+                        .selectable(active, role = androidx.compose.ui.semantics.Role.Tab) { onSelect(item) },
                     shape = CircleShape,
                     color = if (active) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
                     shadowElevation = if (active) 1.dp else 0.dp,
@@ -1496,7 +1498,7 @@ private fun OAuthButtons(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                 contentColor = MaterialTheme.colorScheme.onSurface,
             ),
-            modifier = Modifier.fillMaxWidth().height(44.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
             Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
@@ -1513,7 +1515,7 @@ private fun OAuthButtons(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                         contentColor = MaterialTheme.colorScheme.onSurface,
                     ),
-                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 ) {
                     Text(stringResource(labelRes), fontWeight = FontWeight.Medium)
                 }

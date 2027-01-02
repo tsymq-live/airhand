@@ -43,6 +43,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -236,18 +238,19 @@ fun PhoneSession(
     }
     var menu by remember { mutableStateOf(false) }
     var keyboardTab by remember { mutableStateOf(KeyboardTab.IME) }
-    LaunchedEffect(keyboardOpen.value) { if (!keyboardOpen.value) keyboardTab = KeyboardTab.IME }
-    var mouseDragLocked by remember { mutableStateOf(false) }
-    fun releaseVirtualMouse() {
-        if (mouseDragLocked) {
-            mouseDragLocked = false
-            session.input(listOf(Input.button(Input.LEFT, false)), true)
+    LaunchedEffect(keyboardOpen.value) {
+        if (!keyboardOpen.value) {
+            keyboardTab = KeyboardTab.IME
+            kb.mods.clear()
         }
     }
+    var leftX by rememberSaveable { mutableFloatStateOf(0f) }
+    var leftY by rememberSaveable { mutableFloatStateOf(1f) }
+    var rightX by rememberSaveable { mutableFloatStateOf(1f) }
+    var rightY by rememberSaveable { mutableFloatStateOf(1f) }
     var wheelX by rememberSaveable { mutableFloatStateOf(1f) }
     var wheelY by rememberSaveable { mutableFloatStateOf(1f) }
     fun changeMode(next: UiMode) {
-        releaseVirtualMouse()
         mode = next
         session.setTouchMode(if (next == UiMode.TOUCH) "touch" else "trackpad")
     }
@@ -256,12 +259,6 @@ fun PhoneSession(
     var dismissed by remember { mutableStateOf(setOf<String>()) }
     LaunchedEffect(privacy, privacyDetail) { dismissed = dismissed - PRIVACY_NOTICE }
     LaunchedEffect(virtualDisplay) { if (virtualDisplay != VirtualDisplayState.FAILED) dismissed = dismissed - VIRTUAL_NOTICE }
-    LaunchedEffect(phase, settings.virtualMouseButtons, menu, keyboardOpen.value) {
-        if (phase != RemoteSession.Phase.Live || !settings.virtualMouseButtons || menu || keyboardOpen.value) {
-            releaseVirtualMouse()
-        }
-    }
-    DisposableEffect(Unit) { onDispose { releaseVirtualMouse() } }
     val gm = gestureMode(mode, os, touch)
     val tipKey = gm.name.lowercase()
     val showTips = !session.viewOnly && phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
@@ -327,7 +324,7 @@ fun PhoneSession(
         keyboardTab == KeyboardTab.SHORTCUTS -> shortcutsPanelHeight + tabRow + navBottom
         else -> keyRow + tabRow
     }
-    val barBottom = if (customPanel) 0.dp else imeBottom
+    val barBottom = if (customPanel) 0.dp else maxOf(navBottom, imeBottom)
     val navActions = listOf(SystemAction.BACK, SystemAction.HOME, SystemAction.RECENTS).filter { it in actions }
     val navBar = if (navActions.isNotEmpty() && settings.navKeys && !inputBar) 48.dp else 0.dp
     val density = LocalDensity.current
@@ -336,7 +333,6 @@ fun PhoneSession(
 
     fun openDrawer() {
         view.gestures.cancel()
-        releaseVirtualMouse()
         keyboardOpen.value = false
         page = Page.MAIN
         menu = true
@@ -422,18 +418,15 @@ fun PhoneSession(
                 tab = keyboardTab,
                 actions = actions,
                 onTab = { next ->
-                    if (next == KeyboardTab.IME && keyboardTab != KeyboardTab.IME) {
-                        keyboardTab = next
-                        view.showKeyboard()
-                    } else {
-                        keyboardTab = next
-                    }
+                    if (next == keyboardTab && next == KeyboardTab.IME) view.showKeyboard()
+                    keyboardTab = next
                 },
                 onSystemAction = { session.system(it) },
                 onHide = { keyboardOpen.value = false },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = barBottom)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .height(keysBar),
             )
         } else if (navBar > 0.dp) {
@@ -448,19 +441,24 @@ fun PhoneSession(
 
         val mouseBar = settings.virtualMouseButtons && !session.viewOnly && os != OsKind.ANDROID &&
             os != OsKind.IOS && !showGame && !inputBar
+        val showMouse = mouseBar && live && !menu && !covered && editor == null
         if (!covered && editor == null) {
-            if (mouseBar) {
-                VirtualMouseBar(
-                    dragLocked = mouseDragLocked,
-                    onButton = { b, down -> session.input(listOf(Input.button(b, down)), true) },
-                    onDragLockChange = { locked ->
-                        mouseDragLocked = locked
-                        session.input(listOf(Input.button(Input.LEFT, locked)), true)
+            if (showMouse) {
+                val mouseArea = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(start = 8.dp, end = 62.dp, top = 8.dp, bottom = navBar + 12.dp)
+                FloatingMouseKeys(
+                    Offset(leftX, leftY), Offset(rightX, rightY),
+                    onMove = { left, pos ->
+                        if (left) { leftX = pos.x; leftY = pos.y }
+                        else { rightX = pos.x; rightY = pos.y }
                     },
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
-                        .padding(start = 10.dp, bottom = navBar + 12.dp),
+                    onTap = { left ->
+                        val button = if (left) Input.LEFT else Input.RIGHT
+                        session.input(listOf(Input.button(button, true), Input.button(button, false)), true)
+                    },
+                    modifier = mouseArea,
+                    wheel = if (settings.virtualScrollbar) Offset(wheelX, wheelY) else null,
+                    compact = landscape,
                 )
             }
 
@@ -516,7 +514,7 @@ fun PhoneSession(
         if (live && !covered && !menu && editor == null && settings.virtualScrollbar &&
             !session.viewOnly && !showGame && !inputBar
         ) {
-            FloatingWheel(landscape, if (mouseBar) 56.dp else navBar, settings.touchScrollSpeed,
+            FloatingWheel(landscape, if (mouseBar) 68.dp + navBar else navBar, settings.touchScrollSpeed,
                 wheelX, wheelY, { x, y -> wheelX = x; wheelY = y }) { dy ->
                 session.input(listOf(Input.wheel(0, dy)), false)
             }
@@ -754,7 +752,8 @@ internal fun FloatingWheel(
     val view = LocalView.current
     BoxWithConstraints(
         Modifier.fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets(bottom = bottomInset)))
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(bottom = bottomInset)
             .padding(start = 8.dp, end = 72.dp, top = 8.dp, bottom = 8.dp),
     ) {
         val height = wheelHeight(compact)
@@ -972,9 +971,9 @@ private fun HudItem(label: String, value: String) {
 @Composable
 internal fun ControlHeader(hostOs: String, name: String, details: String, safety: String?, landscape: Boolean, onClose: () -> Unit) {
     var expanded by remember(landscape) { mutableStateOf(!landscape) }
-    Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.padding(horizontal = 13.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         OsAvatar(hostOs, 40.dp, name = name, badgeRing = MaterialTheme.colorScheme.surface)
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(8.dp))
         Row(
             Modifier.weight(1f).heightIn(min = 48.dp).clickable { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
@@ -991,7 +990,7 @@ internal fun ControlHeader(hostOs: String, name: String, details: String, safety
         IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.close)) }
     }
     if (expanded) {
-        Text(details, Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.bodySmall,
+        Text(details, Modifier.padding(horizontal = 13.dp), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     Spacer(Modifier.height(8.dp))
@@ -1036,7 +1035,7 @@ private fun MainMenu(
         stats?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
     )
     ControlHeader(hostOs, name.ifBlank { Code.format(session.code) },
-        parts.joinToString(" · ").ifEmpty { Code.format(session.code) }, safety, landscape, onClose)
+        parts.joinToString(" · ") { it.replace(' ', '\u00A0') }.ifEmpty { Code.format(session.code) }, safety, landscape, onClose)
 
     ControlPanel(
         viewOnly = session.viewOnly, landscape = landscape, audioOn = audioOn,
@@ -1064,10 +1063,10 @@ internal fun ControlPanel(
     onDisconnect: () -> Unit, onPage: (Page) -> Unit, activePages: Set<Page>,
 ) {
     val c = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val cell = Modifier.weight(1f).fillMaxHeight()
-            if (!viewOnly) Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
+            if (!viewOnly) Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), Modifier.weight(1.2f).fillMaxHeight(), onClick = onKeyboard)
             Action(
                 if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
                 stringResource(if (audioOn) R.string.menu_sound_on else R.string.menu_sound_off),
@@ -1174,7 +1173,7 @@ private fun Action(
         verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
     ) {
         Icon(icon, null, Modifier.size(23.dp), tint = if (danger) c.error else c.onSurface)
-        Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
+        Text(label, style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.sp), textAlign = TextAlign.Center,
             color = if (danger) c.error else c.onSurface)
     }
 }
@@ -2119,7 +2118,7 @@ private fun KeysBar(
     modifier: Modifier,
 ) {
     val meta = if (os == OsKind.MAC) "⌘" else if (os == OsKind.ANDROID) "◯" else "Win"
-    Column(modifier.fillMaxWidth().background(Color(0xFF1B1F2B))) {
+    Column(modifier.fillMaxWidth().background(Color(0xFF111822))) {
         when (tab) {
             KeyboardTab.IME -> {
                 Row(
@@ -2231,7 +2230,7 @@ private fun Key(label: String, compact: Boolean = false, feedback: Boolean = fal
     KeyChipBox(
         compact = compact,
         minWidth = if (compact) 40.dp else 44.dp,
-        bg = if (feedback && (pressed || flashSerial > 0)) Color(0xFF474A53) else Color(0xFF2C3244),
+        bg = if (feedback && (pressed || flashSerial > 0)) Color(0xFF474A53) else Color(0xFF303E50),
         click = click,
     ) {
         Text(label, color = Color.White, fontSize = if (compact) 13.sp else 14.sp)
@@ -2247,7 +2246,7 @@ private fun ModKey(label: String, kb: KeyboardController, m: KeyboardController.
         bg = when (st) {
             KeyboardController.Sticky.LOCK -> Brand.accent
             KeyboardController.Sticky.ONCE -> Brand.accent.copy(alpha = 0.45f)
-            KeyboardController.Sticky.OFF -> Color(0xFF2C3244)
+            KeyboardController.Sticky.OFF -> Color(0xFF303E50)
         },
         border = if (st == KeyboardController.Sticky.LOCK) Modifier.border(2.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(8.dp)) else Modifier,
         click = Modifier.clickable { kb.toggle(m) },

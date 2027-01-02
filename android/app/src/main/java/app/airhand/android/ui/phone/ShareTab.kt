@@ -1,5 +1,6 @@
 package app.airhand.android.ui.phone
 
+import androidx.compose.foundation.layout.heightIn
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -304,7 +305,7 @@ fun ShareTab(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp),
+                            .heightIn(min = 48.dp),
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.ScreenShare, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
@@ -442,7 +443,7 @@ fun ShareTab(
             Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = { confirmNewCode = true },
-                    modifier = Modifier.weight(1f).height(48.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
                     enabled = st.server == ServerState.Connected,
                 ) {
@@ -452,7 +453,7 @@ fun ShareTab(
                 }
                 Button(
                     onClick = { if (st.viewers.isEmpty()) HostService.stop(ctx) else confirmStop = true },
-                    modifier = Modifier.weight(1f).height(48.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                 ) {
@@ -831,7 +832,7 @@ private fun ModeButton(
     if (primary) {
         Button(
             onClick = onClick,
-            modifier = modifier.height(46.dp),
+            modifier = modifier.heightIn(min = 48.dp),
             enabled = enabled,
             shape = shape,
             contentPadding = pad,
@@ -840,7 +841,7 @@ private fun ModeButton(
     } else {
         OutlinedButton(
             onClick = onClick,
-            modifier = modifier.height(46.dp),
+            modifier = modifier.heightIn(min = 48.dp),
             enabled = enabled,
             shape = shape,
             colors = ButtonDefaults.outlinedButtonColors(
@@ -1046,7 +1047,7 @@ private fun SharingCard(code: String?, server: ServerState, onCopy: () -> Unit, 
                         containerColor = Color.White,
                         contentColor = Brand.c1,
                     ),
-                    modifier = Modifier.weight(1f).height(44.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Outlined.ContentCopy, null, Modifier.size(17.dp))
                     Spacer(Modifier.width(7.dp))
@@ -1060,7 +1061,7 @@ private fun SharingCard(code: String?, server: ServerState, onCopy: () -> Unit, 
                         containerColor = Color.White.copy(alpha = 0.18f),
                         contentColor = Color.White,
                     ),
-                    modifier = Modifier.weight(1f).height(44.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                 ) {
                     Icon(Icons.Outlined.Share, null, Modifier.size(17.dp))
                     Spacer(Modifier.width(7.dp))

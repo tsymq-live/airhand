@@ -46,12 +46,12 @@ struct ShareView: View {
                         intro
                     }
                 }
-                .padding(20)
-                .frame(maxWidth: 640)
+                .padding(16)
+                .frame(maxWidth: 720)
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
-            .background(Theme.bg.ignoresSafeArea())
+            .background(Theme.surface.ignoresSafeArea())
             .navigationTitle(L.t("tab_share"))
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -341,7 +341,7 @@ struct ShareView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
                     .padding(.horizontal, 12)
-                    .frame(maxWidth: .infinity, minHeight: 40)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                     .background(Theme.badSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.bad.opacity(0.25)))
             }
@@ -496,7 +496,7 @@ private struct ModeButtonStyle: ButtonStyle {
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(primary ? Color.white : Theme.text)
             .padding(.horizontal, compact ? 16 : 8)
-            .frame(maxWidth: compact ? nil : .infinity, minHeight: 46)
+            .frame(maxWidth: compact ? nil : .infinity, minHeight: 48)
             .frame(minWidth: compact ? 104 : nil)
             .fixedSize(horizontal: compact, vertical: false)
             .background(Theme.gradient.opacity(primary ? (enabled ? 1 : 0.45) : 0), in: shape)

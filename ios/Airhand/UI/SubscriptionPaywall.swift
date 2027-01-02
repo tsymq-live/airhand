@@ -17,7 +17,7 @@ struct SubscriptionPaywall: View {
 
     private let ice = Color(red: 0.92, green: 0.96, blue: 1)
     private let ink = Color(red: 0.06, green: 0.14, blue: 0.26)
-    private let blue = Color(red: 0.10, green: 0.31, blue: 0.72)
+    private let blue = Color(hex: 0x175BD7)
     private var chinese: Bool { L.zh }
     private func text(_ zh: String, _ en: String) -> String { chinese ? zh : en }
     private var pending: String { order?["status"] as? String == "pending" ? (order?["outTradeNo"] as? String ?? "") : "" }
@@ -44,12 +44,11 @@ struct SubscriptionPaywall: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    hero
+                VStack(alignment: .leading, spacing: 10) {
                     if let order {
                         checkout(order)
                     } else {
-                        Text(text("选择套餐", "Choose a plan")).font(.title2.bold())
+                        hero
                         if !loaded && error == nil { ProgressView().tint(blue) }
                         if !loaded && error != nil {
                             Button(text("重新加载", "Reload")) { Task { await load() } }.tint(blue)
@@ -57,67 +56,52 @@ struct SubscriptionPaywall: View {
                         if loaded && plans.isEmpty { Text(text("当前没有可购买的套餐。", "No plans are available to purchase.")).foregroundStyle(.secondary) }
                         if let plan {
                             let names = NSOrderedSet(array: plans.map(groupName)).array.compactMap { $0 as? String }
-                            if names.count > 1 {
-                                Menu {
-                                    ForEach(names, id: \.self) { name in
-                                        Button(name) { chooseGroup(name) }
-                                    }
-                                } label: {
-                                    HStack {
-                                        Text(text("套餐", "Plan")).foregroundStyle(ink)
-                                        Spacer()
-                                        Text(groupName(plan))
-                                        Image(systemName: "chevron.up.chevron.down")
-                                    }
-                                    .padding(12)
-                                    .modifier(PlanGlass())
-                                }.disabled(busy)
-                            }
+                            if names.count > 1 { tiers(names, current: groupName(plan)) }
+                            details(plan)
                             Text(text("付款周期", "Billing period")).font(.subheadline.weight(.semibold))
                             let variants = plans.filter { groupName($0) == groupName(plan) }
-                            ForEach(variants.indices, id: \.self) { index in option(variants[index]) }
-                            details(plan)
+                            VStack(spacing: 9) {
+                                ForEach(variants.indices, id: \.self) { index in option(variants[index]) }
+                            }
                         }
                     }
                     if let error { Text(error).font(.footnote).foregroundStyle(Color(red: 0.65, green: 0.19, blue: 0.12)) }
                 }
                 .frame(maxWidth: 680)
-                .padding(20)
+                .padding(16)
                 .frame(maxWidth: .infinity)
             }
+            .id(order != nil)
             .safeAreaInset(edge: .bottom) {
                 if order == nil, let plan {
                     VStack(spacing: 8) {
-                        Button {
-                            Task { await buy() }
-                        } label: {
-                            HStack {
-                                Text(busy ? text("正在创建订单…", "Creating order…") : text("支付宝扫码支付", "Pay with Alipay"))
-                                Spacer()
-                                Text(price(plan["priceCents"]))
-                            }
-                            .font(.headline)
-                            .padding(14)
-                            .foregroundStyle(.white)
-                            .background(LinearGradient(colors: [Color(red: 0.21, green: 0.43, blue: 0.84), blue], startPoint: .topLeading, endPoint: .bottomTrailing), in: Capsule())
+                        HStack {
+                            Text([text("本次应付", "Due now"), groupName(plan), period(plan)].joined(separator: " · "))
+                                .font(.footnote).foregroundStyle(ink).lineLimit(2)
+                            Spacer(minLength: 6)
+                            Text(price(plan["priceCents"])).font(.title2.bold().monospacedDigit())
+                                .foregroundStyle(ink).layoutPriority(1)
+                        }
+                        Button { Task { await buy() } } label: {
+                            Text(busy ? text("正在创建订单…", "Creating order…") : text("支付宝支付", "Pay with Alipay"))
+                                .font(.headline).foregroundStyle(.white)
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .background(blue, in: RoundedRectangle(cornerRadius: 15))
                         }.disabled(busy)
                     }
-                    .frame(maxWidth: 680).padding(20).frame(maxWidth: .infinity)
+                    .frame(maxWidth: 680).padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity)
                     .background(.regularMaterial)
                 }
             }
-            .navigationTitle(L.t("account_upgrade_plan"))
+            .navigationTitle("Airhand Plus")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) {
                 Button(L.t("done")) { dismiss() }.tint(blue).disabled(busy)
             } }
             .foregroundStyle(ink)
             .background {
-                ZStack {
-                    ice
-                    RadialGradient(colors: [Color(red: 0.69, green: 0.83, blue: 1), ice.opacity(0)],
-                                   center: .topTrailing, startRadius: 10, endRadius: 440)
-                }.ignoresSafeArea()
+                LinearGradient(colors: [Color(hex: 0xD5E9FF), ice, Color(hex: 0xF8FBFF)],
+                               startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             }
             .preferredColorScheme(.light)
             .task { await load() }
@@ -126,21 +110,38 @@ struct SubscriptionPaywall: View {
     }
 
     private var hero: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("AIRHAND PLUS").tracking(2).font(.caption.bold()).foregroundStyle(blue)
-            Text(text("升级 Airhand Plus", "Upgrade to AirHand Plus")).font(.largeTitle.bold())
+        HStack {
+            Text(text("选择适合你的套餐", "Choose your plan")).font(.title2.bold())
+            Spacer()
+            ZStack {
+                RoundedRectangle(cornerRadius: 13).fill(Color(hex: 0x91BFFF)).offset(x: 12, y: -5)
+                RoundedRectangle(cornerRadius: 13).fill(LinearGradient(
+                    colors: [Color(hex: 0x90D7FF), blue], startPoint: .topLeading, endPoint: .bottomTrailing))
+                RoundedRectangle(cornerRadius: 13).fill(.ultraThinMaterial)
+                    .overlay(RoundedRectangle(cornerRadius: 13).stroke(.white))
+                    .overlay(Image(systemName: "plus").font(.title.bold()).foregroundStyle(.white))
+                    .offset(x: -12, y: 5)
+            }
+            .frame(width: 45, height: 45).rotationEffect(.degrees(14))
+            .frame(width: 76, height: 60).accessibilityHidden(true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(18)
-        .background {
-            RoundedRectangle(cornerRadius: 26)
-                .fill(.ultraThinMaterial)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 26)
-                        .fill(LinearGradient(colors: [.white.opacity(0.76), blue.opacity(0.10)], startPoint: .topLeading, endPoint: .bottomTrailing))
+    }
+
+    private func tiers(_ names: [String], current: String) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 4)], spacing: 4) {
+            ForEach(names, id: \.self) { name in
+                let active = name == current
+                Button { chooseGroup(name) } label: {
+                    Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(active ? blue : ink)
+                        .padding(.horizontal, 6).frame(maxWidth: .infinity, minHeight: 44)
+                        .background(active ? Color.white : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+            }
         }
-        .overlay { RoundedRectangle(cornerRadius: 26).strokeBorder(.white.opacity(0.9)) }
-        .shadow(color: blue.opacity(0.10), radius: 20, y: 8)
+        .padding(4).background(blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+        .disabled(busy)
     }
 
     private func period(_ item: JSON) -> String {
@@ -159,38 +160,68 @@ struct SubscriptionPaywall: View {
         let active = id == selected
         return Button { selected = id } label: {
             HStack(spacing: 10) {
-                Image(systemName: active ? "largecircle.fill.circle" : "circle").foregroundStyle(blue)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(period(item)).font(.headline)
-                    if let days = item["durationDays"] as? Int {
+                    Text(period(item)).font(.headline).foregroundStyle(active ? blue : ink)
+                    if let days = item["durationDays"] as? Int, days > 0, period(item) != text("\(days) 天", "\(days) days") {
                         Text(text("\(days) 天", "\(days) days")).font(.caption).foregroundStyle(ink.opacity(0.7))
                     }
                 }
                 Spacer()
+                if active {
+                    Image(systemName: "checkmark").font(.subheadline.bold()).foregroundStyle(blue)
+                        .accessibilityHidden(true)
+                }
                 Text(price(item["priceCents"])).font(.headline.monospacedDigit())
             }
-            .padding(12)
+            .frame(minHeight: 44)
+            .padding(.horizontal, 14).padding(.vertical, 8)
             .modifier(PlanGlass())
+            .background(blue.opacity(active ? 0.1 : 0), in: RoundedRectangle(cornerRadius: 21))
             .overlay(RoundedRectangle(cornerRadius: 21).strokeBorder(active ? blue.opacity(0.72) : .white, lineWidth: active ? 1.5 : 1))
             .shadow(color: blue.opacity(active ? 0.12 : 0.05), radius: 12, y: 5)
         }.buttonStyle(.plain).disabled(busy)
+            .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func benefit(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(value).fontWeight(.semibold).monospacedDigit()
+        }
+        .font(.subheadline)
     }
 
     private func details(_ item: JSON) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(item["name"] as? String ?? "").font(.headline)
-            Text(price(item["priceCents"])).font(.title.bold())
-            if let description = item["description"] as? String, !description.isEmpty { Text(description).font(.subheadline) }
-            ForEach(Array((item["features"] as? [JSON] ?? []).enumerated()), id: \.offset) { pair in
+        let features = (item["features"] as? [JSON] ?? []).filter { $0["included"] as? Bool != false }
+        let unlimited = text("不限", "Unlimited")
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(groupName(item)).font(.title3.bold())
+            if let badge = item["badge"] as? String, !badge.isEmpty {
+                Text(badge).font(.caption.bold()).foregroundStyle(blue)
+            }
+            if let description = item["description"] as? String, !description.isEmpty {
+                Text(description).font(.footnote).foregroundStyle(ink.opacity(0.76))
+            }
+            benefit(text("设备额度", "Devices"), (item["maxOwnedDevices"] as? NSNumber)?.stringValue ?? unlimited)
+            benefit(text("并发会话", "Concurrent sessions"), (item["maxConcurrentSessions"] as? NSNumber)?.stringValue ?? unlimited)
+            if let kbps = item["maxRelayKbps"] as? Int {
+                let speed = (Double(kbps) / 1024).formatted(.number.precision(.fractionLength(0...1)))
+                benefit(text("中继带宽", "Relay bandwidth"), kbps >= 1024 ? "\(speed) Mbps" : "\(kbps) kbps")
+            }
+            if !features.isEmpty { Divider() }
+            ForEach(Array(features.enumerated()), id: \.offset) { pair in
                 let feature = pair.element
-                if feature["included"] as? Bool != false {
-                    Label([feature["label"], feature["value"]].compactMap { $0 as? String }.joined(separator: " "), systemImage: "checkmark")
-                        .font(.subheadline)
-                }
+                HStack(alignment: .firstTextBaseline) {
+                    Image(systemName: "checkmark").foregroundStyle(blue).accessibilityHidden(true)
+                    Text([feature["label"], feature["value"]].compactMap { $0 as? String }
+                        .filter { !$0.isEmpty }.joined(separator: " · "))
+                }.font(.footnote)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(16)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 21))
+        .background(Color.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(.white))
     }
 
     private func checkout(_ order: JSON) -> some View {

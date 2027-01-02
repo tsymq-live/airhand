@@ -45,51 +45,42 @@ enum VirtualScrollMath {
     }
 }
 
-@Observable
-final class VirtualMouseState {
-    var held: Set<String> = []
-    var dragLocked = false
-    @ObservationIgnored var sendButton: (String, Bool) -> Void = { _, _ in }
+struct MouseKeyPosition {
+    var normalized: CGPoint
 
-    func press(_ button: String) {
-        if button == "left", dragLocked {
-            dragLocked = false
-            held.remove("left")
-            sendButton("left", false)
-            return
-        }
-        guard !held.contains(button) else { return }
-        held.insert(button)
-        sendButton(button, true)
+    func origin(in travel: CGRect) -> CGPoint {
+        CGPoint(x: travel.minX + normalized.x * travel.width, y: travel.minY + normalized.y * travel.height)
     }
 
-    func release(_ button: String) {
-        guard held.remove(button) != nil else { return }
-        sendButton(button, false)
+    mutating func move(to point: CGPoint, in travel: CGRect) {
+        guard travel.width > 0, travel.height > 0 else { return }
+        normalized = CGPoint(x: min(1, max(0, (point.x - travel.minX) / travel.width)),
+                             y: min(1, max(0, (point.y - travel.minY) / travel.height)))
     }
+}
 
-    func toggleDragLock() {
-        let next = !dragLocked
-        dragLocked = next
-        if next {
-            held.remove("left")
-            sendButton("left", true)
-        } else {
-            held.remove("left")
-            sendButton("left", false)
-        }
-    }
+struct MouseKeyIcon: View {
+    let left: Bool
 
-    func releaseAll() {
-        if dragLocked {
-            dragLocked = false
-            held.remove("left")
-            sendButton("left", false)
+    var body: some View {
+        ZStack(alignment: .top) {
+            Capsule().fill(LinearGradient(colors: [.gray, .white, .gray], startPoint: .leading, endPoint: .trailing))
+            HStack(spacing: 1.5) {
+                ForEach([true, false], id: \.self) { side in
+                    Rectangle().fill(LinearGradient(
+                        colors: side == left ? [.mint, .teal] : [Color(red: 0.04, green: 0.2, blue: 0.25)],
+                        startPoint: .top, endPoint: .bottom))
+                }
+            }
+            .frame(height: 15)
+            .padding(.bottom, 1)
+            .background(Color.black)
+            Capsule().fill(.black).frame(width: 6, height: 10)
+                .overlay(Capsule().fill(.white).frame(width: 2, height: 6))
+                .padding(.top, 4)
         }
-        for button in held {
-            sendButton(button, false)
-        }
-        held.removeAll()
+        .frame(width: 24, height: 34)
+        .clipShape(Capsule())
     }
 }
 
@@ -100,11 +91,11 @@ struct VirtualScrollbarView: View {
     @State private var thumbOffset: CGFloat = 0
     @State private var lastDragY: CGFloat?
     @State private var wheelAcc: CGFloat = 0
-    @State private var dragging = false
+    @GestureState private var dragging = false
 
-    private var totalHeight: CGFloat { compact ? 122 : 152 }
-    private var buttonHeight: CGFloat { compact ? 25 : 29 }
-    private var thumbHeight: CGFloat { compact ? 28 : 36 }
+    private var totalHeight: CGFloat { compact ? 138 : 166 }
+    private var buttonHeight: CGFloat { compact ? 32 : 36 }
+    private var thumbHeight: CGFloat { compact ? 30 : 38 }
     private var maxTravel: CGFloat { max(0, (totalHeight - buttonHeight * 2 - thumbHeight) / 2) }
 
     private var edgeDir: Int {
@@ -138,17 +129,24 @@ struct VirtualScrollbarView: View {
                     .padding(.vertical, 4)
 
                 Capsule()
-                    .fill(dragging ? Theme.accent : Color.white.opacity(0.72))
-                    .frame(width: 14, height: thumbHeight)
+                    .fill(dragging ? Color.mint : Color(red: 0.32, green: 0.38, blue: 0.46))
+                    .frame(width: 24, height: thumbHeight)
+                    .overlay {
+                        VStack(spacing: 3) {
+                            ForEach(0..<3, id: \.self) { _ in
+                                Capsule().fill(dragging ? Color.black : Color.white).frame(width: 11, height: 2)
+                            }
+                        }
+                    }
                     .offset(y: thumbOffset)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 9)
+                    .updating($dragging) { _, active, _ in active = true }
                     .onChanged { value in
-                        if !dragging {
-                            dragging = true
+                        if lastDragY == nil {
                             lastDragY = value.startLocation.y
                             wheelAcc = 0
                         }
@@ -165,13 +163,13 @@ struct VirtualScrollbarView: View {
                         wheelAcc = rem
                         if step != 0 { onWheel(step) }
                     }
-                    .onEnded { _ in
-                        dragging = false
-                        lastDragY = nil
-                        wheelAcc = 0
-                        withAnimation(.spring(duration: 0.2)) { thumbOffset = 0 }
-                    }
             )
+            .onChange(of: dragging) { _, active in
+                guard !active else { return }
+                lastDragY = nil
+                wheelAcc = 0
+                withAnimation(.spring(duration: 0.2)) { thumbOffset = 0 }
+            }
 
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
@@ -187,118 +185,21 @@ struct VirtualScrollbarView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(L.t("virtual_scroll_down"))
         }
-        .frame(width: 30, height: totalHeight)
-        .background(Color(red: 0.07, green: 0.09, blue: 0.13, opacity: 0.75), in: Capsule())
+        .frame(width: 42, height: totalHeight)
+        .background(Color(red: 0.07, green: 0.09, blue: 0.13, opacity: 0.88), in: Capsule())
         .overlay(
             Capsule().stroke(dragging ? Theme.accent.opacity(0.85) : Color.white.opacity(0.22), lineWidth: 1)
         )
         .task(id: edgeDir) {
             guard edgeDir != 0 else { return }
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(40))
+                do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
                 let norm = VirtualScrollMath.edgeNormalized(offsetPx: thumbOffset, maxTravelPx: maxTravel)
                 let step = VirtualScrollMath.edgeAutoScrollStep(normalized: norm)
                 if step != 0 { onWheel(step) }
             }
         }
         .preferredColorScheme(.dark)
-    }
-}
-
-struct VirtualMouseBar: View {
-    @Bindable var state: VirtualMouseState
-
-    var body: some View {
-        HStack(spacing: 0) {
-            holdButton(title: L.t("mouse_btn_left"), desc: L.t("mouse_btn_left_desc"), button: "left")
-            divider
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                state.toggleDragLock()
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: state.dragLocked ? "lock.fill" : "lock.open")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text(L.t("mouse_btn_drag"))
-                        .font(.system(size: 12, weight: state.dragLocked ? .bold : .medium))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 9)
-                .frame(height: 30)
-                .background(
-                    Capsule().fill(state.dragLocked ? Theme.accent.opacity(0.85) : Color.clear)
-                )
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L.t("mouse_btn_drag_desc"))
-            divider
-            holdButton(title: L.t("mouse_btn_middle"), desc: L.t("mouse_btn_middle_desc"), button: "middle")
-            divider
-            holdButton(title: L.t("mouse_btn_right"), desc: L.t("mouse_btn_right_desc"), button: "right")
-        }
-        .padding(.horizontal, 4)
-        .frame(height: 38)
-        .background(Color(red: 0.07, green: 0.09, blue: 0.13, opacity: 0.8), in: Capsule())
-        .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 1))
-        .onDisappear { state.releaseAll() }
-        .preferredColorScheme(.dark)
-    }
-
-    private var divider: some View {
-        Rectangle()
-            .fill(Color.white.opacity(0.16))
-            .frame(width: 1, height: 16)
-    }
-
-    private func holdButton(title: String, desc: String, button: String) -> some View {
-        MouseHoldPill(
-            title: title,
-            desc: desc,
-            onPress: { state.press(button) },
-            onRelease: { state.release(button) }
-        )
-    }
-}
-
-private struct MouseHoldPill: View {
-    let title: String
-    let desc: String
-    let onPress: () -> Void
-    let onRelease: () -> Void
-    @State private var pressing = false
-
-    var body: some View {
-        Text(title)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.white)
-            .lineLimit(1)
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(Capsule().fill(pressing ? Color.white.opacity(0.24) : Color.clear))
-            .contentShape(Capsule())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        if !pressing {
-                            pressing = true
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.7)
-                            onPress()
-                        }
-                    }
-                    .onEnded { _ in
-                        pressing = false
-                        onRelease()
-                    }
-            )
-            .onDisappear {
-                if pressing {
-                    pressing = false
-                    onRelease()
-                }
-            }
-            .accessibilityLabel(desc)
     }
 }
 
@@ -405,15 +306,17 @@ struct VirtualPcKeyboardView: View {
     let os: OsKind
 
     @State private var symLayer = false
+    @State private var functions = false
 
     private var shifted: Bool { state.state("ShiftLeft") != .off }
     private var metaLabel: String { os == .mac ? "⌘" : (os == .android ? "◯" : "Win") }
     private var altLabel: String { os == .mac ? "⌥" : "Alt" }
 
     private static let topStrip: [(String, String)] = [
-        ("Esc", "Escape"), ("Tab", "Tab"), ("PrtSc", "PrintScreen"), ("Ins", "Insert"),
-        ("Del", "Delete"), ("Home", "Home"), ("End", "End"), ("PgUp", "PageUp"), ("PgDn", "PageDown")
+        ("Esc", "Escape"), ("Tab", "Tab"), ("Del", "Delete"), ("Home", "Home"), ("End", "End"),
+        ("PgUp", "PageUp"), ("PgDn", "PageDown"), ("Ins", "Insert"), ("PrtSc", "PrintScreen")
     ]
+    private static let functionKeys = (1...12).map { ("F\($0)", "F\($0)") }
     private static let digitsNormal = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
     private static let digitsShifted = ["!", "@", "#", "$", "%", "^", "&", "*", "(", ")"]
     private static let symRow1: [(String, String, String)] = [
@@ -429,22 +332,19 @@ struct VirtualPcKeyboardView: View {
     ]
 
     var body: some View {
-        VStack(spacing: 4) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(Self.topStrip, id: \.1) { item in
-                        miniKey(item.0) { state.press(item.1) }
-                    }
-                    ForEach(1...12, id: \.self) { i in
-                        miniKey("F\(i)") { state.press("F\(i)") }
-                    }
+        VStack(spacing: 3) {
+            HStack(spacing: 4) {
+                miniKey("Fn", active: functions) { functions.toggle() }.frame(width: 44)
+                ViewThatFits(in: .horizontal) {
+                    topKeys
+                    ScrollView(.horizontal, showsIndicators: false) { topKeys }.id(functions)
                 }
-                .padding(.horizontal, 4)
             }
-            .frame(height: 28)
+            .padding(.horizontal, 4)
+            .frame(height: 34)
 
             GeometryReader { geo in
-                let gap: CGFloat = 4
+                let gap: CGFloat = 3
                 let availW = max(200, geo.size.width - 8)
                 VStack(spacing: gap) {
                     if !symLayer {
@@ -556,7 +456,7 @@ struct VirtualPcKeyboardView: View {
             }
         }
         .padding(.vertical, 4)
-        .background(Color(red: 0.085, green: 0.10, blue: 0.14))
+        .background(Color(red: 0.067, green: 0.094, blue: 0.133))
         .preferredColorScheme(.dark)
     }
 
@@ -565,7 +465,15 @@ struct VirtualPcKeyboardView: View {
         return max(18, (total - gaps) * (units / cols))
     }
 
-    private func miniKey(_ label: String, action: @escaping () -> Void) -> some View {
+    private var topKeys: some View {
+        HStack(spacing: 4) {
+            ForEach(functions ? Self.functionKeys : Self.topStrip, id: \.1) { item in
+                miniKey(item.0) { state.press(item.1) }
+            }
+        }
+    }
+
+    private func miniKey(_ label: String, active: Bool = false, action: @escaping () -> Void) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
             action()
@@ -573,9 +481,8 @@ struct VirtualPcKeyboardView: View {
             Text(label)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.white)
-                .padding(.horizontal, 9)
-                .frame(height: 26)
-                .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 34)
+                .background(active ? Color(red: 0.03, green: 0.48, blue: 0.4) : Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -586,7 +493,7 @@ struct VirtualPcKeyboardView: View {
             action()
         } label: {
             Text(label)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: label.count == 1 ? 16 : 12, weight: .medium))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -594,7 +501,7 @@ struct VirtualPcKeyboardView: View {
                 .frame(maxHeight: .infinity)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.white.opacity(special ? 0.11 : 0.18))
+                        .fill(label == "↵" ? Color(red: 0.03, green: 0.48, blue: 0.4) : Color.white.opacity(special ? 0.10 : 0.20))
                 )
         }
         .buttonStyle(.plain)
@@ -615,7 +522,7 @@ struct VirtualPcKeyboardView: View {
                 .frame(maxHeight: .infinity)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(st == .off ? Color.white.opacity(0.11) : (st == .locked ? Theme.c2 : Theme.c2.opacity(0.55)))
+                        .fill(st == .off ? Color.white.opacity(0.11) : (st == .locked ? Color(red: 0.03, green: 0.48, blue: 0.4) : Color.mint.opacity(0.3)))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -659,10 +566,10 @@ struct KeyboardTabBar: View {
             UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.7)
             onSelect(tab.rawValue)
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 3) {
                 Image(systemName: icon)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(active ? Theme.accent : .white.opacity(0.7))
+                    .foregroundStyle(active ? Color.mint : .white.opacity(0.7))
                 Text(title)
                     .font(.system(size: 12, weight: active ? .semibold : .regular))
                     .foregroundStyle(active ? .white : .white.opacity(0.72))
@@ -673,11 +580,11 @@ struct KeyboardTabBar: View {
             .frame(height: 31)
             .background(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(active ? Theme.accent.opacity(0.24) : Color.white.opacity(0.06))
+                    .fill(active ? Color.mint.opacity(0.18) : Color.clear)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(active ? Theme.accent.opacity(0.75) : Color.clear, lineWidth: 1)
+                    .stroke(active ? Color.mint.opacity(0.42) : Color.clear, lineWidth: 1)
             )
         }
         .buttonStyle(.plain)

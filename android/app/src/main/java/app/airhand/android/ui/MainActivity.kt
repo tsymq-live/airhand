@@ -1,5 +1,9 @@
 package app.airhand.android.ui
 
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.fillMaxWidth
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
@@ -77,7 +81,7 @@ class MainActivity : AirhandActivity() {
         intent?.let { tab.intValue = it.getIntExtra(EXTRA_TAB, tab.intValue) }
         enableEdgeToEdge()
         setContent {
-            AirhandTheme {
+            AirhandTheme(phoneHome = true) {
                 PhoneHome(tab.intValue) { tab.intValue = it }
             }
         }
@@ -291,6 +295,8 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         },
     ) { padding ->
         val m = Modifier.padding(padding)
+            .fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally)
+            .widthIn(max = 720.dp).fillMaxWidth()
         Crossfade(targetState = tab, animationSpec = tween(160), label = "phone-tab") { activeTab ->
             when (activeTab) {
                 MainActivity.TAB_SHARE -> ShareTab(

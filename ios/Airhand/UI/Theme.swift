@@ -22,19 +22,19 @@ enum Theme {
     static let accent = dynamic(light: 0x18A654, dark: 0x3AD07E)
     static let accentSoft = dynamic(light: 0xE8F8EE, dark: 0x143D26)
     static let good = dynamic(light: 0x18A654, dark: 0x3AD07E)
-    static let warn = dynamic(light: 0xD97706, dark: 0xF5B84A)
+    static let warn = dynamic(light: 0x925100, dark: 0xF5B84A)
     static let warnSoft = dynamic(light: 0xFEF3E2, dark: 0x3A2A0E)
     static let bad = dynamic(light: 0xD93025, dark: 0xF27474)
     static let badSoft = dynamic(light: 0xFCE8E6, dark: 0x4A1A1E)
 
     static let bg = dynamic(light: 0xFFFFFF, dark: 0x101412)
-    static let surface = dynamic(light: 0xF7FAF8, dark: 0x141916)
+    static let surface = dynamic(light: 0xF5F8F7, dark: 0x0B0E0C)
     static let card = dynamic(light: 0xFFFFFF, dark: 0x181E1B)
     static let cardHi = dynamic(light: 0xF4F7F5, dark: 0x202824)
     static let stroke = dynamic(light: 0xE4EAE6, dark: 0xFFFFFF, lightAlpha: 1, darkAlpha: 0.08)
     static let text = dynamic(light: 0x1F2328, dark: 0xE8EFEA)
     static let sub = dynamic(light: 0x5F6368, dark: 0xA3B0A8)
-    static let faint = dynamic(light: 0x8C939A, dark: 0x6F7E75)
+    static let faint = dynamic(light: 0x68746D, dark: 0x99A69F)
 
     static let gradient = LinearGradient(colors: [c1, c2], startPoint: .topLeading, endPoint: .bottomTrailing)
     static let softGradient = LinearGradient(colors: [accentSoft, accentSoft], startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -57,7 +57,7 @@ struct Card<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Theme.stroke))
-            .shadow(color: .black.opacity(0.04), radius: 10, y: 2)
+            .shadow(color: .black.opacity(0.025), radius: 6, y: 2)
     }
 }
 
@@ -90,7 +90,7 @@ struct SecondaryButtonStyle: ButtonStyle {
             .font(.subheadline.weight(.medium))
             .foregroundStyle(tint)
             .padding(.horizontal, 14)
-            .frame(minHeight: 40)
+            .frame(minHeight: 44)
             .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke))
             .scaleEffect(configuration.isPressed ? 0.97 : 1)

@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import { api, type PaymentOrder, type PaymentPlan } from "../lib/api";
 import { refreshAccountState } from "../lib/actions";
 import { getLang } from "../lib/i18n";
+import { IconCheck, IconClose, IconMonitor, IconGrid, IconBolt, IconArrowRight } from "./Icons";
 import "./Paywall.css";
 
 export function Paywall({ currentPlan, onClose }: { currentPlan?: string; onClose: () => void }) {
@@ -104,13 +105,13 @@ export function Paywall({ currentPlan, onClose }: { currentPlan?: string; onClos
   }
 
   return <dialog ref={dialog} className="paywall" aria-labelledby="paywall-title" onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
-    <div className="paywall-scroll">
+    <div className="paywall-scroll" key={order ? "order" : "plans"}>
       <header className="paywall-hero">
-        <div className="paywall-top"><span>AIRHAND <strong>PLUS</strong></span>
-          <button type="button" autoFocus disabled={busy} onClick={onClose} aria-label={tr("关闭", "Close")}>×</button>
-        </div>
-        <h1 id="paywall-title">{tr("升级 Airhand Plus", "Upgrade to Airhand Plus")}</h1>
-        {currentPlan && <span className="paywall-current">{tr("当前套餐", "Current plan")} · {currentPlan}</span>}
+        <div className="paywall-glass" aria-hidden="true"><i /><i /><i>+</i></div>
+        <button className="paywall-close" type="button" autoFocus disabled={busy} onClick={onClose} aria-label={tr("关闭", "Close")}><IconClose /></button>
+        <div className="paywall-brand">AIRHAND <strong>PLUS</strong></div>
+        <h1 id="paywall-title">{order ? tr("订单详情", "Order details") : tr("选择适合你的套餐", "Choose your plan")}</h1>
+        {currentPlan && <div className="paywall-current">{tr("当前套餐", "Current plan")} · {currentPlan}</div>}
       </header>
       <main className="paywall-content">
         {order ? <section className="paywall-order" aria-live="polite">
@@ -122,48 +123,46 @@ export function Paywall({ currentPlan, onClose }: { currentPlan?: string; onClos
             {code ? tr("取消订单", "Cancel order") : tr("完成", "Done")}
           </button>
         </section> : <>
-          <h2>{tr("选择套餐", "Choose a plan")}</h2>
           {plans === undefined && !error && <p role="status">{tr("正在加载套餐…", "Loading plans…")}</p>}
           {plans === undefined && error && <button className="paywall-action" onClick={() => { setError(""); reload(revision + 1); }}>{tr("重新加载", "Reload")}</button>}
           {plans?.length === 0 && <p>{tr("当前没有可购买的套餐。", "No plans are available to purchase.")}</p>}
           {plan && <div className="paywall-choice">
-            <div className="paywall-options">
-              {groups.size > 1 && <fieldset>
-                <legend>{tr("套餐", "Plan")}</legend>
-                {Array.from(groups, ([name, options]) => <label className="paywall-plan paywall-tier" key={name}>
-                  <input type="radio" name="paywall-tier" checked={name === plan.name.trim()} onChange={() => choosePlan(options)} disabled={busy} />
-                  <span className="paywall-plan-name">{name}</span>
-                </label>)}
-              </fieldset>}
-              <fieldset>
-                <legend>{tr("付款周期", "Billing period")}</legend>
-                {variants.map((p) => <label className="paywall-plan" key={p.id}>
-                  <input type="radio" name="paywall-period" checked={p.id === selected} onChange={() => setSelected(p.id)} disabled={busy} />
-                  <span className="paywall-plan-name">{period(p)}
-                    {p.durationDays != null && <small>{tr(`${p.durationDays} 天`, `${p.durationDays} days`)}</small>}
-                  </span>
-                  <b>{price(p.priceCents, p.currency)}</b>
-                </label>)}
-              </fieldset>
-            </div>
-            <section className="paywall-details" aria-label={tr("套餐权益", "Plan benefits")}>
-              <h3>{plan.name}{plan.badge && <small>{plan.badge}</small>}</h3>
-              <div className="paywall-price">{price(plan.priceCents, plan.currency)} <small>/ {period(plan)}</small></div>
-              {plan.description && <p className="paywall-description">{plan.description}</p>}
+            {groups.size > 1 && <div className="paywall-tiers" role="group" aria-label={tr("套餐", "Plan")}>
+              {Array.from(groups, ([name, options]) => <button type="button" key={name}
+                aria-pressed={name === plan.name.trim()} onClick={() => choosePlan(options)} disabled={busy}>{name}</button>)}
+            </div>}
+            <section className="paywall-details">
+              <h2>{plan.name}{plan.badge && <small>{plan.badge}</small>}</h2>
+              {plan.description && <p>{plan.description}</p>}
               <div className="paywall-benefits">
-                <span>{tr("设备额度", "Devices")} <b>{limit(plan.maxOwnedDevices)}</b></span>
-                <span>{tr("并发会话", "Concurrent sessions")} <b>{limit(plan.maxConcurrentSessions)}</b></span>
-                {plan.maxRelayKbps != null && <span>{tr("中继带宽", "Relay bandwidth")} <b>{plan.maxRelayKbps >= 1024 ? `${Number((plan.maxRelayKbps / 1024).toFixed(1))} Mbps` : `${plan.maxRelayKbps} kbps`}</b></span>}
-                {plan.features.filter((f) => f.included).map((f, i) => <span key={i}>{f.label} <b>{f.value}</b></span>)}
+                <span><IconMonitor />{tr("设备额度", "Devices")}<b>{limit(plan.maxOwnedDevices)}</b></span>
+                <span><IconGrid />{tr("并发会话", "Concurrent sessions")}<b>{limit(plan.maxConcurrentSessions)}</b></span>
+                {plan.maxRelayKbps != null && <span><IconBolt />{tr("中继带宽", "Relay bandwidth")}<b>{plan.maxRelayKbps >= 1024 ? `${Number((plan.maxRelayKbps / 1024).toFixed(1))} Mbps` : `${plan.maxRelayKbps} kbps`}</b></span>}
               </div>
+              {plan.features.filter(f => f.included).some(f => f.label || f.value) && <div className="paywall-list">
+                {plan.features.filter(f => f.included && (f.label || f.value)).map((f, i) =>
+                  <span key={i}><IconCheck size={16} />{[f.label, f.value].filter(Boolean).join(" · ")}</span>)}
+              </div>}
             </section>
+            <h2>{tr("付款周期", "Billing period")}</h2>
+            <div className="paywall-periods" role="group" aria-label={tr("付款周期", "Billing period")}>
+              {variants.map(p => {
+                const duration = p.durationDays ? tr(`${p.durationDays} 天`, `${p.durationDays} days`) : "";
+                return <button type="button" key={p.id} aria-pressed={p.id === selected} disabled={busy}
+                  onClick={() => setSelected(p.id)}>
+                  <span>{period(p)}{p.id === selected && <IconCheck size={18}/>}</span>
+                  <b>{price(p.priceCents, p.currency)}</b>
+                  {duration && period(p) !== duration && <small>{duration}</small>}
+                </button>;
+              })}
+            </div>
           </div>}
         </>}
         {error && <p className="paywall-error" role="alert">{error}</p>}
       </main>
     </div>
-    {!order && plan && <footer className="paywall-footer"><div><b>{plan.name}</b><small>{price(plan.priceCents, plan.currency)}</small></div>
-      <button className="paywall-action" disabled={busy} onClick={() => void buy()}>{busy ? tr("正在创建订单…", "Creating order…") : tr("支付宝扫码支付", "Pay with Alipay")} <span aria-hidden="true">→</span></button>
+    {!order && plan && <footer className="paywall-footer"><div aria-live="polite"><small>{tr("本次应付", "Due now")} · {plan.name} · {period(plan)}</small><b>{price(plan.priceCents, plan.currency)}</b></div>
+      <button className="paywall-action" disabled={busy} onClick={() => void buy()}>{busy ? tr("正在创建订单…", "Creating order…") : tr("支付宝扫码支付", "Pay with Alipay")} <IconArrowRight/></button>
     </footer>}
   </dialog>;
 }
